@@ -29,6 +29,7 @@ tempfile = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+anoma-account = { workspace = true }
 tokio = { workspace = true }
 
 [[bench]]
