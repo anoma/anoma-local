@@ -46,6 +46,7 @@ The user spends tokens and creates intents. Any number of intents and unbalanced
 1. **Given** an identity with tokens, **When** the user transfers tokens, **Then** the device of the user makes each proof that takes the keys or the resources of the user, and the transfer settles.
 2. **Given** open intents over different tokens of one identity, **When** the user transfers other tokens and a solver fills the intents in any order, **Then** each settles, and no action fails because of another action of the same identity.
 3. **Given** two open intents of one identity that consume the same token, **When** a solver fills one of them, **Then** the other one fails, and the wallet shows it as void.
+4. **Given** an intent of an identity, **When** a solver reads its payload, **Then** no key in it matches a published external identity.
 
 ---
 
@@ -66,6 +67,7 @@ A thief copies the wallet store of the user. The user rotates the keys of the id
 5. **Given** a rotated identity, **When** a resource for an earlier external identity arrives, **Then** the wallet moves it to the current external identity.
 6. **Given** open intents of an identity, **When** the user makes a planned rotation, **Then** the intents stay open, and the wallet moves each other resource to the new external identity.
 7. **Given** open intents of an identity, **When** the user rotates for a theft, **Then** the move also consumes the resources of the open intents, and the wallet lists the intents that it voided.
+8. **Given** a full copy of the wallet store and no recovery phrase, **When** anyone tries to set another external identity for the identifier, **Then** the attempt fails, and senders continue to bind the external identity of the latest key event.
 
 ---
 
@@ -127,11 +129,13 @@ External identity:
 
 - **FR-006**: Anyone MUST be able to read the current external identity of an identifier from the chain, with any Ethereum RPC, and check it against the identifier. The key events of each identity are on chain, so the chain orders them.
 - **FR-007**: Before the wallet creates a resource for an identifier, it MUST look up the current external identity of that identifier and bind that external identity in the resource and its payloads.
+- **FR-024**: The external identity of an identity MUST change only through a key event, and each key event MUST commit to the whole external identity that it sets. The current owner key alone MUST NOT change the external identity.
 
 Spending and intents:
 
 - **FR-008**: The owner MUST be able to spend each resource with the key that the resource binds. The device of the user MUST make each proof that takes the keys or the resources of the user (constitution IV).
 - **FR-009**: The identity MUST NOT limit how many intents and unbalanced transactions of the identity are open at the same time. No action of an identity may need state that another open action of the same identity consumes. Actions that consume the same resource still conflict, as in any transaction, and only the first one settles.
+- **FR-025**: For each intent of the user, the wallet MUST bind an external identity that it derives from the recovery phrase and never publishes, so that no public data links the intent to the identifier. The wallet MUST find, restore and move the resources of these external identities as it does for the published one.
 
 Rotation:
 
@@ -173,7 +177,7 @@ The terms internal identity, external identity, identity name, signsFor and read
 - **Key event**: a public record on the chain that sets the keys of an identity: first the inception, then each rotation. Each key event commits to the next owner key.
 - **Key state**: the result of the key events of an identity: the current external identity, the commitment to the next owner key and the number of rotations.
 - **Internal identity**: the secret keys of one key event, which only the device holds: the signing key of the owner, the nullifier key, the discovery secret key and the decryption key.
-- **External identity**: the public keys of one key event, which a sender binds: the owner key, the nullifier key commitment, the discovery key and the encryption key. The hash of the owner key names the owner in a resource.
+- **External identity**: the public keys of one key event, which a sender binds: the owner key, the nullifier key commitment, the discovery key and the encryption key. The hash of the owner key names the owner in a resource. Each key event publishes one external identity, and the wallet derives any number of unpublished ones for the intents of the user (FR-025).
 - **Recovery phrase**: the backup from which the wallet derives each key of each identity of the phrase. The wallet never stores it.
 - **Wallet store**: the encrypted data on the device: the current keys of each identity and the resources that the wallet knows.
 - **Move**: a transaction that consumes resources of an earlier key and creates the same quantities for the current external identity.
@@ -184,7 +188,7 @@ The terms internal identity, external identity, identity name, signsFor and read
 ### Measurable Outcomes
 
 - **SC-001**: In the acceptance test, a new wallet restores from the recovery phrase alone an identity that rotated three times, and it spends each token that each of the four owner keys held.
-- **SC-002**: With a full copy of the wallet store and no recovery phrase, each attempt to rotate fails, and the copy gives no key of a later key event.
+- **SC-002**: With a full copy of the wallet store and no recovery phrase, each attempt to rotate or to set another external identity fails, and the copy gives no key of a later key event.
 - **SC-003**: In the acceptance test with eight open intents over different tokens of one identity and one transfer, each settles in any order that the solver chooses, and no action fails because of another action of the same identity.
 - **SC-004**: After a rotation for a theft and the settlement of its moves, no resource that the identity held at the rotation can be spent with an earlier internal identity. The report of the wallet lists each resource that someone else spent first.
 - **SC-005**: After a rotation is public, each new transfer to the identifier binds the new external identity.
@@ -194,6 +198,7 @@ The terms internal identity, external identity, identity name, signsFor and read
 - **SC-009**: The proof system and the verifier contract are the same before and after this feature.
 - **SC-010**: A sender resolves each identifier to its current external identity with only an Ethereum RPC that the sender chooses, and with no other service.
 - **SC-011**: After a planned rotation, each intent that was open stays open, and a solver can still fill it.
+- **SC-012**: A solver that knows each published external identity cannot link any intent of the acceptance tests to the identifier of its creator.
 
 ## Threat Model
 
@@ -213,6 +218,8 @@ Guarantees:
 - A provider cannot make the wallet accept a key state that does not belong to the identifier.
 - No public data links a move to its identity by transaction or by sender.
 - No public data links two identities of one recovery phrase.
+- A copy of the wallet store cannot set the external identity, so senders never bind keys that a thief chose.
+- No public data links an intent to the identifier of its creator.
 
 Accepted risks:
 
@@ -240,5 +247,5 @@ Non-goals:
 - The token logic binds the hash of the owner key in the value ref and the hash of the issuer key in the label ref. The terms of an intent bind the external identity that is current when the user creates the intent.
 - A party that is not linked to the identity, such as a solver, submits the moves.
 - The account of an identity on chain pays the gas of its key events.
-- A restore checks the identities of a recovery phrase in order, and it stops at the first identity that has no key state.
+- A restore checks the identities of a recovery phrase in order, and it stops at the first identity that has no key state. It checks the unpublished external identities of each identity in order, and it stops after a run of ones that received no resource, because an intent can stay unfilled. The plan sets the length of the run.
 - The signsFor and readsFor relations and hardware keys are later features.

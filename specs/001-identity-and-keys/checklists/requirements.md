@@ -37,4 +37,5 @@
 - The spec names no curve, hash, derivation path, library or storage. The terms that remain (nullifier key commitment, verifier contract, library and command-line wallet) are domain terms of the constitution and the scope of the input.
 - The readers are developers and early users who run the stack (see Assumptions), so the spec uses the terms of `CONTEXT.md`.
 - The spec has the threat model that constitution X requires and the changes to existing behaviour that the Governance section requires.
+- FR-024 (only a key event sets the external identity) and FR-025 (an unpublished external identity for each intent) came after the first validation. They have the next free numbers, so the earlier references stay valid, and they pass each item.
 - All items pass.
