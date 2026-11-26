@@ -1,6 +1,6 @@
 [package]
 name = "anoma-bindings"
-description = "The Rust bindings of the AnomaVerifier contract, and the conversions of the resource machine types to its types"
+description = "The Rust bindings of the AnomaVerifier, P256Account and P256AccountFactory contracts, and the conversions of the resource machine types to its types"
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

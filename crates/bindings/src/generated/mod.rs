@@ -5,3 +5,5 @@
 //! These files may be overwritten by the codegen system at any time.
 pub mod anoma_verifier;
 pub mod i_anoma_verifier;
+pub mod p256_account;
+pub mod p256_account_factory;

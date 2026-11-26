@@ -1,0 +1,14 @@
+[package]
+name = "anoma-account"
+description = "The client of the P256Account contract: the key digests, the rotation messages and the signatures of a P-256 key"
+version = { workspace = true }
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+
+[dependencies]
+alloy = { workspace = true }
+anoma-bindings = { workspace = true }
+p256 = { workspace = true }
+sha2 = { workspace = true }

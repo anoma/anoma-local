@@ -71,7 +71,8 @@ contracts-fmt-check:
 contracts-gen-bindings:
     # `forge bind` builds without bytecode, so it reads the artifacts of this build.
     cd contracts && forge clean && forge build src/AnomaVerifier.sol src/interfaces/IAnomaVerifier.sol \
-        && forge bind --skip-build --select '^(AnomaVerifier|IAnomaVerifier)$' \
+        src/P256Account.sol src/P256AccountFactory.sol \
+        && forge bind --skip-build --select '^(AnomaVerifier|IAnomaVerifier|P256Account|P256AccountFactory)$' \
         --bindings-path ../crates/bindings/src/generated/ --module --overwrite
 
 # Check that the Rust bindings match the contracts

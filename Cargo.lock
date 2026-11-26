@@ -963,6 +963,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "anoma-account"
+version = "0.1.0"
+dependencies = [
+ "alloy",
+ "anoma-bindings",
+ "p256",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "anoma-arm"
 version = "0.1.0"
 dependencies = [
@@ -1022,6 +1032,7 @@ name = "anoma-integration-test"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "anoma-account",
  "anoma-arm",
  "anoma-bindings",
  "anoma-discovery",

@@ -10,7 +10,7 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 
 | Path | Content |
 | --- | --- |
-| `contracts/` | The `AnomaVerifier` contract, its Poseidon2 commitment tree and the action digest, and the Groth16 verifier of the test keys |
+| `contracts/` | The `AnomaVerifier` contract, its Poseidon2 commitment tree and the action digest, and the Groth16 verifier of the test keys; the `P256Account`, an ERC-4337 account of one P-256 key that only its committed next key can rotate, and its factory |
 | `circuits/` | The Noir circuits: the libraries `arm`, `compliance` and `step`, the logics `trivial_logic`, `intent_logic` and `token_logic`, `root`, and in `variants/` the compliance and step circuits for each size of action |
 | `crates/arm` | The resource machine outside the circuits: resources, kinds, deltas, the commitment tree and the action digest |
 | `crates/groth16-wrap` | The Groth16 wrap of a bb proof through a Go library on gnark, and the wrapper of the root proof |
@@ -21,7 +21,8 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 | `crates/intent-pool` | The `IntentPool` trait, and a pool in memory |
 | `crates/nostr-intent-pool` | An `IntentPool` on Nostr relays, with the proved actions of each intent in a Blossom blob |
 | `crates/solver` | A solver of intents, the `Matcher` trait, and a matcher with the CP-SAT solver of OR-Tools |
-| `crates/bindings` | The Rust bindings of the `AnomaVerifier` |
+| `crates/bindings` | The Rust bindings of the `AnomaVerifier`, the `P256Account` and its factory |
+| `crates/account` | The client of the `P256Account`: key digests, rotation messages and signatures of a P-256 key |
 | `crates/belt-ffi` | The commitment tree of `crates/arm` as a command, which the differential contract tests run |
 | `crates/integration-test` | The fixtures and the anvil chain of the end-to-end tests |
 | `indexer/` | An Envio indexer of the events of the `AnomaVerifier`, which Anoma or a user can run |
