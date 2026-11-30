@@ -12,7 +12,7 @@ The design in short (each decision is in [research.md](research.md)):
 
 - The identifier is the address of the `P256Account` of the identity. The account is the key event log on chain: its key state grows from the owner key to the whole external identity, and only the committed next owner key can rotate it (D2, D3, D4). The wallet does not use keriox (D2).
 - The account can stay counterfactual: until the first rotation, the identifier string carries the inception key event, and the CREATE2 address proves it (D3).
-- The key events of each identity are on one home chain, Ethereum. The identity is the same on each chain where the stack runs, and a sender resolves it from the home chain with no bridge (D14).
+- The key events of each identity are on one home chain, Ethereum. The identity is the same on each settlement chain, and a sender resolves it from the home chain with no bridge (D14).
 - SLIP-0010 on P-256, every step hardened, derives each key from the phrase. The keys on the other fields come from HMAC-SHA512 of a node key, reduced into the field. A derivation secret for each key event gives the unpublished external identities of the intents (D5, D6).
 - Each transaction of the wallet, a move or a transfer, is an unbalanced partial transaction that leaves a fee. A solver takes the fee and submits the transaction, so no account of the identity sends it (D8).
 - The wallet store is SQLite in WAL mode, encrypted with SQLCipher and a key that Argon2id derives from the store secret (D10).
@@ -28,7 +28,7 @@ The design in short (each decision is in [research.md](research.md)):
 
 **Storage**: one SQLite file in WAL mode for each wallet, encrypted with SQLCipher (D10). The key state is in the `P256Account` on the home chain (D14).
 
-**Testing**: `cargo test` for unit and contract tests of each interface; `forge test` for the account and its factory; the end-to-end tests behind `slow-tests` on anvil, with the real prover and the Groth16 wrap. One end-to-end test runs two anvil chains: a home chain and a second chain where the stack runs (SC-014).
+**Testing**: `cargo test` for unit and contract tests of each interface; `forge test` for the account and its factory; the end-to-end tests behind `slow-tests` on anvil, with the real prover and the Groth16 wrap. One end-to-end test runs two anvil chains: a home chain and a separate settlement chain (SC-014).
 
 **Target Platform**: arm64 macOS (CI runs on `macos-latest`) and Linux. The reference device for the measurements is the Apple M5 Pro with 64 GB of memory that runs `just crates-prove-times`.
 
@@ -48,7 +48,7 @@ The design in short (each decision is in [research.md](research.md)):
 | --- | --- | --- |
 | I. Permissionless | The account has no owner and no upgrade. Any party submits a key event (FR-027), any solver submits a move, and any RPC of the home chain resolves an identifier, with no bridge (D14). | Pass |
 | II. Composability | Plain keys: an action needs no state that another open action consumes (FR-009). No intent, move or transfer expires. | Pass |
-| III. Information flow | Resources stay shielded. Each intent binds an unpublished external identity (FR-025). The fee payload hides the receiver of a move from the solver (D8). The chain reader reads the events in bulk, so the provider learns no resource of the user (D9). The provider learns which identifiers the user resolves: an accepted risk of the spec. | Pass |
+| III. Information flow | Resources stay shielded. Each intent binds an unpublished external identity (FR-025). The fee payload hides the receiver of a move from the solver (D8). The chain reader reads the events in bulk, so the provider learns no resource of the user (D9). The provider learns which identifiers the user resolves: an accepted risk of the spec. Network: the wallet talks only to the RPCs and the pool that the user chooses (`--rpc-url`, `--home-rpc-url`, `--pool-relay`, `--pool-blossom`), so they are peers that the user trusts; each one sees the network address and the time of the requests that it gets. The wallet never connects to the solver: `--solver` gives only its public keys. A transport that hides the network address is the network layer of a later feature (spec, Non-goals). | Pass |
 | IV. Client-side proving | The device makes each leaf proof. The solver makes only the step, root and wrap proofs, whose inputs are proofs. No circuit changes, so no proving time changes. | Pass |
 | V. Verification | The verifier does not change. The account is not the verifier; its gas is measured anyway (D4). | Pass |
 | VI. Interfaces | New interfaces in [contracts/](contracts/): `KeyStateReader`, `KeyEventSubmitter`, `ChainReader`, `WalletStore`, and the wallet library. Each implementation passes the same contract tests. | Pass |
@@ -57,7 +57,7 @@ The design in short (each decision is in [research.md](research.md)):
 | IX. Tests | Unit tests for each behaviour and error path, known-answer tests for the derivation, contract tests for each interface, and end-to-end tests for each user story. | Pass |
 | X. Security | The spec has the threat model. The primitives are reviewed: BIP-39, SLIP-0010, HMAC-SHA512, Argon2id, SQLCipher, ECDSA on P-256. The derivation layout is a new construction with its rationale in D5. Secret types redact `Debug` and zeroize on drop. | Pass, with one entry in Complexity Tracking |
 | XI. Compatibility | Versions for the key state, the identifier string, the fee payload, the wallet store and the derivation layout (D11). No `P256Account` is deployed and the account is not on `main`, so its change needs no migration. | Pass |
-| Scope | The stack runs on one EVM chain. The home chain holds only the key events, which only wallets read. No resource, transaction or contract depends on two chains, so this is not a transaction across controllers, which the constitution defers (D14). | Pass |
+| Scope | Each deployment of the stack settles on one settlement chain. The home chain holds only the key events, which only wallets read. No resource, transaction or contract depends on two chains, so this is not a transaction across controllers, which the constitution defers (D14). | Pass |
 | Governance | The change of the `P256Account` is tested behaviour, so the spec must name it in "Changes to Existing Behaviour". This plan adds that line to the spec. | Pass after the spec edit |
 
 Re-check after Phase 1: the data model and the contracts add no mechanism and no MUST violation. The result stays the same.
@@ -69,12 +69,12 @@ Re-check after Phase 1: the data model and the contracts add no mechanism and no
 ```text
 specs/001-identity-and-keys/
 ├── plan.md              # This file
-├── research.md          # D1 to D14
+├── research.md          # D1 to D15
 ├── data-model.md        # Entities, formats and state transitions
 ├── quickstart.md        # Validation scenarios for each user story
 ├── contracts/
 │   ├── account.md       # The ABI change of the P256Account and its factory
-│   ├── formats.md       # The identifier string, the fee payload, the signed key event
+│   ├── formats.md       # The identifier string, the signed key event, the fee payload, the deployment file, the store header
 │   ├── interfaces.md    # KeyStateReader, KeyEventSubmitter, ChainReader, WalletStore
 │   ├── library.md       # The operations of the wallet library
 │   └── cli.md           # The commands of the command-line wallet

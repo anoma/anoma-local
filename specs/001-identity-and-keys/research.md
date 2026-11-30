@@ -2,7 +2,7 @@
 
 **Feature**: [spec.md](spec.md)
 
-Each decision states its rationale, its costs and the options that were rejected, as the Governance section of the constitution requires. D1 came from the spec; `/speckit-plan` added D2 to D13. D14 records the home chain that the user chose on 2026-11-30.
+Each decision states its rationale, its costs and the options that were rejected, as the Governance section of the constitution requires. D1 came from the spec; `/speckit-plan` added D2 to D13. D14 records the home chain that the user chose on 2026-11-30. D15 came from the analysis of the tasks. The tasks add D16.
 
 ## D1: The external identity has four keys
 
@@ -116,18 +116,20 @@ Each decision states its rationale, its costs and the options that were rejected
 
 - FR-024: only a key event sets the external identity. If the current owner key could set the Grumpkin keys, a thief of the wallet store could make senders encrypt to the thief.
 - FR-027: any party submits a rotation. The signature of the next owner key covers each field, so the submitter cannot change one. Today the signature covers only the next key digest (`P256Account.rotate`).
-- `getKeyState` answers with one `eth_call` at the latest block of the home chain, so a sender needs no log query from the deployment block (SC-010).
+- The `KeyStateSet` events carry each signed key event, so a reader checks the whole chain of key events from the inception, and a provider cannot fake a key state (spec, Threat Model). One `eth_getLogs` with the account address gives the events (SC-010).
 - The check of the P-256 key stays in the account, because the account verifies signatures with it. A wrong Grumpkin key harms only the identity that set it, and the reader rejects it, so the account does not check it (constitution VII).
 - Reorgs: a sender reads the latest block. If a reorg removes a rotation, the keys that senders bound still belong to the user, and the wallet submits the same signed key event again. The moves do not depend on the rotation (D8).
 
 **Costs**:
 
+- Each rotation logs its signature as event data, and each lookup is a log query, not one `eth_call`.
 - The key state takes more storage slots, so `createAccount` and `rotate` cost more gas. The plan measures both with a forge gas snapshot. The signature check of a rotation uses the P256VERIFY precompile, at 6900 gas under [EIP-7951](https://eips.ethereum.org/EIPS/eip-7951).
 - The change of the account is a change of tested behaviour, so the spec names it (Changes to Existing Behaviour). No account is deployed and the account is not on `main`, so the change needs no migration (constitution XI).
 
 **Alternatives considered**:
 
-- **A digest of the external identity in storage and the whole external identity in the event**: rejected. A reader then needs the logs of the right block, and SC-010 wants one simple read with any RPC.
+- **Trust `getKeyState`**: rejected. The provider can return any key state, and the reader cannot detect it.
+- **Only the owner key, the next key digest and the sequence number in storage, and the rest in the event**: deferred. Readers read the events anyway, so this saves storage gas. The plan keeps the storage as it is and measures the gas first (D13).
 - **A second contract that holds the Grumpkin keys**: rejected. The key state would be in two places (constitution VII).
 - **The current owner key signs a change of the other keys**: rejected by FR-024.
 
@@ -233,7 +235,7 @@ Each decision states its rationale, its costs and the options that were rejected
 
 ## D9: The chain reader on an Ethereum RPC reads every event
 
-**Decision**: `RpcChainReader` reads the `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` events of the AnomaVerifier on the chain where the stack runs, with `eth_getLogs`, in block ranges, from the deployment block. The wallet keeps the commitment tree and the nullifiers that it saw in the store, and it makes its membership paths with `anoma_arm::belt::Belt`. It never asks the provider for one path or one nullifier.
+**Decision**: `RpcChainReader` reads the `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` events of the AnomaVerifier on the settlement chain, with `eth_getLogs`, in block ranges, from the deployment block. The wallet keeps the commitment tree and the nullifiers that it saw in the store, and it makes its membership paths with `anoma_arm::belt::Belt`. It never asks the provider for one path or one nullifier.
 
 **Rationale**:
 
@@ -278,7 +280,7 @@ Each decision states its rationale, its costs and the options that were rejected
 
 ## D11: Versions of the formats
 
-**Decision**: The account has `VERSION() = "2.0.0"`. The identifier string starts with `anoma:1`. The signed key event, the fee payload and the store header have the version 1. The database schema has `PRAGMA user_version`. The derivation layout has `PURPOSE`. Known-answer tests fix the keys that one phrase gives for each role and for each key event.
+**Decision**: The account has `VERSION() = "2.0.0"`. The identifier string starts with `anoma:1`. The signed key event, the fee payload, the store header and the deployment file have the version 1. The database schema has `PRAGMA user_version`. The derivation layout has `PURPOSE`. Known-answer tests fix the keys that one phrase gives for each role and for each key event.
 
 **Rationale**: FR-022 and constitution XI. The known-answer tests make FR-017 testable: a later wallet must derive the same keys from the same phrase.
 
@@ -315,7 +317,7 @@ Each decision states its rationale, its costs and the options that were rejected
 
 ## D14: Ethereum is the home chain of each identity
 
-**Decision**: The key events of each identity are on one home chain: Ethereum mainnet in production, and a test chain in a test deployment. The factory and the accounts are deployed only on the home chain. The identifier string names the home chain with its CAIP-2 ID, for example `eip155:1` (contracts/formats.md). The wallet resolves identifiers and submits key events on the home chain, and it reads and sends transactions on the chain where the stack runs, which can be the home chain. No contract on another chain reads the key state.
+**Decision**: The key events of each identity are on one home chain: Ethereum mainnet in production, and a test chain in a test deployment. The factory and the accounts are deployed only on the home chain. The identifier string names the home chain with its CAIP-2 ID, for example `eip155:1` (contracts/formats.md). The wallet resolves identifiers and submits key events on the home chain, and it reads and sends transactions on the settlement chain, which can be the home chain. No contract on another chain reads the key state.
 
 **Rationale**:
 
@@ -327,8 +329,8 @@ Each decision states its rationale, its costs and the options that were rejected
 
 **Costs**:
 
-- Each rotation pays the gas of Ethereum, also for a user who uses only another chain. The forge gas snapshot gives the gas (D13); its price depends on the base fee at that time.
-- When the stack runs on another chain, the wallet needs two RPCs: one of the home chain and one of that chain. The provider of the home chain learns which identifiers the user resolves (spec, Threat Model).
+- Each rotation pays the gas of Ethereum, also for a user who uses only another settlement chain. The forge gas snapshot gives the gas (D13); its price depends on the base fee at that time.
+- When the settlement chain is not the home chain, the wallet needs two RPCs: one of the home chain and one of that chain. The provider of the home chain learns which identifiers the user resolves (spec, Threat Model).
 - A sender that cannot read the home chain cannot send, also when its own chain works.
 - The rotation message has no chain ID (contracts/account.md), so anyone can create a copy of an account on another chain where the factory has the same address, and relay the key events to it. A reader ignores the copy, because the identifier string names the home chain.
 
@@ -339,3 +341,17 @@ Each decision states its rationale, its costs and the options that were rejected
 - **An L2 as the home chain**: rejected. Its gas is lower, but its sequencer can delay a rotation, and each identity depends on the life of that L2.
 - **keriox with witnesses as the source of truth**: rejected, as in D2. The stack would have to run a network of witnesses (constitution I).
 - **A bridge or a light client that gives the key state to contracts on other chains**: not needed, because no contract reads the key state. A later feature can add it if a contract must read it.
+
+## D15: Shared contract test suites behind a `testing` feature
+
+**Decision**: The contract tests of `KeyStateReader`, `KeyEventSubmitter`, `ChainReader` and `WalletStore` are generic functions in `crates/wallet/src/testing.rs`, behind the feature `testing` of `anoma-wallet`. The unit tests of `anoma-wallet` run them for the memory implementations and for `SqlCipherStore`. `crates/integration-test` turns on the feature and runs them for the RPC implementations on anvil, behind `slow-tests`.
+
+**Rationale**: Constitution VI: each implementation passes the same contract tests. The RPC implementations need anvil, which `crates/integration-test` starts, so the suites must be in a crate that both crates can use.
+
+**Costs**: A public module that only tests use, behind a feature. A build without the feature does not compile it. The `cargo test` and `cargo clippy` recipes of `justfile` already use `--all-features`, so the check command compiles it.
+
+**Alternatives considered**:
+
+- **A copy of each suite in each crate**: rejected. The copies drift, and then the implementations no longer pass the same tests.
+- **A separate crate `anoma-wallet-testing`**: rejected. It adds a crate for one module.
+- **All contract tests in `crates/integration-test`**: rejected. The memory implementations and `SqlCipherStore` would then need `slow-tests` and anvil for their unit tests.

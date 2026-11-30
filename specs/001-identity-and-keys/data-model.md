@@ -74,11 +74,13 @@ The inception needs no signature: the identifier commits to it. The owner key of
 
 The result of the key events of an identity, as `getKeyState` of the account returns it: the current external identity, the next key digest, and the sequence number of the latest key event.
 
+The wallet does not trust a key state from the provider. It reads the `KeyStateSet` events of the account on the home chain and checks them in order: the first is the inception, and its CREATE2 address is the identifier; each rotation has the next sequence number, the digest of its owner key is the `next_key_digest` of the key event before, and its signature covers its rotation message. The key state is the result of the last key event. A provider can hold back key events, but it cannot fake one (spec, Threat Model).
+
 ## Identifier and identifier string
 
 The identifier is the address of the `P256Account` of the identity on the home chain (D14): the CREATE2 address that the factory computes from the inception key event. The salt is `keccak256(abi.encode(externalIdentity, nextKeyDigest))` of the inception. Anyone can compute it from the inception and the factory and implementation addresses on the home chain, with no call to the chain.
 
-The identifier string is the text that a user gives to a sender ([contracts/formats.md](contracts/formats.md)). It has a version, the CAIP-2 ID of the home chain, the identifier and, until the inception is on the home chain, the inception key event. The same identifier string is valid on each chain where the stack runs (FR-028).
+The identifier string is the text that a user gives to a sender ([contracts/formats.md](contracts/formats.md)). It has a version, the CAIP-2 ID of the home chain, the identifier and, until the inception is on the home chain, the inception key event. The same identifier string is valid on each settlement chain (FR-028).
 
 Validation: a known version; the home chain of the deployment; a valid address; if it has an inception, the inception passes the checks of an external identity and its CREATE2 address is the identifier. Precedence: if the account has code on the home chain, its key state is the current one, and the inception in the string is not used (FR-006). If the wallet cannot read the home chain, it does not resolve the identifier.
 
@@ -92,13 +94,13 @@ The store is one SQLite file in WAL mode, encrypted with SQLCipher. A header fil
 
 | Table | Fields | Notes |
 | --- | --- | --- |
-| `settings` | home chain ID, factory address, implementation address; chain ID, verifier address, deployment block of the chain where the stack runs | Set at creation; a mismatch with the chain ID of either RPC is an error |
+| `settings` | home chain ID, factory address, implementation address; chain ID, verifier address, deployment block of the settlement chain | Set at creation; a mismatch with the chain ID of either RPC is an error |
 | `identities` | identity index, kind (`owner` or `issuer`), identifier, inception key event, current sequence number, whether the account has code | No phrase |
 | `key_events` | identity, sequence number, internal identity, derivation secret, external identity, next key digest, state | Current and earlier (FR-002) |
 | `unpublished_identities` | identity, sequence number, index `j`, external identity, use (intent ID) | `j` grows by one for each intent |
 | `resources` | resource fields, commitment, nullifier, owner (identity, sequence number, published or `j`), state, the block where the wallet found it | |
 | `intents` | intent ID, terms, the unpublished external identity of the receiver, offered resources, state | |
-| `transactions` | transaction ID, kind (`transfer`, `move`, `mint`), consumed and created resources, fee kind and fee quantity, state | |
+| `transactions` | transaction ID, kind (`transfer`, `move`, `mint`), consumed and created resources, fee kind and fee quantity, the block of the settlement chain at which the wallet sent it, the time at which its pool entry expires, state | |
 | `fee_policies` | kind, fee quantity for a move of one resource | The user sets them (FR-013) |
 | `chain` | cursor (block number and log index), the commitments in order, the nullifiers that the wallet saw | For the `ChainReader` on an RPC (D9) |
 
@@ -117,7 +119,7 @@ Key event of a rotation:
 ```text
 signed ──▶ submitted ──▶ on the home chain
    │            └── a reorg removes it ──▶ signed (the wallet submits it again)
-   └── the home chain has another key event with this sequence number ──▶ superseded (the wallet reads the home chain)
+   └── the home chain has another key event with this sequence number ──▶ superseded (the wallet reports it, and `follow_rotation` with the phrase checks and keeps the key event of the home chain)
 ```
 
 Resource:
@@ -140,9 +142,10 @@ Transaction (transfer, move or mint):
 
 ```text
 proved ──▶ in the pool ──▶ settled
-                       ├─▶ failed (a consumed resource is spent by someone else; the wallet reports it)
-                       └─▶ open with no solver (the wallet reports it, and the user raises the fee or joins another token)
+                       └─▶ failed (a consumed resource is spent by another transaction, also by a later move of the same resources; the wallet reports it)
 ```
+
+The scan report shows each transaction in the pool with its age in blocks of the settlement chain and whether its pool entry has expired. The wallet cannot see whether a solver looked at it. The user can send it again with the same proved actions, or replace a move with a new move of the same resources and a higher fee; the first one that settles consumes the resources.
 
 ## Rotation
 
@@ -152,4 +155,4 @@ Moves: one for each resource of an earlier key event by default, so that a thief
 
 ## Restore
 
-For each identity `i` from 0: derive the inception key event and the identifier; read the key state on the home chain. If the account has code, derive each key event up to its sequence number. Then scan the chain where the stack runs for the resources of each key event and of its unpublished external identities `j` from 0, and stop after 20 indexes with no resource. Stop the identities after 20 that have no account and no resource (D7). An issuer phrase restores with role 5 for the owner key and a zero next key digest.
+For each identity `i` from 0: derive the inception key event and the identifier; read the key state on the home chain. If the account has code, derive each key event up to its sequence number. Then scan the settlement chain for the resources of each key event and of its unpublished external identities `j` from 0, and stop after 20 indexes with no resource. Stop the identities after 20 that have no account and no resource (D7). An issuer phrase restores with role 5 for the owner key and a zero next key digest.

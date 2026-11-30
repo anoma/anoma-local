@@ -60,7 +60,7 @@ Each user story has one test file:
 | `wallet_planned_rotation.rs` | US3: a planned rotation with open intents | The intents stay open and settle (SC-011); the other resources move |
 | `wallet_restore.rs` | US4: rotate three times with tokens under each key, delete the store, restore from the phrase | Each token of the four owner keys is spent (SC-001); a phrase with no use restores nothing |
 | `wallet_issuer.rs` | US5: create an issuer, mint at two times, try to rotate | Both mints have one kind (SC-006); the rotation reverts with `NextKeyMismatch` |
-| `wallet_home_chain.rs` | FR-028: two anvil chains, a home chain with the factory and a second chain with the stack; a sender on the second chain sends tokens to one identifier before and after a rotation on the home chain | Each resource binds the external identity that is current on the home chain (SC-014); the second chain has no account of the identity |
+| `wallet_home_chain.rs` | FR-028: two anvil chains, a home chain with the factory and a separate settlement chain with the stack; a sender on the settlement chain sends tokens to one identifier before and after a rotation on the home chain | Each resource binds the external identity that is current on the home chain (SC-014); the settlement chain has no account of the identity |
 
 ## Measurements
 
@@ -72,7 +72,7 @@ Expected: a Markdown table with the time from the start of a rotation to the set
 
 ## Manual walk-through on anvil
 
-The command-line wallet does the same steps as the tests ([contracts/cli.md](contracts/cli.md)). With anvil, the deployed contracts, a solver and an intent pool running: here the stack runs on the home chain, so `--home-rpc-url` is the `--rpc-url`.
+The command-line wallet does the same steps as the tests ([contracts/cli.md](contracts/cli.md)). With anvil, the deployed contracts, a solver and an intent pool running: here the home chain is also the settlement chain, so `--home-rpc-url` is the `--rpc-url`.
 
 ```bash
 anoma-wallet --store alice-wallet identity new

@@ -27,7 +27,10 @@ interface IP256Account {
         uint256 sequenceNumber;     // the number of rotations
     }
 
-    event KeyStateSet(uint256 indexed sequenceNumber, ExternalIdentity externalIdentity, bytes32 nextKeyDigest);
+    /// The signature is empty for the inception and the signature of the rotation message for a rotation.
+    event KeyStateSet(
+        uint256 indexed sequenceNumber, ExternalIdentity externalIdentity, bytes32 nextKeyDigest, bytes signature
+    );
 
     function initialize(ExternalIdentity calldata externalIdentity, bytes32 nextKeyDigest) external;
 
@@ -74,6 +77,7 @@ As today, the message has no EIP-712 domain: it binds the account but not the ch
 - No function lets the current owner key change the key state (FR-024).
 - The account checks that the owner key is a point of P-256. The wallet that reads a key state checks the other fields (data-model, External identity).
 - `createAccount` returns the existing account if the address has code, so a second creation of the same inception does nothing.
+- Each `KeyStateSet` of a rotation carries the signature of its rotation message, and the inception carries an empty signature. So a reader can check each key event from the inception, with no trust in the provider (data-model, Key state).
 
 ## Errors
 
@@ -85,6 +89,6 @@ As today, the message has no EIP-712 domain: it binds the account but not the ch
 
 ## Contract tests
 
-- forge: `initialize` sets and emits the external identity; `rotate` with each field of the external identity changed after the signature reverts with `InvalidRotationSignature`; a rotation of an issuer account reverts with `NextKeyMismatch`; the salt changes if any field of the inception changes; `getAddress` equals the address that `createAccount` returns.
+- forge: `initialize` sets and emits the external identity with an empty signature; `rotate` emits its signature; `rotate` with each field of the external identity changed after the signature reverts with `InvalidRotationSignature`; a rotation of an issuer account reverts with `NextKeyMismatch`; the salt changes if any field of the inception changes; `getAddress` equals the address that `createAccount` returns.
 - Rust (`slow-tests`): a rotation that `anoma-account` signs succeeds on anvil, and the CREATE2 address that `anoma-account` computes offline equals `getAddress`.
 - Gas: a forge gas snapshot of `createAccount` and `rotate` (D4).

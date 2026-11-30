@@ -2,7 +2,7 @@
 
 **Decisions**: D4, D9, D10, D14 in [research.md](../research.md)
 
-`KeyStateReader` and `KeyEventSubmitter` use the home chain. `ChainReader` uses the chain where the stack runs, which can be the home chain (D14).
+`KeyStateReader` and `KeyEventSubmitter` use the home chain. `ChainReader` uses the settlement chain, which can be the home chain (D14).
 
 The wallet uses each part below only through its trait (constitution VI). Each implementation passes the same contract tests: the tests take the trait as a generic parameter and run once for each implementation. The methods that wait for the network are async, as those of `IntentPool` are.
 
@@ -10,21 +10,21 @@ The wallet also uses the existing traits as they are: `CircuitProver` and `Resou
 
 ## KeyStateReader
 
-Reads the key state of an identifier.
+Reads the key events of an identifier on the home chain.
 
 ```rust
 pub trait KeyStateReader {
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// The key state of the account at `identifier`, or `None` if the address has no code.
-    async fn key_state(&self, identifier: Identifier) -> Result<Option<KeyState>, Self::Error>;
+    /// The key events of the account at `identifier` on the home chain, in order; empty if the account has no code.
+    async fn key_events(&self, identifier: Identifier) -> Result<Vec<SignedKeyEvent>, Self::Error>;
 }
 ```
 
-- Implementations: `RpcKeyStateReader` (any RPC of the home chain: `eth_getCode`, then `getKeyState` at the latest block), `MemoryKeyStateReader` for unit tests.
+- Implementations: `RpcKeyStateReader` (any RPC of the home chain: `eth_getLogs` of `KeyStateSet` with the account address, from the deployment block of the factory), `MemoryKeyStateReader` for unit tests.
 - Errors: `WrongChain` if the chain ID of the RPC is not the home chain; transport errors. On an error, the resolver does not use the inception of the identifier string.
-- Guarantee: it returns the key state as the chain has it. It does not check it; the resolver does (data-model, External identity).
-- Contract tests: an address with no code gives `None`; a created account gives its inception; a rotated account gives the latest key event.
+- Guarantee: it returns the key events as the chain has them. It does not check them; the resolver does (data-model, Key state).
+- Contract tests: an address with no code gives no key event; a created account gives its inception; a rotated account gives each key event in order; a key event with a changed field fails the check of the resolver.
 
 ## KeyEventSubmitter
 
@@ -65,7 +65,7 @@ pub struct ChainUpdate {
 }
 ```
 
-- Implementations: `RpcChainReader` (`eth_getLogs` of `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` over block ranges, from the deployment block, on the chain where the stack runs); `MemoryChainReader` for unit tests. A later feature on sync adds an implementation that does not need every event.
+- Implementations: `RpcChainReader` (`eth_getLogs` of `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` over block ranges, from the deployment block, on the settlement chain); `MemoryChainReader` for unit tests. A later feature on sync adds an implementation that does not need every event.
 - Guarantees: the events come in chain order, with no gap and no repeat between two reads; the wallet keeps the commitment tree with `anoma_arm::belt::Belt` and asks no single path or nullifier, so the provider learns no resource of the user (constitution III).
 - Reorgs: the cursor holds the hash of its block. If that block is no longer in the chain, `read` returns `Reorged`, and the wallet reads again from the last block that it saw as final.
 - Contract tests: two reads with the cursor of the first give the events of one read; a reorg gives `Reorged`.

@@ -25,7 +25,7 @@
 
 ### Session 2026-11-30
 
-- Q: On which chain are the key events of an identity, if the stack runs on more than one chain? → A: On one home chain, Ethereum. One identity is the same on each chain. A sender resolves it from the home chain, also when the resource goes to another chain, so no bridge is necessary.
+- Q: On which chain are the key events of an identity, if the stack runs on more than one chain? → A: On one home chain, Ethereum. One identity is the same on each chain. A sender resolves it from the home chain, also when the resource goes to another settlement chain, so no bridge is necessary.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -119,7 +119,7 @@ An issuer creates an issuer identity from its own recovery phrase and mints toke
 
 - The user creates two intents or transactions that consume the same resource, for example two alternative offers: the first one that settles consumes the resource, the other one fails, and the wallet shows it as void.
 - A thief spends a token before its move settles: the move of that token fails, and the wallet reports the token as spent by someone else.
-- No solver takes the fee of a move, for example because no solver accepts its token: the move stays open, and the wallet reports it, so that the user can raise the fee or leave it in another moved token.
+- No solver takes the fee of a move, for example because no solver accepts its token, or the intent pool drops the move after its lifetime: the move stays open, and the wallet reports its age and whether the pool still holds it. The user sends it again, or sends a new move of the same resources with a higher fee or with the fee in another moved token. The first move that settles consumes the resources, and the other one fails.
 - The user makes a planned rotation, and a thief has the earlier internal identity without the knowledge of the user: the thief can spend the resources of the open intents until they close. A user who suspects a theft rotates for a theft.
 - A sender binds an earlier external identity, because its lookup is old or because the sender is malicious: the resource arrives under an earlier key, and the wallet moves it. If a thief has that key, the thief can spend the resource first.
 - The terms of an intent that the user created before a rotation name an unpublished external identity of the earlier key event: the resource that fills the intent arrives under the earlier key, and the wallet moves it.
@@ -128,6 +128,7 @@ An issuer creates an issuer identity from its own recovery phrase and mints toke
 - The identifier string names a home chain that is not the home chain of the deployment, for example a test chain: the wallet rejects it and sends nothing.
 - A provider gives a key state that does not belong to the identifier: the wallet rejects it. A provider that holds back the latest rotation can cause a sender to bind an earlier external identity.
 - Two wallets of the same identity are active, for example after a restore on a second device: a resource that both spend settles one time, and the second spend fails. A second rotation for the same key event fails.
+- A wallet finds on the home chain a key event of one of its identities that it did not make, for example after a rotation in another wallet store: it reports it and asks for the recovery phrase. It derives that key event from the phrase and checks that the result is the key event on the home chain. If they match, it keeps the key event and moves its resources. If they differ, it reports that someone else has the recovery phrase.
 - The party that should submit a rotation does not submit it, or changes it: a changed rotation fails, because the next owner key signed the whole key event, and the user gives the same signed rotation to another party.
 - The user rotates again before the moves of the previous rotation settle: the wallet moves the remaining resources to the newest external identity.
 - A thief has the recovery phrase: the identity is lost. The user creates a new identity and moves the remaining resources to it, in a race with the thief.
@@ -147,7 +148,7 @@ Identity and backup:
 External identity:
 
 - **FR-006**: Anyone MUST be able to resolve an identifier to its current external identity with any RPC of the home chain and check it against the identifier. Each rotation is on the home chain, so the home chain orders the key events. Until the inception key event is on the home chain, it comes with the identifier, and the reader checks it against the identifier. A key event on the home chain MUST take precedence over an inception key event that comes with the identifier.
-- **FR-028**: An identity MUST be the same on each chain where the stack runs. The key events of each identity MUST be on one home chain, Ethereum, and the identifier string MUST name the home chain. A sender MUST resolve an identifier from the home chain alone, also when the resource goes to another chain, with no bridge and no contract on the other chain.
+- **FR-028**: An identity MUST be the same on each settlement chain. The key events of each identity MUST be on one home chain, Ethereum, and the identifier string MUST name the home chain. A sender MUST resolve an identifier from the home chain alone, also when the resource goes to another settlement chain, with no bridge and no contract on the settlement chain.
 - **FR-007**: Before the wallet creates a resource for an identifier, it MUST look up the current external identity of that identifier and bind that external identity in the resource and its payloads.
 - **FR-024**: The external identity of an identity MUST change only through a key event, and each key event MUST commit to the whole external identity that it sets. The current owner key alone MUST NOT change the external identity.
 - **FR-026**: An identity MUST be able to receive before any of its key events is on chain, with no funds and no transaction of its own. The wallet MUST put the inception key event on the home chain no later than in the first rotation.
@@ -199,7 +200,8 @@ The terms internal identity, external identity, identity name, signsFor and read
 - **Identity**: a party that owns resources. It has one identifier and a sequence of key events. Each key event gives it an internal identity and an external identity.
 - **Identifier**: the stable, self-certifying name of an identity, which senders use. It is an identity name: the key state is the evidence that resolves it to an external identity. The identifier with the number of a key event resolves to one fixed external identity. The current external identity is the one of the latest key event that the reader knows. The identifier commits to the inception key event, so the inception key event can come with the identifier until it is on chain.
 - **Key event**: a public record that sets the keys of an identity: first the inception, then each rotation. Each rotation is on the home chain, and the inception goes on the home chain no later than in the first rotation (FR-026). Each key event commits to the next owner key.
-- **Home chain**: the one chain that holds the key events of each identity: Ethereum. The stack can run on other chains, and each of them uses the identities of the home chain (FR-028).
+- **Home chain**: the one chain that holds the key events of each identity: Ethereum. Each settlement chain uses the identities of the home chain (FR-028).
+- **Settlement chain**: a chain where the verifier settles the transactions of the stack. The home chain can also be a settlement chain.
 - **Key state**: the result of the key events of an identity: the current external identity, the commitment to the next owner key and the number of rotations.
 - **Internal identity**: the secret keys of one key event, which only the device holds: the signing key of the owner, the nullifier key, the discovery secret key and the decryption key.
 - **External identity**: the public keys of one key event, which a sender binds: the owner key, the nullifier key commitment, the discovery key and the encryption key. The hash of the owner key names the owner in a resource. Each key event publishes one external identity, and the wallet derives any number of unpublished ones for the intents of the user from the derivation secret of the key event (FR-025).
@@ -226,7 +228,7 @@ The terms internal identity, external identity, identity name, signsFor and read
 - **SC-011**: After a planned rotation, each intent that was open stays open, and a solver can still fill it.
 - **SC-012**: A solver that knows each published external identity cannot link any intent of the acceptance tests to the identifier of its creator.
 - **SC-013**: In the acceptance test, an identity with no funds and no transaction on chain receives tokens, and its wallet shows them.
-- **SC-014**: In the acceptance test with a home chain and a second chain, a sender on the second chain sends tokens to one identifier before and after a rotation on the home chain. Each resource binds the external identity that is current on the home chain, and the second chain has no account and no contract of the identity.
+- **SC-014**: In the acceptance test with a home chain and a separate settlement chain, a sender on the settlement chain sends tokens to one identifier before and after a rotation on the home chain. Each resource binds the external identity that is current on the home chain, and the settlement chain has no account and no contract of the identity.
 
 ## Threat Model
 
@@ -235,7 +237,7 @@ Adversaries and what they control:
 - A thief with a copy of the wallet store: the current and earlier internal identities and derivation secrets of each identity in it.
 - A thief with the recovery phrase: each key of each identity of the phrase, current and future.
 - A thief with the key of an issuer.
-- A provider that answers lookups and gives chain data, on the home chain or on the chain that the wallet uses: it sees which identifiers a user looks up, and it can hold back or delay data.
+- A provider that answers lookups and gives chain data, on the home chain or on the settlement chain: it sees which identifiers a user looks up, and it can hold back or delay data.
 - An observer of the chain: it sees each public key event and each transaction, with its time and its sender.
 - A malicious sender: it binds any keys that it chooses.
 - A party that submits a key event: it can delay the key event or not submit it, but it cannot change it.
@@ -259,8 +261,9 @@ Accepted risks:
 - A thief who spends a stolen resource can offer a higher fee than the move of that resource.
 - After a planned rotation, the earlier internal identity can spend the resources of open intents until the intents close.
 - Each rotation is a public transaction on the home chain, so anyone sees when an identity rotates. The address that pays its gas is public too, so a payment from an address of the user links that address to the identity.
-- Each rotation pays the gas of the home chain, also for an identity that uses only another chain. The censorship resistance of the home chain sets how fast a rotation after a theft can settle.
+- Each rotation pays the gas of the home chain, also for an identity that uses only another settlement chain. The censorship resistance of the home chain sets how fast a rotation after a theft can settle.
 - A provider that holds back the latest rotation can cause a sender to bind an earlier external identity.
+- Each RPC and each intent pool that the user chooses sees the network address and the time of the requests that it gets.
 - A stolen issuer key allows unlimited minting, and no rotation stops it.
 
 Non-goals:
@@ -284,4 +287,4 @@ Non-goals:
 - A restore checks the identities of a recovery phrase in order, and it stops after a run of identities that have no key event on chain and received no resource, because an identity can receive before its inception key event is on chain. It checks the unpublished external identities of each identity in order, and it stops after a run of ones that received no resource, because an intent can stay unfilled. The plan sets the length of each run.
 - The signsFor and readsFor relations and hardware keys are later features.
 - The home chain of a production deployment is Ethereum mainnet. A test deployment uses a test chain as its home chain, for example Sepolia or anvil, and the identifier string names it.
-- A wallet store works with the home chain and one chain where the stack runs, which can be the home chain. A wallet store for more than one chain is a later feature.
+- A wallet store works with the home chain and one settlement chain, which can be the home chain. A wallet store for more than one chain is a later feature.

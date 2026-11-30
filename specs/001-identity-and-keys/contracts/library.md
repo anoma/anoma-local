@@ -13,7 +13,7 @@ pub struct WalletParts<K, C, P> {
     pub pool: P,
     pub prover: Arc<dyn CircuitProver>,
     pub home: HomeDeployment,     // the home chain (D14): chain ID, factory and implementation addresses
-    pub deployment: Deployment,   // the chain where the stack runs: chain ID, verifier address, deployment block
+    pub deployment: Deployment,   // the settlement chain: chain ID, verifier address, deployment block
     pub solver: GrumpkinPublicKeys,  // the solver that gets the fee payloads and the intent payloads
 }
 ```
@@ -36,6 +36,7 @@ pub struct WalletParts<K, C, P> {
 | `rotate(identity, &phrase, reason)` | Derives the new key event, signs it, stores it, and returns the signed key event and the moves to send. | FR-010, FR-011, FR-012, FR-024, FR-027 |
 | `submit_key_event(&signed, &submitter)` | Sends the signed key event through a `KeyEventSubmitter`. | FR-026, FR-027 |
 | `send_moves(moves)` | Puts each move in the pool. | FR-012, FR-013 |
+| `follow_rotation(identity, &phrase)` | Derives each key event on the home chain that the wallet did not make, checks that it is the key event on the home chain, keeps it, and moves the resources of the earlier keys. | FR-010, FR-014, FR-028 |
 | `exposed_resources()` | The resources that an earlier key can still spend, and those that someone else spent first. | FR-015 |
 | `set_fee_policy(kind, fee)` | The fee of a move of one resource of `kind`. | FR-013 |
 | `restore(&phrase, kind)` | Restores each identity of an owner or an issuer phrase into an empty store (data-model, Restore). | FR-016, FR-017 |
@@ -46,9 +47,10 @@ pub struct WalletParts<K, C, P> {
 One `thiserror` enum, `anoma_wallet::Error`. No variant holds a secret, and its `Display` names the item that failed (FR-021). The main variants:
 
 - `WrongPhrase`: the phrase does not derive the identity, or the next owner key of the rotation is not the committed one (FR-011).
-- `NotResolvable`, `InceptionMismatch`, `InvalidKeyState`, `WrongHomeChain`: from the resolver.
+- `NotResolvable`, `InceptionMismatch`, `InvalidKeyEvent { sequence_number }`, `InvalidKeyState`, `WrongHomeChain`: from the resolver.
 - `InsufficientFunds { kind, needed, available }`.
 - `NoFeePolicy { kind }`: a late resource of a kind with no fee policy; the scan reports it and moves nothing.
+- `ForeignKeyEvent { sequence_number }`: a key event on the home chain that the phrase does not derive; someone else has the recovery phrase.
 - `IssuerCannotRotate`.
 - `Store`, `Chain`, `KeyStates`, `Pool`, `Prover`, `Submitter`: errors of the parts, with their source.
 

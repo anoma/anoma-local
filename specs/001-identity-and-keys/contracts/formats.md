@@ -1,6 +1,6 @@
 # Contract: Formats
 
-**Decisions**: D3, D8, D10, D11, D14 in [research.md](../research.md)
+**Decisions**: D3, D8, D9, D10, D11, D14 in [research.md](../research.md)
 
 Each format that another party or a later version reads has a version (FR-022). A reader rejects a version that it does not know, with an error that names the version.
 
@@ -23,13 +23,13 @@ A reader:
 
 1. parses the version, the home chain and the identifier, and checks the checksum;
 2. checks that the home chain is the home chain of its deployment;
-3. reads the key state of the identifier from the home chain; if the account has code, it uses that key state and ignores `<inception>` (FR-006); if it cannot read the home chain, it stops;
+3. reads the `KeyStateSet` events of the identifier from the home chain and checks them (data-model, Key state); if there are key events, it uses their key state and ignores `<inception>` (FR-006); if it cannot read the home chain, it stops;
 4. if the account has no code, it decodes `<inception>`, checks it as an external identity, and checks that its CREATE2 address is the identifier;
 5. if the account has no code and the string has no inception, it reports that the identifier is not resolvable.
 
-The reader does the same on each chain where the stack runs: the string does not name that chain (FR-028).
+The reader does the same on each settlement chain: the string does not name that chain (FR-028).
 
-Errors: `UnsupportedVersion`, `InvalidChecksum`, `WrongHomeChain` (the string names another home chain than the deployment), `InvalidInception`, `InceptionMismatch` (the CREATE2 address is not the identifier), `InvalidKeyState`, `NotResolvable`.
+Errors: `UnsupportedVersion`, `InvalidChecksum`, `WrongHomeChain` (the string names another home chain than the deployment), `InvalidInception`, `InceptionMismatch` (the CREATE2 address is not the identifier), `InvalidKeyEvent` (a key event on the home chain fails the check), `InvalidKeyState`, `NotResolvable`.
 
 ## Signed key event, version 1
 
@@ -77,6 +77,23 @@ What a solver needs to balance a partial transaction that leaves a fee, and to t
 The wallet puts the fee payload in the app data of the first created resource of the partial transaction: a discovery blob and a resource blob for the Grumpkin keys of the solver that the user chooses, with the deletion criterion `Immediately`, so that the verifier emits no event for them.
 
 The solver accepts the partial transaction only if the delta of its actions is the fee quantity times the kind base of the fee, plus the rcv sum times the generator. The intent payload does not change.
+
+## Deployment file, version 1
+
+A JSON file that `--deployment` names. It gives the contracts of the home chain and of one settlement chain, for a chain that the map in `anoma-bindings` does not know, such as a test chain. It holds no secret.
+
+```json
+{
+  "version": 1,
+  "homeChain": { "chainId": 31337, "factory": "0x…", "implementation": "0x…" },
+  "settlementChain": { "chainId": 31337, "verifier": "0x…", "deploymentBlock": 0 }
+}
+```
+
+- `homeChain`: the `HomeDeployment`: the chain ID of the home chain, and the addresses of the `P256AccountFactory` and of the `P256Account` implementation (D14).
+- `settlementChain`: the `Deployment`: the chain ID of the settlement chain, the address of the AnomaVerifier, and the block of its deployment, where the chain reader starts (D9).
+- Each address is a hexadecimal string of 20 bytes with the prefix `0x`. The two chain IDs are the same when the home chain is also the settlement chain.
+- A reader rejects an unknown version, a missing field and an unknown field, with an error that names the field.
 
 ## Wallet store header, version 1
 

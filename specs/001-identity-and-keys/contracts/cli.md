@@ -10,10 +10,12 @@ The command works as `cast wallet` does: each run opens the store, does one oper
 | --- | --- | --- |
 | `--store <DIR>` | `ANOMA_WALLET_STORE` | `~/.anoma-local/wallet` |
 | `--store-secret-file <FILE>` | `ANOMA_WALLET_STORE_SECRET_FILE` | a prompt on the terminal, with no echo |
-| `--rpc-url <URL>` | `ETH_RPC_URL` | none; required by commands that read the chain where the stack runs |
-| `--home-rpc-url <URL>` | `ANOMA_HOME_RPC_URL` | the `--rpc-url`, if the stack runs on the home chain; required by commands that resolve an identifier or submit a key event (D14) |
-| `--deployment <FILE>` | `ANOMA_DEPLOYMENT` | the deployments of the home chain and of the chain where the stack runs, by chain ID, in `anoma-bindings` |
-| `--pool <URL>…` | `ANOMA_POOL` | none; required by commands that send a partial transaction |
+| `--rpc-url <URL>` | `ETH_RPC_URL` | none; required by commands that read the settlement chain |
+| `--home-rpc-url <URL>` | `ANOMA_HOME_RPC_URL` | the `--rpc-url`, if the settlement chain is the home chain; required by commands that resolve an identifier or submit a key event (D14) |
+| `--deployment <FILE>` | `ANOMA_DEPLOYMENT` | the deployments of the home chain and of the settlement chain, by chain ID, in `anoma-bindings` |
+| `--pool-relay <URL>…` | `ANOMA_POOL_RELAYS` | none; the Nostr relays of the intent pool; required by commands that send a partial transaction |
+| `--pool-blossom <URL>` | `ANOMA_POOL_BLOSSOM` | none; the Blossom server of the intent pool; required with `--pool-relay` |
+| `--pool-lifetime <SECONDS>` | `ANOMA_POOL_LIFETIME` | none; how long the pool keeps each submission; required with `--pool-relay`; the wallet keeps the expiry of each transaction (data-model, Transaction) |
 | `--solver <KEYS>` | `ANOMA_SOLVER` | none; required by commands that send a partial transaction |
 | `--json` | | text for people |
 
@@ -27,6 +29,7 @@ Secrets come only from a prompt with no echo or from a file that an option names
 | `identity add` | Asks for the phrase, and creates the next identity of it. |
 | `identity list` | The identities, with their identifiers and sequence numbers. |
 | `identity show <IDENTITY>` | The identifier string and the key state. |
+| `identity follow <IDENTITY>` | Asks for the phrase and takes the key events that another wallet made (`follow_rotation`). |
 | `issuer new` | Generates an issuer phrase, shows it one time with the warning of FR-019, and creates the issuer identity. |
 | `resolve <IDENTIFIER-STRING>` | The current external identity. |
 | `scan` | Reads the chain and prints the report. |
