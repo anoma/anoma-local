@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use anoma_arm::belt::{Belt, MembershipPath};
 use anoma_arm::resource::{NullifierKey, Resource, created_nonce};
 use anoma_arm::{Fr, Scalar};
-use anoma_discovery::{Discovery, GrumpkinAddress, GrumpkinDiscovery};
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_intent::{IntentLogic, Offer, Payload, Terms};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
@@ -204,8 +204,8 @@ pub fn propose(
     owner: &Party,
     path: MembershipPath,
     terms: Terms,
-    receiver: GrumpkinAddress,
-    solver: &GrumpkinAddress,
+    receiver: GrumpkinPublicKeys,
+    solver: &GrumpkinPublicKeys,
     seed: u64,
 ) -> anyhow::Result<Vec<ProvedAction>> {
     let payload = Payload {

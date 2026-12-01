@@ -47,7 +47,7 @@ Each implementation must keep these constraints:
 - A root proof wrapper needs its own verifier contract, which the AnomaVerifier gets at its deployment.
 - A resource logic is a Noir circuit whose public inputs are the tag, `is_consumed`, the action tree root and the app data hash. A new logic is a new circuit with its own logic ref.
 - A signer signs with ECDSA over SHA-256, as keriox and the secure element of a device do. The token logic accepts only the low s, so `TokenLogic` normalizes the signature.
-- A discovery scheme encrypts BN254 field elements, as the plaintext of a resource and the intent payload are field elements. Its address is in the intent payload, so a new scheme also changes the payloads.
+- A discovery scheme encrypts BN254 field elements, as the plaintext of a resource and the intent payload are field elements. Its public keys are in the intent payload, so a new scheme also changes the payloads.
 - The methods of an intent pool are async, so that a pool on a network can wait for its answers. The pool checks no proof; the solver does.
 
 The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of the end-to-end tests are its client.

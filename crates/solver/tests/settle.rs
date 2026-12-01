@@ -372,8 +372,8 @@ fn propose(
         owner,
         path,
         fixtures::terms(want_issuer, want_quantity, owner, seed)?,
-        receiver.address(),
-        &solver.secret_keys.address(),
+        receiver.public_keys(),
+        &solver.secret_keys.public_keys(),
         seed,
     )
 }

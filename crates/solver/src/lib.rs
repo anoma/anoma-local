@@ -77,7 +77,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         ];
         let (token_logic_ref, intent_logic_ref) = (logic_keys[0].hash, logic_keys[1].hash);
         let mut nullifiers = BTreeSet::new();
-        let candidates: Vec<Candidate<Id, D::Address>> = intents
+        let candidates: Vec<Candidate<Id, D::PublicKeys>> = intents
             .iter()
             .filter_map(|intent| {
                 intent
@@ -90,7 +90,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
                             .discover(&resource.app_data, &self.secret_keys)
                     })
                     .flatten()
-                    .filter_map(|fields| Payload::<D::Address>::from_fields(&fields))
+                    .filter_map(|fields| Payload::<D::PublicKeys>::from_fields(&fields))
                     .filter(|payload| {
                         payload.offer.logic_ref == token_logic_ref
                             && payload.terms.want_logic_ref == token_logic_ref
@@ -158,7 +158,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
     /// The action that consumes the intent and creates the resource of its terms for its receiver.
     fn fill(
         &self,
-        payload: &Payload<D::Address>,
+        payload: &Payload<D::PublicKeys>,
         intent_logic_ref: Fr,
         commitment_tree_root: Fr,
     ) -> Result<ActionWitness, Error> {
@@ -201,17 +201,17 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             commitment_tree_root,
             Scalar::rand(&mut OsRng),
         )?;
-        let address = self.discovery.address(&self.secret_keys);
+        let public_keys = self.discovery.public_keys(&self.secret_keys);
         for created in witness.created_mut() {
-            created.app_data = self.app_data(&address, &created.resource)?;
+            created.app_data = self.app_data(&public_keys, &created.resource)?;
         }
         Ok(witness)
     }
 
-    /// The app data that makes `created` discoverable for the receiver of `address`, with its plaintext.
-    fn app_data(&self, address: &D::Address, created: &Resource) -> Result<AppData, Error> {
+    /// The app data that makes `created` discoverable for the receiver of `public_keys`, with its plaintext.
+    fn app_data(&self, public_keys: &D::PublicKeys, created: &Resource) -> Result<AppData, Error> {
         self.discovery
-            .app_data(address, &created.to_fields())
+            .app_data(public_keys, &created.to_fields())
             .map_err(|error| Error::Discovery(Box::new(error)))
     }
 }

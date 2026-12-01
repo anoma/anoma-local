@@ -212,7 +212,7 @@ fn discoverable(
 ) -> anyhow::Result<ActionWitness> {
     for created in witness.created_mut() {
         created.app_data =
-            GrumpkinDiscovery.app_data(&keys.address(), &created.resource.to_fields())?;
+            GrumpkinDiscovery.app_data(&keys.public_keys(), &created.resource.to_fields())?;
     }
     Ok(witness)
 }

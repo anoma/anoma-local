@@ -8,28 +8,33 @@ pub mod grumpkin;
 use anoma_arm::Fr;
 use anoma_arm::app_data::AppData;
 
-pub use grumpkin::{GrumpkinAddress, GrumpkinDiscovery, GrumpkinSecretKeys};
+pub use grumpkin::{GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 
 /// The public keys of a receiver, as the field elements that an intent payload carries.
-pub trait ReceiverAddress: Sized {
+pub trait DiscoveryPublicKeys: Sized {
     fn to_fields(&self) -> Vec<Fr>;
 
-    /// The address of field elements that `to_fields` wrote, or `None` for others.
+    /// The public keys of field elements that `to_fields` wrote, or `None` for others.
     fn from_fields(fields: &[Fr]) -> Option<Self>;
 }
 
 /// A scheme that makes created resources discoverable for their receivers.
 pub trait Discovery {
     /// What a creator needs to make a resource discoverable for a receiver.
-    type Address: ReceiverAddress;
+    type PublicKeys: DiscoveryPublicKeys;
     /// What a receiver needs to find and read its resources.
     type SecretKeys;
     type Error: std::error::Error + Send + Sync + 'static;
 
-    fn address(&self, secret_keys: &Self::SecretKeys) -> Self::Address;
+    fn public_keys(&self, secret_keys: &Self::SecretKeys) -> Self::PublicKeys;
 
-    /// The app data of a created resource that only the receiver of `address` finds, with `plaintext` for it to read.
-    fn app_data(&self, address: &Self::Address, plaintext: &[Fr]) -> Result<AppData, Self::Error>;
+    /// The app data of a created resource that only the receiver of `public_keys` finds, with `plaintext` for it to
+    /// read.
+    fn app_data(
+        &self,
+        public_keys: &Self::PublicKeys,
+        plaintext: &[Fr],
+    ) -> Result<AppData, Self::Error>;
 
     /// The plaintexts in the app data of a created resource, if the app data is for the secret keys.
     fn discover(&self, app_data: &AppData, secret_keys: &Self::SecretKeys) -> Option<Vec<Vec<Fr>>>;
