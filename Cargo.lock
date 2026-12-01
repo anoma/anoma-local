@@ -1021,6 +1021,7 @@ dependencies = [
  "ark-ec",
  "ark-ff 0.6.0",
  "rand_core 0.6.4",
+ "zeroize",
 ]
 
 [[package]]

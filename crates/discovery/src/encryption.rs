@@ -9,16 +9,23 @@ use anoma_arm::{Fr, Point, Scalar};
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{AdditiveGroup, UniformRand};
 use rand_core::OsRng;
+use zeroize::Zeroize;
 
 /// A Grumpkin public key, which is never the point at infinity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublicKey(Point);
 
-/// A nonzero Grumpkin secret key, with its public key.
+/// A nonzero Grumpkin secret key, with its public key. It zeroizes its scalar on drop.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretKey {
     scalar: Scalar,
     public_key: PublicKey,
+}
+
+impl Drop for SecretKey {
+    fn drop(&mut self) {
+        self.scalar.zeroize();
+    }
 }
 
 /// A message encrypted to a receiver: the public key of the sender's ephemeral key, the tag, and each field element of
@@ -59,18 +66,27 @@ pub fn decrypt(ciphertext: &Ciphertext, receiver: &SecretKey) -> Option<Vec<Fr>>
 impl SecretKey {
     pub fn random() -> Self {
         loop {
-            let scalar = Scalar::rand(&mut OsRng);
-            if scalar != Scalar::ZERO {
-                return Self {
-                    scalar,
-                    public_key: PublicKey((Point::generator() * scalar).into_affine()),
-                };
+            if let Some(key) = Self::from_scalar(Scalar::rand(&mut OsRng)) {
+                return key;
             }
         }
     }
 
+    /// The secret key of a scalar, or `None` for zero, which is no key.
+    pub fn from_scalar(scalar: Scalar) -> Option<Self> {
+        (scalar != Scalar::ZERO).then(|| Self {
+            scalar,
+            public_key: PublicKey((Point::generator() * scalar).into_affine()),
+        })
+    }
+
     pub fn public_key(&self) -> PublicKey {
         self.public_key
+    }
+
+    /// The scalar of the key, for a store that keeps the key.
+    pub fn scalar(&self) -> Scalar {
+        self.scalar
     }
 }
 

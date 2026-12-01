@@ -89,3 +89,16 @@ fn from_bytes_fails_on_an_ephemeral_key_off_the_curve() {
 
     assert_eq!(Ciphertext::from_bytes(&bytes), None);
 }
+
+#[test]
+fn from_scalar_gives_no_key_for_zero_and_the_generator_for_one() {
+    use anoma_arm::{Point, Scalar};
+    use ark_ec::AffineRepr;
+
+    assert!(SecretKey::from_scalar(Scalar::from(0u64)).is_none());
+    let one = SecretKey::from_scalar(Scalar::from(1u64)).expect("one is a key");
+    let (x, y) = Point::generator()
+        .xy()
+        .expect("the generator is not at infinity");
+    assert_eq!(one.public_key().coordinates(), [x, y]);
+}
