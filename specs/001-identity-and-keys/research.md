@@ -184,6 +184,7 @@ Each decision states its rationale, its costs and the options that were rejected
 - Each unpublished external identity adds a discovery key that the wallet tries on each discovery blob, so the scan time grows with the number of intents (D1). The plan measures the scan time against the number of keys on the reference device (D13).
 - A thief of the store derives the unpublished external identities of each stolen key event (spec, accepted risks).
 - Two wallets of the same identity can take the same `j` for two intents. A solver can then link those two intents to each other, but not to the identifier.
+- `bip0032` makes no node from a stored node key and chain code. So the wallet has its own hardened SLIP-0010 step for the children of a derivation secret, with the retry of SLIP-0010 for an invalid key. Tests compare it with the SLIP-0010 test vectors and with `bip0032`.
 
 **Alternatives considered**:
 

@@ -97,7 +97,7 @@ A JSON file that `--deployment` names. It gives the contracts of the home chain 
 
 ## Wallet store header, version 1
 
-A JSON file next to the SQLite file. It holds no secret.
+A JSON file next to the SQLite file, with the name of the SQLite file and `.header.json` after it. It holds no secret.
 
 ```json
 {
