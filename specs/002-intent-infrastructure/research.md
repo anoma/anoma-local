@@ -1,0 +1,281 @@
+# Research: Intent Infrastructure
+
+**Feature**: [spec.md](spec.md)
+
+Each decision states its rationale, its costs and the options that were rejected, as the Governance section of the constitution requires. D1 takes over the fee payload of spec 001 (001 research, D8). `/speckit-plan` added D2 to D14.
+
+## D1: The fee payload stays as spec 001 decided it, and this spec owns it
+
+**Decision**: The fee payload, version 1, stays as [001 contracts/formats.md](../001-identity-and-keys/contracts/formats.md) defines it: the tag and the version, the logic ref and the label ref of the kind of the fee, the fee quantity, and the rcv sum as two halves. The wallet puts it in the app data of the first created resource of a partial transaction that leaves a fee. The solver checks that the delta of the actions is the fee quantity times the kind base of the fee, plus the rcv sum times the generator, and takes the fee with its surplus action. Spec 001 keeps the rationale and the rejected options of 001 D8. This spec owns later versions, and [contracts/formats.md](contracts/formats.md) points to the definition.
+
+**Rationale**: The spec moves the decision to this feature (spec, Changes to Existing Behaviour). The format works as it is for transfers, moves and mints. A second definition would give the format two names (constitution VIII).
+
+**Costs**: None beyond those of 001 D8.
+
+**Alternatives considered**: **Move the definition into this spec**: rejected. The tasks of spec 001 cite it, and a move breaks those citations for no gain.
+
+## D2: One pool interface holds submissions and announcements
+
+**Decision**: The trait `IntentPool` of `crates/intent-pool` changes:
+
+- `lifetime()` gives the lifetime of the pool.
+- `submit(&Submission)` returns a `Receipt`: the id of the submission in the pool, its expiry, and a withdrawal token.
+- `submissions()` lists the live submissions, without the expired and withdrawn ones.
+- `withdraw(&Receipt)` asks the pool to drop a submission. Only the holder of the withdrawal token can ask.
+- `announce(&SolverAnnouncement)` and `announcements()` put and list the solver announcements.
+
+The method `remove` goes away. A solver keeps no pool state about filled submissions: it drops a submission when its nullifiers are on chain (D6). The interface is in [contracts/interfaces.md](contracts/interfaces.md).
+
+**Rationale**:
+
+- FR-001 to FR-006 and FR-019: the pools carry both the submissions and the announcements, so one interface and one transport serve both (constitution VII).
+- The command-line wallet exits after each command, so the pool cannot keep the key of a submission in memory, as `NostrIntentPool::submitted` does today. The receipt gives the wallet the withdrawal token, and the wallet keeps it in its store (D9).
+- FR-003: the receipt gives the expiry, so the wallet knows when a submission leaves the pool.
+- Today the solver calls `remove` after a fill. Since the nullifiers on chain decide what is filled, that call only hid submissions in one pool instance. The solver now filters by nullifiers (D6), which also works after a reorg.
+
+**Costs**: A change of the trait and of its two implementations, `MemoryIntentPool` and `NostrIntentPool`, and of their tests. The withdrawal token is a secret of the wallet.
+
+**Alternatives considered**:
+
+- **A separate `AnnouncementBoard` trait**: rejected. The same transport carries both, and each implementation would implement both traits.
+- **A withdrawal signed by a key of the identity**: rejected. It links two submissions of one creator (FR-004).
+
+## D3: The submission blob has a version
+
+**Decision**: A submission is the proved actions of one intent or of one partial transaction that leaves a fee, with their payloads in the app data of their resources. Its blob, version 1, is the byte `0x01`, then the encoding of `crates/nostr-intent-pool/src/encoding.rs` as it is today. A reader rejects another first byte. The Nostr event of a submission keeps the kind 4211, the `x` tag with the SHA-256 hash of the blob, and the NIP-40 `expiration` tag. It gets a `v` tag with the version of the blob.
+
+**Rationale**: FR-011 and constitution XI. The proofs bind the payloads (FR-010), so the submission holds no data outside the actions, and a pool cannot change what a solver reads.
+
+**Costs**: One byte for each blob. No deployment and no stored blob exists, so no reader needs the blobs without a version.
+
+**Alternatives considered**: **The version only in the event tag**: rejected. A pool on another transport would need its own way to carry it.
+
+## D4: The intent payload gets a tag, a version and an optional fee
+
+**Decision**: The intent payload, version 1, is a list of BN254 field elements:
+
+| Index | Field |
+| --- | --- |
+| 0 | `Poseidon2(IntentPayload, 1)`: the tag and the version |
+| 1 to 3 | the nonce, the rand seed and the nullifier key of the intent |
+| 4 to 9 | the terms: the logic ref, the label ref, the value ref and the quantity that the intent wants, the nullifier key commitment of the receiver, and the rand seed of the wanted resource |
+| 10 to 12 | the offer: its logic ref, its label ref and its quantity |
+| 13 to 15 | the explicit fee: its logic ref, its label ref and its quantity; three zeros if the intent leaves no fee |
+| 16, 17 | the low and the high 128 bits of the rcv sum |
+| 18 and after | the discovery key and the encryption key of the receiver |
+
+The solver accepts the intent only if the delta of its actions is the offer, plus the fee, minus the intent, opened by the rcv sum. For the matcher, an explicit fee is one more order that gives the fee and wants zero of the same kind, as a fee payload is (001 D8). `IntentPayload` is a new value of the hash domain of `anoma-arm`, which only code outside the circuits uses.
+
+**Rationale**:
+
+- FR-011: the intent payload had no version. The tag also lets a solver tell an intent payload from a fee payload with no trial parse.
+- FR-028: an intent can leave an explicit fee. Three zeros say that it leaves none, so one format serves both cases.
+- The circuits do not change (FR-023): the intent logic checks only the terms, and the delta check is code of the solver.
+
+**Costs**: Four more field elements in each intent payload. The intent crate, the solver and the fixtures of the tests change.
+
+**Alternatives considered**:
+
+- **A fee payload next to the intent payload**: rejected. The solver must then relate two payloads of one submission, and their two rcv sums do not add up to one check.
+- **Read the payloads without a tag as an earlier version**: rejected. No deployment exists, so no such payload exists to read (spec, Changes to Existing Behaviour).
+
+## D5: An open submission uses the key pair whose secret key is 1
+
+**Decision**: `anoma-discovery` gets the open keys: `GrumpkinSecretKeys::open()`, whose discovery key and encryption key both have the secret key 1, so both public keys are the generator of Grumpkin. The wallet encrypts the payload of an open submission to these keys, with the same encryption as for a chosen solver. Each solver tries its own keys and the open keys on each payload. The nullifier key of an open intent is in its payload, as for each intent today.
+
+**Rationale**:
+
+- The user confirmed the secret key 1 on 2026-11-30 (spec, Assumptions).
+- FR-024: each party reads the payload with no key from the creator. FR-004: each party sees that a submission is open, because the open keys decrypt it.
+- One encryption for chosen and open submissions (constitution VII), and no change to the circuits (FR-023).
+- The secret key 0 does not work: `SecretKey` is nonzero, and a public key is never the point at infinity (`crates/discovery/src/encryption.rs`).
+
+**Costs**: Each solver makes one more trial decryption for each payload blob. The encryption to a known key hides nothing, so the wallet must warn the user before it sends (FR-025).
+
+**Alternatives considered**:
+
+- **A payload in clear, in a separate blob format**: rejected. It is a second format, and a solver would need two readers.
+- **A new random key pair for each open submission, published in the event**: rejected. The event is outside the proofs, so a pool could change the key, and it is a second mechanism.
+
+## D6: The solver service and its round
+
+**Decision**: A new crate `crates/solver-service`, the package `anoma-solver-service` with the binary `anoma-solver`, runs the solver of `crates/solver` as a service. Each round:
+
+1. It reads the submissions of each of its pools, and keeps one of each blob hash.
+2. It scans the wallet of its identity (D7), which reads the new events of the verifier and gives the nullifier set and the latest commitment tree root (001 D9).
+3. It finds the payloads for its keys and for the open keys (D5), checks each payload against its actions, and verifies the proofs. It keeps the result for each blob hash, so it verifies each submission one time.
+4. It skips each submission with a nullifier in the nullifier set or in a transaction that it sent and that is not in a block, and each submission whose fee is below its minimum fee for that type of submission and kind (FR-013, FR-028).
+5. The matcher chooses the submissions, and the solver proves the fills, its surplus and its fees, and the step, root and wrap proofs (`anoma_prover::transaction::prove` with the `Groth16Wrapper`).
+6. It scans again, and it estimates the gas of the transaction. If a nullifier is now spent or the estimate reverts, it sends nothing in this round (FR-014).
+7. It sends the transaction from its gas address, and keeps its nullifiers as in flight until the receipt comes or the transaction leaves the mempool.
+
+A round starts when the previous round has ended and the settlement chain has a new block, because only a new block can spend a nullifier or add a root. The service learns of new blocks with a subscription to new heads when `--rpc-url` is a WebSocket URL, and else with the polling block watcher of alloy, whose poll interval `--poll-interval` can change. The settlement chain can be a chain with shorter blocks and lower fees than Ethereum mainnet, so no block time is fixed in the service. A round that finds no new submission and no new nullifier proves nothing. `--max-submission-bytes` and `--max-submissions` limit what it reads (spec, Edge Cases). Their defaults come from the measurement of SC-008 (D12). The solver also announces itself at the start, and again each time half of the pool lifetime passes (D8).
+
+**Rationale**:
+
+- FR-012, FR-014 and FR-016. The second scan comes after the proofs, which take most of the time of a round, so the time between the check and the block is short.
+- The solver keeps no state of filled submissions: the nullifiers on chain decide (D2). After a reorg, the wallet reads the chain again (001 D9), and a submission whose fill left the chain is a candidate again.
+- The solver reads the chain with the reader of its wallet (constitution VII), and asks the provider for no single nullifier.
+- `crates/solver` stays a library, with no network and no chain. The service links the solver, the wallet, the prover, the wrap and the pools.
+
+**Costs**:
+
+- The solver needs the wrap setup, about 8 GB of memory (`README.md`, Checks).
+- A round that proves and then finds a spent nullifier loses its proving time.
+- The solver reads and checks each submission of its pools, also those for other solvers (spec, Accepted risks). SC-008 measures this cost.
+
+**Alternatives considered**:
+
+- **`isNullifierContained` for each nullifier**: rejected. It is a second way to read the chain, and one request for each nullifier.
+- **The service in `crates/solver`**: rejected. It would make the matcher library depend on the network, the chain and the wallet.
+- **A fixed interval, for example the 12-second slot of Ethereum**: rejected. The settlement chain can have another block time, and the blocks are what change the state that a round checks.
+- **A subscription to the relays instead of rounds**: deferred. Rounds are simpler, and a new submission waits at most for the next block and the end of the current round.
+
+## D7: The identity of the solver
+
+**Decision**: The solver holds an identity of spec 001 in its own wallet store, through the `anoma-wallet` library (FR-027):
+
+- It creates its surplus and its fees for the current external identity of this identity.
+- Its payload keys are the discovery key and the encryption key of the current key event of this identity. A rotation gives new payload keys and a new announcement. The wallet keeps the keys of the earlier key events, so the solver still reads the submissions for them.
+- Its gas address is a separate secp256k1 key, from a keystore or a private-key file, as `key-event submit` of spec 001 takes it. It is not the account of the identity (001 FR-013).
+- The operator moves funds out with a transfer of spec 001.
+
+**Rationale**:
+
+- The user chose this on 2026-12-01 (spec, Clarifications).
+- One key management for users and solvers (constitution VII): the phrase, the restore and the rotation of spec 001.
+- The payload keys need no new role in the derivation layout of 001 D5.
+- A later remote signer fits the existing interfaces: the owner key signs through `anoma_token::Signer`, which already allows a key outside memory, and the gas key signs through the signer trait of alloy.
+
+**Costs**:
+
+- The solver service depends on the library of spec 001, so the service comes after that library (plan, Order of work).
+- A party that takes the machine of the solver can spend its balance and its gas (spec, Accepted risks).
+- The payload keys are also the keys with which the solver finds and reads the resources that it receives, so a party that learns them reads both.
+
+**Alternatives considered**:
+
+- **Keys in the configuration, as today**: rejected by the user. No rotation and no restore.
+- **A separate fee identity**: rejected by the user. The solver could not use its funds.
+- **A new derivation role for the payload keys**: rejected. It changes the layout of 001 D5, and a rotation already gives new keys.
+
+## D8: The solver announcement
+
+**Decision**: An announcement, version 1, is a JSON document ([contracts/formats.md](contracts/formats.md)). It names the solver identity by its identifier string of spec 001, with the sequence number of its current key event. It also names the settlement chain and the verifier, the address from which the solver submits, the logic refs that the solver fills, and the minimum fees for each type of submission and kind. It has a sequence number of its own, which grows with each announcement. Two keys sign one EIP-712 digest of it, whose domain has the chain ID of the settlement chain and the address of the verifier:
+
+- the owner key of the current key event of the identity, with ECDSA on P-256 over SHA-256, as `anoma-account` signs;
+- the gas address, with ECDSA on secp256k1, as EIP-712 defines.
+
+A wallet keeps an announcement only if:
+
+1. it knows the version, and the settlement chain and the verifier are those of its deployment;
+2. the secp256k1 signature recovers the named address;
+3. the identifier resolves on the home chain (001 contracts/formats.md, Identifier string), the sequence number is that of the current key event, and the announced payload keys are the discovery key and the encryption key of that key event;
+4. the P-256 signature verifies with the owner key of that key event.
+
+For each identifier, it keeps the valid announcement with the highest sequence number.
+
+On Nostr, an announcement is an addressable event of kind 34211 with a `d` tag of the identifier, a `v` tag of the version, the JSON as its content, and an `expiration` tag at the end of the pool lifetime. The solver signs it with a Nostr key that it keeps, so that a relay replaces the earlier event. The wallet does not trust that replacement and orders by the signed sequence number.
+
+**Rationale**:
+
+- FR-019 and FR-020: the keys of the solver and its address sign. The key state of the identity binds the payload keys to the owner key, so the owner key signs for them. No signature with a Grumpkin key is needed.
+- The primitives are reviewed: ECDSA on P-256 and on secp256k1, and EIP-712 (constitution X). Remote signers and hardware wallets support EIP-712.
+- The domain binds the announcement to one deployment, so it cannot be replayed to another one.
+- FR-021: the wallet resolves each announced solver, not only the solver that the user chooses. The provider of the home chain does not learn which solver the user looks at.
+
+**Costs**:
+
+- The wallet resolves each announced identifier on the home chain.
+- An announcement links the identity of the solver to its gas address (spec, Accepted risks).
+- A rotation of the solver makes its earlier announcement invalid until it announces again.
+
+**Alternatives considered**:
+
+- **A Schnorr signature with the Grumpkin keys**: rejected. It needs a signature scheme on Grumpkin that no reviewed library of the workspace has.
+- **Only the gas address signs**: rejected. Any party could then announce the payload keys of another solver (FR-020).
+- **A registry contract**: rejected by the user on 2026-11-30 (spec, Clarifications).
+
+## D9: The submission records of the wallet
+
+**Decision**: The wallet store of spec 001 gets a `submissions` table. For each submission it keeps its blob hash, its type (intent or partial transaction that leaves a fee), whether it is open, the chosen solvers by identifier or by public keys, and for each pool the id, the expiry and the withdrawal token. It also keeps its state (open, settled or void), the block and the time of its settlement, and the time of its creation. The scan sets the state, as it does for intents and transactions today (001 library.md, `scan`).
+
+- `resend_submission` puts the same blob again in each pool that the user names, or in all pools of the wallet. It needs no proof. It refuses a submission that is settled or void.
+- `withdraw_submission` asks each pool to drop the submission, with its withdrawal token, and keeps the state open (FR-005).
+- `solver_records` gives, for each chosen solver, the submissions for it, with their states and the time from creation to settlement (FR-029).
+
+No other operation puts a submission in a pool again (FR-003).
+
+**Rationale**:
+
+- The user chose a dedicated command on 2026-12-01 (spec, Clarifications).
+- FR-029 and the slow game of the spec: the user measures each solver over time from the data of the wallet. The records stay in the encrypted store on the device (constitution III).
+- The same blob needs no new proof, and its nullifiers do not change, so it links nothing new.
+
+**Costs**: A new table and a schema migration in spec 001, and three operations of the library and their commands.
+
+**Alternatives considered**:
+
+- **Send again at each scan**: rejected by the user.
+- **Records shared with other users**: a non-goal of the spec.
+
+## D10: How the wallet chooses solvers and opens submissions
+
+**Decision**: The option `--solver` of spec 001 takes an identifier string of an announced solver or the public keys in hexadecimal, as today, and the user can give it more than once. The wallet encrypts the payload to each chosen solver: one discovery blob and one resource blob for each. `--open` makes the submission open (D5). It shows what each party then reads, and asks for a confirmation, unless `--yes` is given (FR-025). `--open` and `--solver` can come together. The wallet warns when a fee is below the announced minimum of a chosen solver, and sends the submission if the user confirms.
+
+**Rationale**: FR-007, FR-021, FR-025 and FR-028. One flag for each choice, as `cast` takes its options.
+
+**Costs**: Each more solver adds two blobs to the app data, and so to the calldata of the transaction. On a rollup, the fee for the data that the rollup posts to Ethereum grows with the calldata, so this cost is larger there than its gas shows. SC-009 measures the gas and the calldata bytes.
+
+**Alternatives considered**: **One solver for each submission**: rejected. User Story 4, scenario 4 needs two.
+
+## D11: The payloads for solvers do not go into events
+
+**Decision**: The intent payload and the fee payload use the deletion criterion `Immediately`, as 001 contracts/formats.md already states for the fee payload. The verifier then emits no event for them (`AnomaVerifier._emitAppDataBlobs`). `Discovery::app_data` takes the deletion criterion as an argument.
+
+**Rationale**:
+
+- The scan of each wallet reads every `DiscoveryPayload` event and tries its keys on each one (001 D9). A payload for a solver in an event is work for each wallet and gives it nothing.
+- An event costs gas for each byte of data.
+- The proofs bind the deletion criterion through the app data hash (`ActionDigest.appDataHash`), so no circuit and no contract changes.
+
+**Costs**:
+
+- The payloads are still in the input data of the transaction on chain, because the verifier hashes the blobs. A party that later learns the keys of a chosen solver reads the payloads of its earlier submissions from the chain, and each party reads the payloads of open submissions. This plan adds this accepted risk to the spec.
+- The `Discovery` trait and its callers change.
+
+**Alternatives considered**: **Keep `Never` for the intent payload, as today**: rejected, for the reasons above.
+
+## D12: Measurements
+
+**Decision**: The reference device is the one of 001 D13. A new benchmark `submission_scan` in `crates/integration-test` measures the time and the bytes for one solver to read and check 10, 100 and 1,000 submissions from a local relay and a local Blossom server (SC-008). The existing benchmark `execution_gas` measures the gas and the calldata bytes of a transaction with 2 and with 8 submissions, with one chosen solver and with two (SC-009). The settlement chain can be a rollup, where a transaction also pays for the data that the rollup posts to Ethereum, so a solver needs both numbers to set its minimum fees for that chain. The defaults of `--max-submission-bytes` and `--max-submissions` come from these results.
+
+**Rationale**: SC-008 and SC-009, and the costs of D5, D6 and D10. The constitution asks that each number cites a measurement or a source.
+
+**Costs**: Both benchmarks prove transactions, so they run behind `slow-tests`, as `prove_times` does.
+
+**Alternatives considered**: **Estimates from `prove_times`**: rejected. They leave out the download, the trial decryption and the proof verification.
+
+## D13: Names
+
+**Decision**:
+
+- In `CONTEXT.md`, the intent pool holds **submissions**. The glossary gets the submission, the open submission, the open keys, the fee payload, the solver announcement, the pool lifetime, the withdrawal token and the gas address.
+- In code, `PooledIntent` becomes `PooledSubmission`, `IntentPool::intents` becomes `submissions`, and `INTENT_KIND` becomes `SUBMISSION_KIND`. The trait and the crates keep their names, because the intent pool is the term of the constitution.
+- The type that `KeyEventSubmitter::submit` returns in spec 001 is `KeyEventSubmission`, so `Submission` names only a pool submission.
+
+**Rationale**: Constitution VIII: one thing has one name. A partial transaction that leaves a fee is not an intent.
+
+**Costs**: Renames in `crates/intent-pool`, `crates/nostr-intent-pool`, `crates/solver` and their tests.
+
+**Alternatives considered**: **Rename the trait to `SubmissionPool`**: rejected. The constitution and the spec name it the intent pool.
+
+## D14: Order of work
+
+**Decision**: The work has two parts. The first part needs nothing of spec 001: the pool interface (D2), the submission blob (D3), the intent payload (D4), the open keys (D5), the deletion criterion (D11) and the solver library. The second part needs the wallet library of spec 001: the solver service (D6, D7), the announcements (D8) and the wallet operations (D9, D10). The tasks of spec 001 that change the same crates (`crates/intent`, `crates/solver`, `crates/discovery`) come first, so that the two features do not edit the same code at the same time.
+
+**Rationale**: D7 depends on `anoma-wallet`, which spec 001 adds. The first part can go to `next` before it.
+
+**Costs**: The end-to-end tests of User Stories 1 to 5 wait for the second part.
+
+**Alternatives considered**: **A solver identity without the library of spec 001**: rejected by the user (D7).
