@@ -8,12 +8,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anoma_arm::Fr;
-use anoma_arm::action::Action;
-use anoma_arm::belt::{Belt, MembershipPath};
-use anoma_arm::resource::{RESOURCE_FIELDS, Resource};
-use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_arm::belt::MembershipPath;
+use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
-use anoma_integration_test::fixtures::{self, Party, token};
+use anoma_integration_test::fixtures::{self, Party, belt, received, received_token, token};
 use anoma_intent_pool::{IntentPool, MemoryIntentId, MemoryIntentPool, PooledIntent};
 use anoma_prover::action::{self, ActionWitness, ProvedAction};
 use anoma_prover::transaction;
@@ -344,18 +342,6 @@ fn solver(owner: &Party) -> Solver<GrumpkinDiscovery, CpSatMatcher> {
     }
 }
 
-/// The belt of the tokens that the mints create, in their order.
-fn belt(mints: &[ActionWitness]) -> anyhow::Result<Belt> {
-    let mut belt = Belt::default();
-    belt.append(
-        &mints
-            .iter()
-            .map(|mint| Ok(fixtures::first_created(mint)?.commitment()))
-            .collect::<anyhow::Result<Vec<_>>>()?,
-    );
-    Ok(belt)
-}
-
 /// The proved action of `owner` that gives up the token of `mint` at `path` for an intent that wants `want`, an issuer
 /// and a quantity, for the keys of `receiver`. The payload is for the keys of the solver.
 fn propose(
@@ -376,44 +362,4 @@ fn propose(
         &solver.secret_keys.public_keys(),
         seed,
     )
-}
-
-/// The label ref, quantity and nullifier key commitment of `quantity` tokens of `issuer` for `owner`.
-fn received_token(issuer: &Party, quantity: u128, owner: &Party) -> (Fr, u128, Fr) {
-    (
-        issuer.key_hash(),
-        quantity,
-        owner.nullifier_key.commitment(),
-    )
-}
-
-/// The label ref, quantity and nullifier key commitment of each created resource whose plaintext the keys decrypt,
-/// sorted.
-fn received(actions: &[Action], keys: &GrumpkinSecretKeys) -> Vec<(Fr, u128, Fr)> {
-    let mut received: Vec<(Fr, u128, Fr)> = actions
-        .iter()
-        .flat_map(|action| &action.resources)
-        .filter(|created| !created.is_consumed)
-        .filter_map(|created| {
-            GrumpkinDiscovery
-                .discover(&created.app_data, keys)?
-                .iter()
-                .filter_map(|fields| {
-                    Resource::from_fields(
-                        <&[Fr; RESOURCE_FIELDS]>::try_from(fields.as_slice()).ok()?,
-                    )
-                    .ok()
-                })
-                .find(|resource| resource.commitment() == created.tag)
-        })
-        .map(|resource| {
-            (
-                resource.label_ref,
-                resource.quantity,
-                resource.nullifier_key_commitment,
-            )
-        })
-        .collect();
-    received.sort();
-    received
 }

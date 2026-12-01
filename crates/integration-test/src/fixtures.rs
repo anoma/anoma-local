@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use anoma_arm::action::Action;
 use anoma_arm::belt::{Belt, MembershipPath};
-use anoma_arm::resource::{NullifierKey, Resource, created_nonce};
+use anoma_arm::resource::{NullifierKey, RESOURCE_FIELDS, Resource, created_nonce};
 use anoma_arm::{Fr, Scalar};
-use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_intent::{IntentLogic, Offer, Payload, Terms};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
@@ -235,4 +236,56 @@ pub fn propose(
         created.app_data = GrumpkinDiscovery.app_data(solver, &payload.to_fields())?;
     }
     Ok(action::prove(circuit_prover(), &witness)?.actions)
+}
+
+/// The belt of the tokens that the mints create, in their order.
+pub fn belt(mints: &[ActionWitness]) -> anyhow::Result<Belt> {
+    let mut belt = Belt::default();
+    belt.append(
+        &mints
+            .iter()
+            .map(|mint| Ok(first_created(mint)?.commitment()))
+            .collect::<anyhow::Result<Vec<_>>>()?,
+    );
+    Ok(belt)
+}
+
+/// The label ref, quantity and nullifier key commitment of `quantity` tokens of `issuer` for `owner`.
+pub fn received_token(issuer: &Party, quantity: u128, owner: &Party) -> (Fr, u128, Fr) {
+    (
+        issuer.key_hash(),
+        quantity,
+        owner.nullifier_key.commitment(),
+    )
+}
+
+/// The label ref, quantity and nullifier key commitment of each created resource whose plaintext the keys decrypt,
+/// sorted.
+pub fn received(actions: &[Action], keys: &GrumpkinSecretKeys) -> Vec<(Fr, u128, Fr)> {
+    let mut received: Vec<(Fr, u128, Fr)> = actions
+        .iter()
+        .flat_map(|action| &action.resources)
+        .filter(|created| !created.is_consumed)
+        .filter_map(|created| {
+            GrumpkinDiscovery
+                .discover(&created.app_data, keys)?
+                .iter()
+                .filter_map(|fields| {
+                    Resource::from_fields(
+                        <&[Fr; RESOURCE_FIELDS]>::try_from(fields.as_slice()).ok()?,
+                    )
+                    .ok()
+                })
+                .find(|resource| resource.commitment() == created.tag)
+        })
+        .map(|resource| {
+            (
+                resource.label_ref,
+                resource.quantity,
+                resource.nullifier_key_commitment,
+            )
+        })
+        .collect();
+    received.sort();
+    received
 }

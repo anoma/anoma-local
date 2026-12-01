@@ -6,7 +6,7 @@ use anoma_arm::belt::{Belt, node_hash};
 use anoma_arm::delta::{ResourceDelta, unit_delta};
 use anoma_arm::digest::{Deployment, extend};
 use anoma_arm::field::{from_bytes, scalar_limbs, to_bytes, to_hex};
-use anoma_arm::hash::poseidon2_hash;
+use anoma_arm::hash::{Domain, hash, poseidon2_hash};
 use anoma_arm::resource::{NullifierKey, Resource, created_nonce};
 use anoma_arm::{Fr, Point, Scalar};
 use ark_ec::{AffineRepr, CurveGroup};
@@ -25,6 +25,15 @@ fn poseidon2_hash_matches_noir() {
     assert_eq!(
         poseidon2_hash(&[Fr::from(1000u64), Fr::from(2000u64)]),
         fr("0x118d5a5ecb25dafe99eb45cb196604a23d0b7c0cbd0c2be29e0787e59b7a1d8a")
+    );
+}
+
+#[test]
+fn fee_payload_domain_is_17() {
+    assert_eq!(Domain::FeePayload as u64, 17);
+    assert_eq!(
+        hash(Domain::FeePayload, &[Fr::from(1u64)]),
+        poseidon2_hash(&[Fr::from(17u64), Fr::from(1u64)])
     );
 }
 

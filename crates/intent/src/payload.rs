@@ -42,6 +42,8 @@ pub enum Mismatch {
     NotCreated,
     #[error("the delta of the actions is not the offer minus the intent")]
     Delta,
+    #[error("the delta of the actions is not the fee of the fee payload")]
+    FeeDelta,
 }
 
 impl<A: DiscoveryPublicKeys> Payload<A> {

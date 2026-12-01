@@ -25,6 +25,8 @@ pub enum Domain {
     CiphertextTag = 14,
     Nullifiers = 15,
     CircuitKeys = 16,
+    /// The tag of a fee payload, with its version. No circuit uses it.
+    FeePayload = 17,
 }
 
 /// Hashes the domain and the inputs with Poseidon2.
