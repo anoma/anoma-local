@@ -35,7 +35,7 @@ pub trait KeyEventSubmitter {
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Creates the account with the inception if it has no code, then makes the rotation.
-    async fn submit(&self, key_event: &SignedKeyEvent) -> Result<Submission, Self::Error>;
+    async fn submit(&self, key_event: &SignedKeyEvent) -> Result<KeyEventSubmission, Self::Error>;
 }
 ```
 
