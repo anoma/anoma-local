@@ -357,3 +357,20 @@ Spec 002 owns this decision now ([002 research.md](../002-intent-infrastructure/
 - **A copy of each suite in each crate**: rejected. The copies drift, and then the implementations no longer pass the same tests.
 - **A separate crate `anoma-wallet-testing`**: rejected. It adds a crate for one module.
 - **All contract tests in `crates/integration-test`**: rejected. The memory implementations and `SqlCipherStore` would then need `slow-tests` and anvil for their unit tests.
+
+## D16: `clap` and `rpassword` for the command-line wallet
+
+**Decision**: The command `anoma-wallet` parses its arguments with `clap` 4.6.10 and its features `derive` and `env`. It reads the store secret and the recovery phrase from the terminal with `rpassword` 7.5.5, which turns off the echo. Both versions are the latest on crates.io on 2026-12-01 (`cargo search`).
+
+**Rationale**:
+
+- `clap` gives each global option of contracts/cli.md its environment variable (`env`), checks the options that need other options (`requires`), writes the help, and exits with the code 2 on a usage error, as contracts/cli.md states.
+- `rpassword` does one thing: it reads a line from the terminal with no echo, on Unix, macOS and Windows ([crates.io](https://crates.io/crates/rpassword)). FR-021 needs this for each secret that does not come from a file.
+
+**Costs**: `clap` with `derive` adds a procedural macro to the build of the command. The library does not depend on either crate.
+
+**Alternatives considered**:
+
+- **A smaller argument parser, such as `lexopt`**: rejected. The command would need its own code for the environment variables, the help and the exit codes.
+- **`dialoguer` for the prompt**: rejected. It also has confirmation and selection prompts, which the wallet does not use; the user chose `rpassword` on 2026-12-01.
+- **A prompt with the terminal settings of the operating system in the wallet code**: rejected. It needs code for each platform.

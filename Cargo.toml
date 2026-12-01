@@ -32,6 +32,7 @@ ark-grumpkin = "0.6.0"
 axum = "0.8.9"
 blossom-rs = { version = "0.6.1", default-features = false }
 bn254_blackbox_solver = "1.0.0"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 cp_sat = "0.4.1"
 hex = "0.4.3"
 nostr = "0.45.7"

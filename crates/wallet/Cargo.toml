@@ -1,0 +1,12 @@
+[package]
+name = "anoma-wallet"
+description = "The wallet of anoma-local: the identities and keys of a user, their resources, and the transactions that spend them"
+version = { workspace = true }
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+
+[features]
+# The contract test suites of the wallet interfaces, for the crates that implement them.
+testing = []

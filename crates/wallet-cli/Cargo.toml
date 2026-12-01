@@ -1,0 +1,18 @@
+[package]
+name = "anoma-wallet-cli"
+description = "The command-line wallet of anoma-local, on the wallet library only"
+version = { workspace = true }
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+
+[[bin]]
+name = "anoma-wallet"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
