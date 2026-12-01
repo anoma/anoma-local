@@ -1,6 +1,6 @@
 [package]
 name = "anoma-bindings"
-description = "The Rust bindings of the AnomaVerifier, P256Account and P256AccountFactory contracts, and the conversions of the resource machine types to its types"
+description = "The Rust bindings of the AnomaVerifier, P256Account and P256AccountFactory contracts, the conversions of the resource machine types to its types, and the deployments of the contracts"
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
@@ -11,3 +11,9 @@ homepage = { workspace = true }
 alloy = { workspace = true }
 anoma-arm = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+tempfile = { workspace = true }
