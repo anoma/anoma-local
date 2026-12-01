@@ -16,34 +16,51 @@ import {IP256Account} from "./interfaces/IP256Account.sol";
 
 /// @title P256Account
 /// @author Heueristik, 2026
-/// @notice The ERC-4337 account of one P-256 key, which commits to the digest of its next key, so that only the next
-/// key can rotate the key. The key signs the 32 bytes of a hash with ECDSA over SHA-256, as the token logic and keriox
-/// sign. The EntryPoint calls the ERC-7821 `execute`.
-/// @dev No function lets the key change the key state, the code or the callers of the account, so a thief of the key
-/// cannot lock out the holder of the next key. So the account has no upgrade, no owner and no delegatecall.
+/// @notice The ERC-4337 account of one external identity, which commits to the digest of its next owner key, so that
+/// only the next owner key can rotate the key state. The owner key signs the 32 bytes of a hash with ECDSA over
+/// SHA-256, as the token logic signs. The EntryPoint calls the ERC-7821 `execute`.
+/// @dev No function lets the owner key change the key state, the code or the callers of the account, so a thief of the
+/// owner key cannot lock out the holder of the next owner key. So the account has no upgrade, no owner and no
+/// delegatecall. The account checks only the owner key of an external identity; the wallets that read the key state
+/// check the other fields.
 /// @custom:security-contact security@anoma.foundation
 contract P256Account is IP256Account, Account, ERC7739, ERC7821, ERC721Holder, ERC1155Holder, Initializable {
     // The compiler hashes the string at compile time.
     /* solhint-disable gas-small-strings */
     /// @notice The first word of a rotation message, which separates it from the messages of other protocols. The
     /// message binds the account but not the chain ID.
-    bytes32 internal constant _ROTATION_TYPEHASH =
-        keccak256("Rotation(address account,uint256 sequenceNumber,bytes32 nextKeyDigest)");
+    bytes32 internal constant _ROTATION_TYPEHASH = keccak256(
+        "Rotation(address account,uint256 sequenceNumber,ExternalIdentity externalIdentity,bytes32 nextKeyDigest)"
+        "ExternalIdentity(PublicKey ownerKey,bytes32 nullifierKeyCommitment,GrumpkinPoint discoveryKey,"
+        "GrumpkinPoint encryptionKey)GrumpkinPoint(uint256 x,uint256 y)PublicKey(bytes32 x,bytes32 y)"
+    );
+
+    /// @notice The EIP-712 type hash of an external identity.
+    bytes32 internal constant _EXTERNAL_IDENTITY_TYPEHASH = keccak256(
+        "ExternalIdentity(PublicKey ownerKey,bytes32 nullifierKeyCommitment,GrumpkinPoint discoveryKey,"
+        "GrumpkinPoint encryptionKey)GrumpkinPoint(uint256 x,uint256 y)PublicKey(bytes32 x,bytes32 y)"
+    );
+
+    /// @notice The EIP-712 type hash of a Grumpkin point.
+    bytes32 internal constant _GRUMPKIN_POINT_TYPEHASH = keccak256("GrumpkinPoint(uint256 x,uint256 y)");
+
+    /// @notice The EIP-712 type hash of a P-256 public key.
+    bytes32 internal constant _PUBLIC_KEY_TYPEHASH = keccak256("PublicKey(bytes32 x,bytes32 y)");
     /* solhint-enable gas-small-strings */
 
     KeyState internal _keyState;
 
-    /// @notice Thrown if a key is not a point of the P-256 curve.
+    /// @notice Thrown if an owner key is not a point of the P-256 curve.
     /// @param x The x coordinate.
     /// @param y The y coordinate.
     error InvalidPublicKey(bytes32 x, bytes32 y);
 
-    /// @notice Thrown if the digest of the new key of a rotation is not the committed next-key digest.
+    /// @notice Thrown if the digest of the new owner key of a rotation is not the committed next-key digest.
     /// @param nextKeyDigest The committed next-key digest.
-    /// @param newKeyDigest The digest of the new key.
+    /// @param newKeyDigest The digest of the new owner key.
     error NextKeyMismatch(bytes32 nextKeyDigest, bytes32 newKeyDigest);
 
-    /// @notice Thrown if the new key of a rotation did not sign the rotation message.
+    /// @notice Thrown if the new owner key of a rotation did not sign the rotation message.
     error InvalidRotationSignature();
 
     /// @notice Disables the initializer of the implementation, which the accounts clone.
@@ -52,26 +69,48 @@ contract P256Account is IP256Account, Account, ERC7739, ERC7821, ERC721Holder, E
     }
 
     /// @inheritdoc IP256Account
-    function initialize(PublicKey calldata key, bytes32 nextKeyDigest) external override initializer {
-        if (!P256.isValidPublicKey(key.x, key.y)) revert InvalidPublicKey({x: key.x, y: key.y});
-        _setKeyState({key: key, nextKeyDigest: nextKeyDigest, sequenceNumber: 0});
+    function initialize(ExternalIdentity calldata externalIdentity, bytes32 nextKeyDigest)
+        external
+        override
+        initializer
+    {
+        _checkOwnerKey(externalIdentity.ownerKey);
+        _setKeyState({
+            externalIdentity: externalIdentity, nextKeyDigest: nextKeyDigest, sequenceNumber: 0, signature: ""
+        });
     }
 
     /// @inheritdoc IP256Account
-    function rotate(PublicKey calldata newKey, bytes32 newNextKeyDigest, bytes calldata signature) external override {
+    function rotate(ExternalIdentity calldata newExternalIdentity, bytes32 newNextKeyDigest, bytes calldata signature)
+        external
+        override
+    {
+        PublicKey calldata newKey = newExternalIdentity.ownerKey;
         bytes32 nextKeyDigest = _keyState.nextKeyDigest;
         bytes32 newKeyDigest = _keyDigest(newKey);
         if (newKeyDigest != nextKeyDigest) {
             revert NextKeyMismatch({nextKeyDigest: nextKeyDigest, newKeyDigest: newKeyDigest});
         }
+        _checkOwnerKey(newKey);
 
         uint256 sequenceNumber = _keyState.sequenceNumber + 1;
-        bytes memory message = abi.encode(_ROTATION_TYPEHASH, address(this), sequenceNumber, newNextKeyDigest);
+        bytes memory message = abi.encode(
+            _ROTATION_TYPEHASH,
+            address(this),
+            sequenceNumber,
+            _hashExternalIdentity(newExternalIdentity),
+            newNextKeyDigest
+        );
         if (!_isValidSignature({digest: sha256(message), signature: signature, x: newKey.x, y: newKey.y})) {
             revert InvalidRotationSignature();
         }
 
-        _setKeyState({key: newKey, nextKeyDigest: newNextKeyDigest, sequenceNumber: sequenceNumber});
+        _setKeyState({
+            externalIdentity: newExternalIdentity,
+            nextKeyDigest: newNextKeyDigest,
+            sequenceNumber: sequenceNumber,
+            signature: signature
+        });
     }
 
     /// @inheritdoc IP256Account
@@ -79,15 +118,35 @@ contract P256Account is IP256Account, Account, ERC7739, ERC7821, ERC721Holder, E
         keyState = _keyState;
     }
 
+    // The name of the interface is in capitals, as `IMPLEMENTATION` of the factory.
+    // forge-lint: disable-next-item(mixed-case-function)
+    /// @inheritdoc IP256Account
+    function VERSION() external pure override returns (string memory version) {
+        version = "2.0.0";
+    }
+
     /// @notice Sets the key state and emits it.
-    /// @param key The key.
-    /// @param nextKeyDigest The digest of the next key.
+    /// @param externalIdentity The external identity.
+    /// @param nextKeyDigest The digest of the next owner key.
     /// @param sequenceNumber The number of rotations since the creation of the account.
-    function _setKeyState(PublicKey calldata key, bytes32 nextKeyDigest, uint256 sequenceNumber) internal {
-        _keyState = KeyState({key: key, nextKeyDigest: nextKeyDigest, sequenceNumber: sequenceNumber});
+    /// @param signature Empty at the creation, and the signature of the rotation message at a rotation.
+    function _setKeyState(
+        ExternalIdentity calldata externalIdentity,
+        bytes32 nextKeyDigest,
+        uint256 sequenceNumber,
+        bytes memory signature
+    ) internal {
+        _keyState = KeyState({
+            externalIdentity: externalIdentity, nextKeyDigest: nextKeyDigest, sequenceNumber: sequenceNumber
+        });
         // The calls before the event are static calls to the SHA-256 and P-256 precompiles.
         // forge-lint: disable-next-item(reentrancy-events)
-        emit KeyStateSet({sequenceNumber: sequenceNumber, key: key, nextKeyDigest: nextKeyDigest});
+        emit KeyStateSet({
+            sequenceNumber: sequenceNumber,
+            externalIdentity: externalIdentity,
+            nextKeyDigest: nextKeyDigest,
+            signature: signature
+        });
     }
 
     /// @notice Allows the EntryPoint and the account to call `execute`.
@@ -107,18 +166,18 @@ contract P256Account is IP256Account, Account, ERC7739, ERC7821, ERC721Holder, E
             caller == address(entryPoint()) || super._erc7821AuthorizedExecutor(caller, mode, executionData);
     }
 
-    /// @notice Returns whether the key signed the 32 bytes of a hash: a user operation hash, or an ERC-1271 hash after
-    /// the nested EIP-712 steps of ERC-7739.
+    /// @notice Returns whether the owner key signed the 32 bytes of a hash: a user operation hash, or an ERC-1271 hash
+    /// after the nested EIP-712 steps of ERC-7739.
     /// @param hash The hash.
     /// @param signature The 64 bytes `r ‖ s` of the signature, with low `s`.
-    /// @return isValid Whether the key signed `hash`.
+    /// @return isValid Whether the owner key signed `hash`.
     function _rawSignatureValidation(bytes32 hash, bytes calldata signature)
         internal
         view
         override
         returns (bool isValid)
     {
-        PublicKey storage key = _keyState.key;
+        PublicKey storage key = _keyState.externalIdentity.ownerKey;
         isValid = _isValidSignature({digest: sha256(abi.encode(hash)), signature: signature, x: key.x, y: key.y});
     }
 
@@ -137,10 +196,34 @@ contract P256Account is IP256Account, Account, ERC7739, ERC7821, ERC721Holder, E
         isValid = P256.verify({h: digest, r: bytes32(signature[:32]), s: bytes32(signature[32:]), qx: x, qy: y});
     }
 
+    /// @notice Reverts if an owner key is not a point of the P-256 curve.
+    /// @param key The owner key.
+    function _checkOwnerKey(PublicKey calldata key) internal pure {
+        if (!P256.isValidPublicKey(key.x, key.y)) revert InvalidPublicKey({x: key.x, y: key.y});
+    }
+
     /// @notice Returns the digest of a key: the SHA-256 hash of its 64 bytes `x ‖ y`.
     /// @param key The key.
     /// @return digest The digest.
     function _keyDigest(PublicKey calldata key) internal pure returns (bytes32 digest) {
         digest = sha256(abi.encode(key.x, key.y));
+    }
+
+    /// @notice Returns the EIP-712 hash of an external identity, which the rotation message holds.
+    /// @param externalIdentity The external identity.
+    /// @return hash The hash.
+    function _hashExternalIdentity(ExternalIdentity calldata externalIdentity) internal pure returns (bytes32 hash) {
+        PublicKey calldata ownerKey = externalIdentity.ownerKey;
+        GrumpkinPoint calldata discoveryKey = externalIdentity.discoveryKey;
+        GrumpkinPoint calldata encryptionKey = externalIdentity.encryptionKey;
+        hash = keccak256(
+            abi.encode(
+                _EXTERNAL_IDENTITY_TYPEHASH,
+                keccak256(abi.encode(_PUBLIC_KEY_TYPEHASH, ownerKey.x, ownerKey.y)),
+                externalIdentity.nullifierKeyCommitment,
+                keccak256(abi.encode(_GRUMPKIN_POINT_TYPEHASH, discoveryKey.x, discoveryKey.y)),
+                keccak256(abi.encode(_GRUMPKIN_POINT_TYPEHASH, encryptionKey.x, encryptionKey.y))
+            )
+        );
     }
 }

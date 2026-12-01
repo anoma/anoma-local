@@ -47,6 +47,14 @@ contracts-test *args: belt-ffi-build
 belt-ffi-build:
     cargo build --release -p anoma-belt-ffi
 
+# Write the gas snapshot of the account and its factory; the fuzz tests have no fixed gas
+contracts-gas-snapshot:
+    cd contracts && forge snapshot --match-contract '^P256Account(Factory)?Test$' --no-match-test '^testFuzz_'
+
+# Check the committed gas snapshot of the account and its factory
+contracts-gas-snapshot-check:
+    cd contracts && forge snapshot --check --match-contract '^P256Account(Factory)?Test$' --no-match-test '^testFuzz_'
+
 # Lint contracts: forge lint, then solhint for the rules that forge lint lacks
 contracts-lint:
     cd contracts && forge lint --deny notes
@@ -80,7 +88,7 @@ bindings-check: contracts-gen-bindings
     git diff --exit-code -- crates/bindings/src/generated/
 
 # Run every contract check that CI runs
-contracts-check: contracts-fmt-check contracts-lint contracts-static-analysis contracts-test
+contracts-check: contracts-fmt-check contracts-lint contracts-static-analysis contracts-test contracts-gas-snapshot-check
 
 # --- Circuits ---
 

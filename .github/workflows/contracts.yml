@@ -77,5 +77,8 @@ jobs:
       - name: Run Forge tests
         run: just contracts-test
 
+      - name: Check the gas snapshot
+        run: just contracts-gas-snapshot-check
+
       - name: Check the Rust bindings
         run: just bindings-check
