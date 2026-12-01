@@ -10,3 +10,39 @@ homepage = { workspace = true }
 [features]
 # The contract test suites of the wallet interfaces, for the crates that implement them.
 testing = []
+
+[dependencies]
+alloy = { workspace = true }
+anoma-account = { workspace = true }
+anoma-arm = { workspace = true }
+anoma-bindings = { workspace = true }
+anoma-discovery = { workspace = true }
+anoma-intent = { workspace = true }
+anoma-intent-pool = { workspace = true }
+anoma-prover = { workspace = true }
+anoma-token = { workspace = true }
+argon2 = { workspace = true }
+ark-ff = { workspace = true }
+base64 = { workspace = true }
+bip0032 = { workspace = true }
+bip39 = { workspace = true }
+hmac = { workspace = true }
+p256 = { workspace = true }
+rand_core = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+hex = { workspace = true }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+
+[[test]]
+name = "interfaces"
+required-features = ["testing"]

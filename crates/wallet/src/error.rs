@@ -1,1 +1,136 @@
-//! The errors of the wallet operations.
+//! The errors of the wallet operations. No variant holds a secret, and each message names the item that failed
+//! (FR-021).
+
+use crate::TokenKind;
+use crate::derivation::{DerivationError, PhraseError};
+use crate::identity::{ExternalIdentityError, Identifier, IdentifierStringError};
+
+/// The error of a part of the wallet: its store, a chain, the pool, the prover or the submitter.
+pub type PartError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The chain of a part of the wallet, which `Wallet::create` and `Wallet::open` compare with the deployments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainRole {
+    /// The chain of the `KeyStateReader`.
+    Home,
+    /// The chain of the `ChainReader`.
+    Settlement,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The phrase does not derive the identity, or the next owner key of a rotation is not the committed one (FR-011).
+    #[error("the recovery phrase does not derive the keys of identity {identity}")]
+    WrongPhrase { identity: u32 },
+    #[error(transparent)]
+    Phrase(#[from] PhraseError),
+    #[error(transparent)]
+    Derivation(#[from] DerivationError),
+    #[error(transparent)]
+    InvalidIdentifierString(#[from] IdentifierStringError),
+    #[error(
+        "the identifier string names the home chain eip155:{found}, and the home chain of the deployment is \
+         eip155:{expected}"
+    )]
+    WrongHomeChain { expected: u64, found: u64 },
+    #[error(
+        "the CREATE2 address of the inception in the identifier string is not the identifier {identifier}"
+    )]
+    InceptionMismatch { identifier: Identifier },
+    #[error(
+        "the account {identifier} has no key event on the home chain, and its identifier string has no inception"
+    )]
+    NotResolvable { identifier: Identifier },
+    #[error(
+        "key event {sequence_number} of the account {identifier} on the home chain fails its check"
+    )]
+    InvalidKeyEvent {
+        identifier: Identifier,
+        sequence_number: u64,
+    },
+    #[error(
+        "the key state of the account {identifier} on the home chain is not a valid external identity: {source}"
+    )]
+    InvalidKeyState {
+        identifier: Identifier,
+        source: ExternalIdentityError,
+    },
+    #[error("{needed} of the kind {kind} are needed, and {available} are available")]
+    InsufficientFunds {
+        kind: TokenKind,
+        needed: u128,
+        available: u128,
+    },
+    #[error(
+        "the partial transaction leaves {quantity} of the kind {kind} besides the fee, which the solver would take"
+    )]
+    Surplus { kind: TokenKind, quantity: u128 },
+    #[error("the partial transaction creates no resource, so no resource carries its fee payload")]
+    NoCreatedResource,
+    #[error("the kind {kind} has no fee policy, so the wallet does not move its resources")]
+    NoFeePolicy { kind: TokenKind },
+    /// A key event on the home chain that the phrase does not derive: someone else has the recovery phrase.
+    #[error(
+        "key event {sequence_number} of the account {identifier} on the home chain is not one that the phrase derives"
+    )]
+    ForeignKeyEvent {
+        identifier: Identifier,
+        sequence_number: u64,
+    },
+    #[error("identity {identity} is an issuer identity, which never rotates")]
+    IssuerCannotRotate { identity: u32 },
+    #[error(
+        "the {role:?} chain of the wallet has the chain ID {expected}, and its RPC has the chain ID {found}"
+    )]
+    WrongChain {
+        role: ChainRole,
+        expected: u64,
+        found: u64,
+    },
+    #[error("the {role:?} deployment of the wallet parts is not the one in the wallet store")]
+    OtherDeployment { role: ChainRole },
+    #[error("the wallet store has no settings: create the wallet first")]
+    NoWallet,
+    #[error("the wallet store already has a wallet")]
+    WalletExists,
+    #[error("the wallet store fails: {0}")]
+    Store(PartError),
+    #[error("the settlement chain reader fails: {0}")]
+    Chain(PartError),
+    #[error("the key state reader of the home chain fails: {0}")]
+    KeyStates(PartError),
+    #[error("the intent pool fails: {0}")]
+    Pool(PartError),
+    #[error("the prover fails: {0}")]
+    Prover(PartError),
+    #[error("the key event submitter fails: {0}")]
+    Submitter(PartError),
+    #[error("the discovery payload of a created resource fails: {0}")]
+    Discovery(PartError),
+}
+
+impl Error {
+    pub(crate) fn store(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Store(Box::new(error))
+    }
+
+    pub(crate) fn chain(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Chain(Box::new(error))
+    }
+
+    pub(crate) fn key_states(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::KeyStates(Box::new(error))
+    }
+
+    pub(crate) fn pool(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Pool(Box::new(error))
+    }
+
+    pub(crate) fn prover(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Prover(Box::new(error))
+    }
+
+    pub(crate) fn discovery(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Discovery(Box::new(error))
+    }
+}
