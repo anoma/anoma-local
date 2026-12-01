@@ -210,6 +210,8 @@ Each decision states its rationale, its costs and the options that were rejected
 
 ## D8: Moves and transfers are partial transactions that leave a fee
 
+Spec 002 owns this decision now ([002 research.md](../002-intent-infrastructure/research.md), D1).
+
 **Decision**: Each transaction of the wallet, a move, a transfer or a mint, is a partial transaction whose leaf proofs the device makes. It leaves a fee in one kind, and it carries a fee payload for the solver that the user chooses (contracts/formats.md). The solver checks that the delta of the actions is the fee plus the rcv sum, takes the fee with its surplus action, and submits the transaction. By default, the wallet makes one move for each resource of an earlier key; the user can join resources in one move, for example to leave the fee in another token.
 
 **Rationale**:
