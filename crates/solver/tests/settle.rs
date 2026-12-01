@@ -12,7 +12,7 @@ use anoma_arm::action::Action;
 use anoma_arm::belt::{Belt, MembershipPath};
 use anoma_arm::resource::{RESOURCE_FIELDS, Resource};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
-use anoma_integration_test::chain::Chain;
+use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, token};
 use anoma_intent_pool::{IntentPool, MemoryIntentId, MemoryIntentPool, PooledIntent};
 use anoma_prover::action::{self, ActionWitness, ProvedAction};
@@ -30,7 +30,7 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
     let wrapper =
         fixtures::groth16_wrapper(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wrap-keys"))?;
     let work = TempDir::new()?;
-    let chain = Chain::deploy(&wrapper.keys, work.path()).await?;
+    let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [alice, bob, carol, sally] = [1u64, 2, 3, 4].map(Party::new);
     let [apple, banana, cherry] = issuers();
     let [alice_keys, bob_keys, carol_keys] = std::array::from_fn(|_| GrumpkinSecretKeys::random());

@@ -1,4 +1,5 @@
-//! A local anvil chain with the AnomaVerifier contract and the Groth16 verifier of the wrap keys.
+//! A local anvil chain with the AnomaVerifier contract, the Groth16 verifier of the wrap keys and the
+//! P256AccountFactory.
 
 use std::path::Path;
 use std::process::Command;
@@ -11,10 +12,15 @@ use alloy::rpc::types::{TransactionReceipt, TransactionRequest};
 use alloy::signers::local::PrivateKeySigner;
 use anoma_arm::digest::Deployment;
 use anoma_bindings::conversion;
+use anoma_bindings::deployments::HomeDeployment;
 use anoma_bindings::generated::anoma_verifier::AnomaVerifier::{self, AnomaVerifierInstance};
+use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
 use anoma_groth16_wrap::{WrapKeys, solidity_verifier};
 use anoma_prover::Transaction;
 use anyhow::{Context, ensure};
+
+/// The default chain ID of anvil.
+pub const ANVIL_CHAIN_ID: u64 = 31_337;
 
 /// The settings of the default profile in `contracts/foundry.toml` that change the bytecode.
 const BYTECODE_SETTINGS: [&str; 7] = [
@@ -27,19 +33,24 @@ const BYTECODE_SETTINGS: [&str; 7] = [
     "bytecode_hash",
 ];
 
-/// An anvil chain, which stops when this drops, and the AnomaVerifier on it.
+/// An anvil chain, which stops when this drops, and the AnomaVerifier and the P256AccountFactory on it.
 pub struct Chain {
     _anvil: AnvilInstance,
     pub verifier: AnomaVerifierInstance<DynProvider>,
     /// The chain ID and the address of the verifier, to which the proofs of its transactions are bound.
     pub deployment: Deployment,
+    /// The chain ID and the addresses of the P256AccountFactory and of its implementation, for a test in which this
+    /// chain is the home chain.
+    pub home: HomeDeployment,
 }
 
 impl Chain {
-    /// Spawns anvil, compiles the Solidity verifier of `keys` with forge in `work`, and deploys it and the
-    /// AnomaVerifier.
-    pub async fn deploy(keys: &WrapKeys, work: &Path) -> anyhow::Result<Self> {
+    /// Spawns anvil with `chain_id`, compiles the Solidity verifier of `keys` with forge in `work`, and deploys it, the
+    /// AnomaVerifier and the P256AccountFactory. Two chains with different chain IDs can run at the same time, as a
+    /// home chain and a settlement chain.
+    pub async fn deploy(keys: &WrapKeys, work: &Path, chain_id: u64) -> anyhow::Result<Self> {
         let anvil = Anvil::new()
+            .chain_id(chain_id)
             .args(["--hardfork", "osaka"])
             .try_spawn()
             .context("spawn anvil")?;
@@ -58,18 +69,31 @@ impl Chain {
         let groth16_verifier: Address = receipt
             .contract_address
             .context("the deployment of the Groth16 verifier has no contract address")?;
-        let chain_id = provider.get_chain_id().await?;
-        let verifier = AnomaVerifier::deploy(provider, groth16_verifier)
+        let anvil_chain_id = provider.get_chain_id().await?;
+        ensure!(
+            anvil_chain_id == chain_id,
+            "anvil has the chain ID {anvil_chain_id}, not {chain_id}"
+        );
+        let verifier = AnomaVerifier::deploy(provider.clone(), groth16_verifier)
             .await
             .context("deploy the AnomaVerifier")?;
         let deployment = Deployment {
             chain_id,
             verifier: verifier.address().into_array(),
         };
+        let factory = P256AccountFactory::deploy(provider)
+            .await
+            .context("deploy the P256AccountFactory")?;
+        let home = HomeDeployment {
+            chain_id,
+            factory: *factory.address(),
+            implementation: factory.IMPLEMENTATION().call().await?,
+        };
         Ok(Self {
             _anvil: anvil,
             verifier,
             deployment,
+            home,
         })
     }
 

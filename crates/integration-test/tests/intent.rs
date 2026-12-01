@@ -12,7 +12,7 @@ use anoma_arm::Scalar;
 use anoma_arm::belt::Belt;
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_bindings::conversion::word;
-use anoma_integration_test::chain::Chain;
+use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{
     self, Party, action as build_action, intent_logic_ref, token,
 };
@@ -29,7 +29,7 @@ async fn execute_settles_the_intent_example_after_several_composition_steps() ->
     let prover = fixtures::circuit_prover();
     let wrapper = fixtures::groth16_wrapper(&wrap_keys_directory())?;
     let work = TempDir::new()?;
-    let chain = Chain::deploy(&wrapper.keys, work.path()).await?;
+    let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let mut belt = Belt::default();
     let [alice, bob, sally] = [1, 2, 3].map(Party::new);
     let [apple, banana] = issuers();
