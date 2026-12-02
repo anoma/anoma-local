@@ -70,6 +70,9 @@ pub trait StoreTx {
     fn resources(&self) -> Result<Vec<ResourceRecord>, Self::Error>;
     /// Keyed by the commitment.
     fn put_resource(&mut self, resource: &ResourceRecord) -> Result<(), Self::Error>;
+    /// Removes the resource with the commitment, after a reorg removed it from the chain. The removal of an unknown
+    /// resource does nothing.
+    fn remove_resource(&mut self, commitment: Fr) -> Result<(), Self::Error>;
 
     /// The intents, by ID.
     fn intents(&self) -> Result<Vec<IntentRecord>, Self::Error>;
@@ -359,6 +362,11 @@ impl StoreTx for MemoryTables {
 
     fn put_resource(&mut self, record: &ResourceRecord) -> Result<(), Infallible> {
         self.resources.insert(record.commitment, record.clone());
+        Ok(())
+    }
+
+    fn remove_resource(&mut self, commitment: Fr) -> Result<(), Infallible> {
+        self.resources.remove(&commitment);
         Ok(())
     }
 

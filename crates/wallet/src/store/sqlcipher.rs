@@ -703,6 +703,13 @@ impl StoreTx for SqlTx<'_> {
         )
     }
 
+    fn remove_resource(&mut self, commitment: Fr) -> Result<(), SqlCipherStoreError> {
+        self.execute(
+            "DELETE FROM resources WHERE commitment = ?1",
+            [to_bytes(commitment)],
+        )
+    }
+
     fn intents(&self) -> Result<Vec<IntentRecord>, SqlCipherStoreError> {
         self.rows(
             "intents",

@@ -13,13 +13,20 @@ use anoma_bindings::deployments::HomeDeployment;
 use anoma_bindings::generated::p256_account::IP256Account as account;
 use anoma_discovery::encryption::{PublicKey, SecretKey};
 use anoma_discovery::{GrumpkinPublicKeys, GrumpkinSecretKeys};
+use anoma_intent_pool::IntentPool;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use p256::ecdsa::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use crate::Error;
+use crate::chain::ChainReader;
+use crate::derivation::RecoveryPhrase;
+use crate::resolver::KeyStateReader;
+use crate::store::{
+    IdentityKind, IdentityRecord, KeyEventRecord, KeyEventState, StoreTx, WalletStore,
+};
+use crate::{Error, Wallet, transact};
 
 /// The version of the identifier string that this wallet writes and reads.
 pub const IDENTIFIER_STRING_VERSION: u64 = 1;
@@ -606,4 +613,116 @@ fn parse_checksummed(text: &str) -> Option<Address> {
     }
     let address: Address = text.parse().ok()?;
     (address.to_checksum(None) == text).then_some(address)
+}
+
+/// A new identity of the wallet: its number in the phrase and its identifier string, with the inception.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewIdentity {
+    pub index: u32,
+    pub identifier_string: IdentifierString,
+}
+
+/// The inception of owner identity `index` of the phrase: key event 0, which commits to the owner key of key event 1.
+fn owner_inception(
+    phrase: &RecoveryPhrase,
+    index: u32,
+) -> Result<(InternalIdentity, KeyEvent), Error> {
+    let internal_identity = phrase.internal_identity(index, 0)?;
+    let next = phrase.internal_identity(index, 1)?;
+    let inception = KeyEvent::new(
+        0,
+        &internal_identity.external_identity(),
+        anoma_account::key_digest(next.owner_signing_key().verifying_key()),
+    );
+    Ok((internal_identity, inception))
+}
+
+impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
+    /// Creates the owner identity with the next free index of the phrase, and keeps its inception and its keys. It
+    /// sends no transaction and keeps no copy of the phrase (FR-001, FR-003, FR-005, FR-026). If the wallet has owner
+    /// identities, the phrase must derive the first of them.
+    pub fn create_identity(&mut self, phrase: &RecoveryPhrase) -> Result<NewIdentity, Error> {
+        let identities = self.identities()?;
+        if let Some(first) = identities
+            .iter()
+            .find(|record| record.kind == IdentityKind::Owner)
+        {
+            let (_, inception) = owner_inception(phrase, first.index)?;
+            if inception.identifier(&self.parts.home) != first.identifier {
+                return Err(Error::WrongPhrase {
+                    identity: first.index,
+                });
+            }
+        }
+        let index = identities
+            .iter()
+            .map(|record| record.index.saturating_add(1))
+            .max()
+            .unwrap_or(0);
+        let (internal_identity, inception) = owner_inception(phrase, index)?;
+        let identifier = inception.identifier(&self.parts.home);
+        let derivation_secret = phrase.derivation_secret(index, 0)?;
+        let identity = IdentityRecord {
+            index,
+            kind: IdentityKind::Owner,
+            identifier,
+            inception: inception.clone(),
+            sequence_number: 0,
+            has_code: false,
+        };
+        // The inception needs no signature: the identifier commits to it.
+        let key_event = KeyEventRecord {
+            identity: index,
+            key_event: inception.clone(),
+            internal_identity,
+            derivation_secret,
+            signature: Bytes::new(),
+            state: KeyEventState::Signed,
+        };
+        transact(&mut self.store, |tx| {
+            tx.put_identity(&identity)?;
+            Ok(tx.put_key_event(&key_event)?)
+        })?;
+        Ok(NewIdentity {
+            index,
+            identifier_string: IdentifierString {
+                home_chain_id: self.parts.home.chain_id,
+                identifier,
+                inception: Some(inception),
+            },
+        })
+    }
+
+    /// The identities of the wallet, by index.
+    pub fn identities(&mut self) -> Result<Vec<IdentityRecord>, Error> {
+        transact(&mut self.store, |tx| Ok(tx.identities()?))
+    }
+
+    /// The identity with the index.
+    pub fn identity(&mut self, identity: u32) -> Result<IdentityRecord, Error> {
+        self.identities()?
+            .into_iter()
+            .find(|record| record.index == identity)
+            .ok_or(Error::UnknownIdentity { identity })
+    }
+
+    /// The identifier string of an identity: with the inception while the account has no code on the home chain
+    /// (FR-003, FR-026). The wallet asks the home chain whether the account has code. An identifier string with the
+    /// inception is valid in either case (FR-006), so if the home chain does not answer, the string keeps the
+    /// inception.
+    pub async fn identifier_string(&mut self, identity: u32) -> Result<IdentifierString, Error> {
+        let mut record = self.identity(identity)?;
+        if !record.has_code
+            && let Ok(key_events) = self.parts.key_states.key_events(record.identifier).await
+            && !key_events.is_empty()
+        {
+            record.has_code = true;
+            transact(&mut self.store, |tx| Ok(tx.put_identity(&record)?))?;
+        }
+        Ok(IdentifierString {
+            home_chain_id: self.parts.home.chain_id,
+            identifier: record.identifier,
+            inception: (!record.has_code).then(|| record.inception.clone()),
+        })
+    }
 }

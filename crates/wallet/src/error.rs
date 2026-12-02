@@ -1,6 +1,8 @@
 //! The errors of the wallet operations. No variant holds a secret, and each message names the item that failed
 //! (FR-021).
 
+use anoma_arm::Fr;
+
 use crate::TokenKind;
 use crate::derivation::{DerivationError, PhraseError};
 use crate::identity::{ExternalIdentityError, Identifier, IdentifierStringError};
@@ -65,6 +67,15 @@ pub enum Error {
         "the partial transaction leaves {quantity} of the kind {kind} besides the fee, which the solver would take"
     )]
     Surplus { kind: TokenKind, quantity: u128 },
+    #[error(
+        "the transfer needs {needed} resources in one action, and an action takes at most {max}"
+    )]
+    TooManyResources { needed: usize, max: usize },
+    #[error(
+        "the commitment {} of a resource of the wallet is not in the commitment tree that the wallet keeps",
+        crate::to_hex(*commitment)
+    )]
+    NotOnChain { commitment: Fr },
     #[error("the partial transaction creates no resource, so no resource carries its fee payload")]
     NoCreatedResource,
     #[error("the kind {kind} has no fee policy, so the wallet does not move its resources")]
@@ -77,6 +88,8 @@ pub enum Error {
         identifier: Identifier,
         sequence_number: u64,
     },
+    #[error("the wallet has no identity {identity}")]
+    UnknownIdentity { identity: u32 },
     #[error("identity {identity} is an issuer identity, which never rotates")]
     IssuerCannotRotate { identity: u32 },
     #[error(

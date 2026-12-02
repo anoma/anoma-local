@@ -6,14 +6,17 @@ use std::process::Command;
 
 use alloy::network::TransactionBuilder;
 use alloy::node_bindings::{Anvil, AnvilInstance};
-use alloy::primitives::{Address, Bytes};
+use alloy::primitives::{Address, Bytes, U256};
 use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use alloy::rpc::types::{TransactionReceipt, TransactionRequest};
 use alloy::signers::local::PrivateKeySigner;
-use anoma_arm::digest::Deployment;
+use anoma_arm::action::Action;
+use anoma_arm::digest::{self, Deployment};
+use anoma_arm::field::to_bytes;
 use anoma_bindings::conversion;
 use anoma_bindings::deployments::HomeDeployment;
 use anoma_bindings::generated::anoma_verifier::AnomaVerifier::{self, AnomaVerifierInstance};
+use anoma_bindings::generated::anoma_verifier::IAnomaVerifier;
 use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
 use anoma_groth16_wrap::{WrapKeys, solidity_verifier};
 use anoma_prover::Transaction;
@@ -49,18 +52,50 @@ impl Chain {
     /// AnomaVerifier and the P256AccountFactory. Two chains with different chain IDs can run at the same time, as a
     /// home chain and a settlement chain.
     pub async fn deploy(keys: &WrapKeys, work: &Path, chain_id: u64) -> anyhow::Result<Self> {
+        Self::deploy_with_groth16_verifier(&solidity_verifier(keys)?, work, chain_id).await
+    }
+
+    /// Spawns anvil as `deploy` does, with a Groth16 verifier that accepts as the proof of a transaction the ABI
+    /// encoding of its public input, so that a test executes actions with no proof (`execute_unproved`).
+    pub async fn deploy_with_mock_verifier(work: &Path, chain_id: u64) -> anyhow::Result<Self> {
+        Self::deploy_with_groth16_verifier(MOCK_GROTH16_VERIFIER, work, chain_id).await
+    }
+
+    /// The provider of the chain, with the signer of the first anvil account.
+    pub fn provider(&self) -> DynProvider {
+        self.verifier.provider().clone()
+    }
+
+    /// Executes actions with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
+    pub async fn execute_unproved(&self, actions: &[Action]) -> anyhow::Result<TransactionReceipt> {
+        let bound = self.deployment.bind(digest::action_digest(actions));
+        let proof = U256::from_be_bytes(to_bytes(bound)).to_be_bytes::<32>();
+        self.send(conversion::transaction(actions, &proof)).await
+    }
+
+    async fn deploy_with_groth16_verifier(
+        source: &str,
+        work: &Path,
+        chain_id: u64,
+    ) -> anyhow::Result<Self> {
         let anvil = Anvil::new()
             .chain_id(chain_id)
             .args(["--hardfork", "osaka"])
             .try_spawn()
             .context("spawn anvil")?;
         let signer: PrivateKeySigner = anvil.keys()[0].clone().into();
+        // A test can revert anvil to a snapshot, which lowers the nonce of the account, so the provider asks for the
+        // nonce of each transaction.
         let provider = ProviderBuilder::new()
+            .disable_recommended_fillers()
+            .with_gas_estimation()
+            .with_simple_nonce_management()
+            .fetch_chain_id()
             .wallet(signer)
             .connect_http(anvil.endpoint_url())
             .erased();
 
-        let bytecode = compile_groth16_verifier(&solidity_verifier(keys)?, work)?;
+        let bytecode = compile_groth16_verifier(source, work)?;
         let receipt = provider
             .send_transaction(TransactionRequest::default().with_deploy_code(bytecode))
             .await?
@@ -99,12 +134,20 @@ impl Chain {
 
     /// Executes a transaction and returns its receipt; a reverted execution is an error.
     pub async fn execute(&self, transaction: &Transaction) -> anyhow::Result<TransactionReceipt> {
+        self.send(conversion::transaction(
+            &transaction.actions,
+            &transaction.proof.bytes,
+        ))
+        .await
+    }
+
+    async fn send(
+        &self,
+        transaction: IAnomaVerifier::Transaction,
+    ) -> anyhow::Result<TransactionReceipt> {
         let receipt = self
             .verifier
-            .execute(conversion::transaction(
-                &transaction.actions,
-                &transaction.proof.bytes,
-            ))
+            .execute(transaction)
             .send()
             .await
             .context("send the transaction")?
@@ -118,6 +161,20 @@ impl Chain {
         Ok(receipt)
     }
 }
+
+/// A Groth16 verifier that accepts a proof only if it is the ABI encoding of the public input, as
+/// `contracts/test/mocks/Groth16VerifierMock.m.sol`. Its name is the name of the generated verifier.
+const MOCK_GROTH16_VERIFIER: &str = r#"// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.30;
+
+contract Verifier {
+    error ProofInvalid();
+
+    function verifyProof(bytes calldata proof, uint256[1] calldata input) external pure {
+        if (keccak256(proof) != keccak256(abi.encode(input[0]))) revert ProofInvalid();
+    }
+}
+"#;
 
 /// Compiles the Groth16 verifier with the settings of the contracts and returns its creation code.
 fn compile_groth16_verifier(source: &str, work: &Path) -> anyhow::Result<Bytes> {

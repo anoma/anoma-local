@@ -5,8 +5,14 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use alloy::primitives::{B256, keccak256};
+use alloy::primitives::{Address, B256, keccak256};
+use alloy::providers::{DynProvider, Provider};
+use alloy::rpc::types::{Filter, Log};
+use alloy::sol_types::SolEvent;
 use anoma_arm::Fr;
+use anoma_bindings::generated::anoma_verifier::AnomaVerifier::{
+    ActionExecuted, DiscoveryPayload, ResourcePayload,
+};
 
 /// Gives the events of the AnomaVerifier that the wallet needs to find its resources, to build membership paths and to
 /// see spent resources.
@@ -204,4 +210,203 @@ impl ChainReader for MemoryChainReader {
             },
         })
     }
+}
+
+/// Why a reader on an Ethereum RPC gives no events.
+#[derive(Debug, thiserror::Error)]
+pub enum RpcReadError {
+    #[error(transparent)]
+    Transport(#[from] alloy::transports::TransportError),
+    #[error("the RPC has no block {0}")]
+    NoBlock(u64),
+    #[error("the RPC gave a log with no block number or no block hash")]
+    PendingLog,
+    #[error("the RPC gave a log that is not a {event} event: {source}")]
+    Decode {
+        event: &'static str,
+        #[source]
+        source: alloy::sol_types::Error,
+    },
+    #[error(
+        "a {event} event has a value that is not a field element or that needs more than 64 bits"
+    )]
+    InvalidValue { event: &'static str },
+}
+
+/// The chain reader on an Ethereum RPC of the settlement chain (D9). Each read asks for all `ActionExecuted`,
+/// `DiscoveryPayload` and `ResourcePayload` events of the AnomaVerifier in one range of at most `block_range` blocks,
+/// and never for a single path or nullifier, so that the provider learns no resource of the user.
+#[derive(Clone, Debug)]
+pub struct RpcChainReader {
+    provider: DynProvider,
+    verifier: Address,
+    block_range: u64,
+}
+
+impl RpcChainReader {
+    /// A reader of the AnomaVerifier at `verifier`, which asks for at most `block_range` blocks in one request. A range
+    /// of 0 is a range of 1.
+    pub fn new(provider: DynProvider, verifier: Address, block_range: u64) -> Self {
+        Self {
+            provider,
+            verifier,
+            block_range: block_range.max(1),
+        }
+    }
+
+    async fn block_hash(&self, number: u64) -> Result<Option<B256>, RpcReadError> {
+        let block = self.provider.get_block_by_number(number.into()).await?;
+        Ok(block.map(|block| block.header.hash))
+    }
+}
+
+impl ChainReader for RpcChainReader {
+    type Error = RpcReadError;
+
+    async fn chain_id(&self) -> Result<u64, RpcReadError> {
+        Ok(self.provider.get_chain_id().await?)
+    }
+
+    async fn read(&self, cursor: ChainCursor) -> Result<ChainUpdate, ReadError<RpcReadError>> {
+        let reader = |error: RpcReadError| ReadError::Reader(error);
+        if let Some(hash) = cursor.last_block_hash {
+            let Some(previous) = cursor.next_block.checked_sub(1) else {
+                return Err(ReadError::Reorged);
+            };
+            if self.block_hash(previous).await.map_err(reader)? != Some(hash) {
+                return Err(ReadError::Reorged);
+            }
+        }
+        let unchanged = ChainUpdate {
+            actions: Vec::new(),
+            payloads: Vec::new(),
+            cursor,
+        };
+        let latest = self
+            .provider
+            .get_block_number()
+            .await
+            .map_err(|error| reader(error.into()))?;
+        if cursor.next_block > latest {
+            return Ok(unchanged);
+        }
+        let to = latest.min(cursor.next_block.saturating_add(self.block_range - 1));
+        let before = self.block_hash(to).await.map_err(reader)?;
+        let filter = Filter::new()
+            .address(self.verifier)
+            .event_signature(vec![
+                ActionExecuted::SIGNATURE_HASH,
+                DiscoveryPayload::SIGNATURE_HASH,
+                ResourcePayload::SIGNATURE_HASH,
+            ])
+            .from_block(cursor.next_block)
+            .to_block(to);
+        let mut logs = self
+            .provider
+            .get_logs(&filter)
+            .await
+            .map_err(|error| reader(error.into()))?;
+        let after = self.block_hash(to).await.map_err(reader)?;
+        let Some(hash) = after else {
+            return Err(reader(RpcReadError::NoBlock(to)));
+        };
+        // A reorg during the read can give logs of another chain. The read then gives no events, and the next read
+        // sees the reorg.
+        if before != after
+            || logs
+                .iter()
+                .any(|log| log.block_number == Some(to) && log.block_hash != Some(hash))
+        {
+            return Ok(unchanged);
+        }
+        logs.sort_by_key(|log| (log.block_number, log.log_index));
+        let mut update = ChainUpdate {
+            actions: Vec::new(),
+            payloads: Vec::new(),
+            cursor: ChainCursor {
+                next_block: to + 1,
+                last_block_hash: Some(hash),
+            },
+        };
+        for log in &logs {
+            add_verifier_event(log, &mut update).map_err(reader)?;
+        }
+        Ok(update)
+    }
+}
+
+/// Adds the action or the payload blob of a log of the AnomaVerifier to `update`, and ignores another log.
+fn add_verifier_event(log: &Log, update: &mut ChainUpdate) -> Result<(), RpcReadError> {
+    let block = log.block_number.ok_or(RpcReadError::PendingLog)?;
+    let Some(&topic) = log.topic0() else {
+        return Ok(());
+    };
+    if topic == ActionExecuted::SIGNATURE_HASH {
+        let event = decode::<ActionExecuted>(log)?;
+        let fields = |words: &[B256]| {
+            words
+                .iter()
+                .map(|word| field(*word, ActionExecuted::SIGNATURE))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        update.actions.push(ExecutedAction {
+            block,
+            nullifiers: fields(&event.nullifiers)?,
+            commitments: fields(&event.commitments)?,
+        });
+    } else if topic == DiscoveryPayload::SIGNATURE_HASH {
+        let event = decode::<DiscoveryPayload>(log)?;
+        update.payloads.push(payload_blob(
+            block,
+            PayloadKind::Discovery,
+            event.tag,
+            event.index,
+            event.blob.to_vec(),
+            DiscoveryPayload::SIGNATURE,
+        )?);
+    } else if topic == ResourcePayload::SIGNATURE_HASH {
+        let event = decode::<ResourcePayload>(log)?;
+        update.payloads.push(payload_blob(
+            block,
+            PayloadKind::Resource,
+            event.tag,
+            event.index,
+            event.blob.to_vec(),
+            ResourcePayload::SIGNATURE,
+        )?);
+    }
+    Ok(())
+}
+
+fn payload_blob(
+    block: u64,
+    kind: PayloadKind,
+    tag: B256,
+    index: alloy::primitives::U256,
+    bytes: Vec<u8>,
+    event: &'static str,
+) -> Result<PayloadBlob, RpcReadError> {
+    Ok(PayloadBlob {
+        block,
+        kind,
+        tag: field(tag, event)?,
+        index: u64::try_from(index).map_err(|_| RpcReadError::InvalidValue { event })?,
+        bytes,
+    })
+}
+
+/// The event of a log, with the name of the event in the error.
+pub(crate) fn decode<E: SolEvent>(log: &Log) -> Result<E, RpcReadError> {
+    Ok(log
+        .log_decode::<E>()
+        .map_err(|source| RpcReadError::Decode {
+            event: E::SIGNATURE,
+            source,
+        })?
+        .inner
+        .data)
+}
+
+fn field(word: B256, event: &'static str) -> Result<Fr, RpcReadError> {
+    anoma_arm::field::from_bytes(word.0).map_err(|_| RpcReadError::InvalidValue { event })
 }

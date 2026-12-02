@@ -29,8 +29,9 @@ pub struct WalletParts<K, C, P> {
 | `identifier_string(identity)` | The identifier string, with the inception while the account has no code. | FR-003, FR-026 |
 | `resolve(&identifier_string)` | The current external identity on the home chain, checked (formats, Identifier string). | FR-006, FR-007, FR-028 |
 | `scan()` | Reads the chain, finds the new resources of each key event and of each unpublished external identity, marks the spent ones, settles or voids the intents and the transactions, and moves the late resources of earlier keys with the fee policy of their kind. Returns a report. | FR-014, FR-015 |
-| `balances()` | The quantity of each kind, apart for each state of the resources (data-model). | US1 |
-| `transfer(from, &to, kind, quantity, fee)` | Resolves `to`, proves the actions, and puts the partial transaction with its fee payload in the pool. | FR-007, FR-008, FR-013 |
+| `token_kind(&issuer)` | The kind of the tokens of an issuer identifier string: the logic ref of the token circuit and the hash of the current owner key of the issuer. | US1 |
+| `balances(identity)` | The quantity of each kind, apart for each state of the resources (data-model), of one identity or, with `None`, of all identities. | US1 |
+| `transfer(from, &to, kind, quantity, fee)` | Resolves `to`, proves the actions, and puts the partial transaction with its fee payload in the pool. The consumed resources are reserved until the transaction settles or fails. | FR-007, FR-008, FR-013 |
 | `create_intent(from, offer, want, fee)` | Binds a new unpublished external identity of the current key event in the terms and the payload, and puts the intent in the pool. | FR-009, FR-025 |
 | `cancel_intent(intent, fee)` | Sends a move of the offered resources; the intent is void when the move settles. | FR-012 |
 | `rotate(identity, &phrase, reason)` | Derives the new key event, signs it, stores it, and returns the signed key event and the moves to send. | FR-010, FR-011, FR-012, FR-024, FR-027 |
@@ -49,7 +50,8 @@ One `thiserror` enum, `anoma_wallet::Error`. No variant holds a secret, and its 
 
 - `WrongPhrase`: the phrase does not derive the identity, or the next owner key of the rotation is not the committed one (FR-011).
 - `NotResolvable`, `InceptionMismatch`, `InvalidKeyEvent { sequence_number }`, `InvalidKeyState`, `WrongHomeChain`: from the resolver.
-- `InsufficientFunds { kind, needed, available }`.
+- `InsufficientFunds { kind, needed, available }`. `TooManyResources { needed, max }`: the transfer needs more resources than one action takes. `NotOnChain { commitment }`: a resource to spend is not in the commitment tree of the wallet.
+- `UnknownIdentity { identity }`: the wallet has no identity with the index.
 - `NoFeePolicy { kind }`: a late resource of a kind with no fee policy; the scan reports it and moves nothing.
 - `ForeignKeyEvent { sequence_number }`: a key event on the home chain that the phrase does not derive; someone else has the recovery phrase.
 - `IssuerCannotRotate`.

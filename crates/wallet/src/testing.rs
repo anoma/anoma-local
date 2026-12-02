@@ -279,11 +279,29 @@ pub async fn chain_reader<C: SettlementChain>(chain: &mut C) -> Result<(), Suite
     Ok(())
 }
 
+/// The events after `cursor` up to the head of the chain: the reads until the cursor stops changing, since a reader can
+/// give a part of the events in one read.
 async fn read<R: ChainReader>(reader: &R, cursor: ChainCursor) -> Result<ChainUpdate, SuiteError> {
-    reader.read(cursor).await.map_err(|error| match error {
-        ReadError::Reorged => "an unexpected reorg".into(),
-        ReadError::Reader(error) => Box::new(error) as SuiteError,
-    })
+    let mut whole = ChainUpdate {
+        actions: Vec::new(),
+        payloads: Vec::new(),
+        cursor,
+    };
+    loop {
+        let update = reader
+            .read(whole.cursor)
+            .await
+            .map_err(|error| match error {
+                ReadError::Reorged => "an unexpected reorg".into(),
+                ReadError::Reader(error) => Box::new(error) as SuiteError,
+            })?;
+        whole.actions.extend(update.actions);
+        whole.payloads.extend(update.payloads);
+        if update.cursor == whole.cursor {
+            return Ok(whole);
+        }
+        whole.cursor = update.cursor;
+    }
 }
 
 impl SettlementChain for (MemoryChainReader, Deployment) {
@@ -516,6 +534,16 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
         "a stopped transaction writes nothing"
     );
     assert_eq!(store.transaction(|tx| tx.identities())?, [changed]);
+
+    store.transaction(|tx| -> Result<(), S::Error> {
+        tx.remove_resource(records.resource.commitment)?;
+        tx.remove_resource(Fr::from(77u64))
+    })?;
+    assert_eq!(
+        store.transaction(|tx| tx.resources())?,
+        [],
+        "a removal removes the resource"
+    );
 
     let cursor = ChainCursor {
         next_block: 12,

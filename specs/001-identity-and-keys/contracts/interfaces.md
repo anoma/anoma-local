@@ -25,7 +25,7 @@ pub trait KeyStateReader {
 }
 ```
 
-- Implementations: `RpcKeyStateReader` (any RPC of the home chain: `eth_getLogs` of `KeyStateSet` with the account address, from the deployment block of the factory), `MemoryKeyStateReader` for unit tests.
+- Implementations: `RpcKeyStateReader::new(provider, from_block, block_range)` (any RPC of the home chain: `eth_getLogs` of `KeyStateSet` with the account address, from `from_block`, the deployment block of the factory, in ranges of at most `block_range` blocks; it reads no event of an address with no code), `MemoryKeyStateReader` for unit tests. The deployment file has no deployment block of the factory, so the command-line wallet reads from block 0.
 - Errors: `WrongChain` if the chain ID of the RPC is not the home chain; transport errors. On an error, the resolver does not use the inception of the identifier string.
 - Guarantee: it returns the key events as the chain has them. It does not check them; the resolver does (data-model, Key state).
 - Contract tests: an address with no code gives no key event; a created account gives its inception; a rotated account gives each key event in order; a key event with a changed field fails the check of the resolver.
@@ -84,9 +84,9 @@ pub struct ChainUpdate {
 }
 ```
 
-- Implementations: `RpcChainReader` (`eth_getLogs` of `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` over block ranges, from the deployment block, on the settlement chain); `MemoryChainReader` for unit tests. A later feature on sync adds an implementation that does not need every event.
+- Implementations: `RpcChainReader::new(provider, verifier, block_range)` (`eth_getLogs` of `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` in ranges of at most `block_range` blocks, from the deployment block, on the settlement chain; if the hash of the last block of a range changes during the request, it gives no events and keeps the cursor); `MemoryChainReader` for unit tests. A later feature on sync adds an implementation that does not need every event.
 - Guarantees: the events come in chain order, with no gap and no repeat between two reads; the wallet keeps the commitment tree with `anoma_arm::belt::Belt` and asks no single path or nullifier, so the provider learns no resource of the user (constitution III).
-- Reorgs: the cursor holds the hash of the block before it. If that block is no longer in the chain, `read` returns `ReadError::Reorged`, and the wallet reads again from the last block that it saw as final.
+- Reorgs: the cursor holds the hash of the block before it. If that block is no longer in the chain, `read` returns `ReadError::Reorged`, and the wallet removes the chain events from its store and reads again from the deployment block (research D9).
 - Contract tests: two reads with the cursor of the first give the events of one read; a reorg gives `Reorged`.
 
 ## WalletStore

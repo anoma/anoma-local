@@ -247,7 +247,7 @@ Spec 002 owns this decision now ([002 research.md](../002-intent-infrastructure/
 - Sync at scale is a later feature (spec, Assumptions). The `ChainReader` interface lets it add an implementation (contracts/interfaces.md).
 - The cursor holds the hash of its block, so the reader detects a reorg.
 
-**Costs**: The wallet reads every commitment and nullifier, and the time of the first scan grows with the history of the chain (Complexity Tracking in plan.md).
+**Costs**: The wallet reads every commitment and nullifier, and the time of the first scan grows with the history of the chain (Complexity Tracking in plan.md). After a reorg, the wallet reads again from the deployment block, because it keeps no checkpoint of final blocks. The feature on sync can add checkpoints.
 
 **Alternatives considered**:
 
