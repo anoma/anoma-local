@@ -43,6 +43,11 @@ contract AnomaVerifier is IAnomaVerifier, ReentrancyGuardTransient {
     /// @param nullifier The nullifier.
     error PreExistingNullifier(bytes32 nullifier);
 
+    /// @notice Thrown if a resource without external calls shows a logic ref, or a resource with external calls hides
+    /// its logic ref. Only the logic of a resource that makes calls is public.
+    /// @param tag The tag of the resource.
+    error LogicRefRevealMismatch(bytes32 tag);
+
     /// @notice Thrown if the output of a forwarder call is not the expected output of its external payload blob.
     /// @param expected The expected output.
     /// @param actual The output of the call.
@@ -130,6 +135,12 @@ contract AnomaVerifier is IAnomaVerifier, ReentrancyGuardTransient {
         uint256 createdIndex = 0;
         for (uint256 i = 0; i < resourceCount; ++i) {
             Resource calldata resource = resources[i];
+            // NOTE: The step circuit puts the logic ref or zero into the action digest, as the prover chooses, and the
+            // proof binds the choice to the calldata. This check makes the choice follow the external payload.
+            // forge-lint: disable-next-item(require-revert-in-loop)
+            if ((resource.logicRef != bytes32(0)) != (resource.appData.externalPayload.length != 0)) {
+                revert LogicRefRevealMismatch(resource.tag);
+            }
             if (resource.isConsumed) {
                 _addNullifier(resource);
                 nullifiers[consumedIndex] = resource.tag;

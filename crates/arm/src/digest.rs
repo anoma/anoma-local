@@ -33,7 +33,7 @@ impl Deployment {
 }
 
 /// Extends the digest of the actions before an action with the action; the digest of no actions is zero. Each
-/// resource adds its `is_consumed` flag, tag, logic ref, commitment tree root and app data hash.
+/// resource adds its `is_consumed` flag, tag, public logic ref, commitment tree root and app data hash.
 pub fn extend(digest: Fr, action: &Action) -> Fr {
     let mut bytes = Vec::with_capacity((1 + 5 * action.resources.len()) * 32);
     bytes.extend_from_slice(&to_bytes(digest));
@@ -41,7 +41,7 @@ pub fn extend(digest: Fr, action: &Action) -> Fr {
         for field in [
             Fr::from(resource.is_consumed),
             resource.tag,
-            resource.logic_ref,
+            resource.public_logic_ref(),
             resource.commitment_tree_root,
             resource.app_data.hash(),
         ] {

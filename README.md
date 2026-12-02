@@ -56,7 +56,7 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 
 1. For each action, its party proves the compliance circuit for the size of the action and the logic of each of its resources. These leaf proofs are ZK UltraHonk proofs.
 2. A partial transaction is a list of proved actions and the sum of their rcv values. Partial transactions compose.
-3. `first_step_k` verifies the leaf proofs of the first action, of k resources. Each `next_step_k` verifies the previous step proof and the leaf proofs of one more action of k resources. Each step adds the action to the action digest and its delta to the sum of the deltas.
+3. `first_step_k` verifies the leaf proofs of the first action, of k resources. Each `next_step_k` verifies the previous step proof and the leaf proofs of one more action of k resources. Each step adds the action to the action digest, with the public logic ref of each resource (CONTEXT.md), and its delta to the sum of the deltas.
 4. `root` verifies the last step proof, checks that the transaction is balanced, and binds the action digest to the chain ID and the address of the AnomaVerifier.
 5. The gnark circuit wraps the root proof into a Groth16 proof. The contract checks it against the bound action digest of the transaction.
 

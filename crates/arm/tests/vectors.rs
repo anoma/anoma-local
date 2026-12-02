@@ -144,20 +144,42 @@ fn extend_matches_the_contract_and_noir() {
         fr("0x174708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb")
     );
 
-    let resource =
-        |is_consumed, tag: u64, logic_ref: u64, commitment_tree_root: u64| ResourceInstance {
-            is_consumed,
-            tag: Fr::from(tag),
-            logic_ref: Fr::from(logic_ref),
-            commitment_tree_root: Fr::from(commitment_tree_root),
-            app_data: AppData::default(),
-        };
+    // The consumed resource has no external call, so the digest hides its logic ref. The created resource has one, so
+    // the digest shows its logic ref.
+    let consumed = ResourceInstance {
+        is_consumed: true,
+        tag: Fr::from(1u64),
+        logic_ref: Fr::from(2u64),
+        commitment_tree_root: Fr::from(3u64),
+        app_data: AppData::default(),
+    };
+    let created = ResourceInstance {
+        is_consumed: false,
+        tag: Fr::from(4u64),
+        logic_ref: Fr::from(5u64),
+        commitment_tree_root: Fr::from(0u64),
+        app_data: AppData {
+            external_payload: vec![Blob {
+                deletion_criterion: DeletionCriterion::Immediately,
+                bytes: b"call".to_vec(),
+            }],
+            ..AppData::default()
+        },
+    };
+    assert_eq!(
+        created.app_data.hash(),
+        fr("0x01ce590fa7717439c4225a998275ccc6946305683c4bab199bc5a9182695d150")
+    );
+    assert_eq!(
+        (consumed.public_logic_ref(), created.public_logic_ref()),
+        (Fr::from(0u64), Fr::from(5u64))
+    );
     let action = Action {
-        resources: vec![resource(true, 1, 2, 3), resource(false, 4, 5, 0)],
+        resources: vec![consumed, created],
     };
     assert_eq!(
         extend(Fr::from(0u64), &action),
-        fr("0x0b60bead17f79a743fd35dc5f1d9948be77dceede95f75c6a7de00414a41138d")
+        fr("0x1258784944c070fce981c79445ac37a85d38378b3394711cfdf43aeac8923be8")
     );
 }
 

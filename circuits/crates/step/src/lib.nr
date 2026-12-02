@@ -69,7 +69,8 @@ impl StepState {
 }
 
 /// The public data of an action of `K` resources, its unit delta, and its leaf proofs: the compliance proof, and the
-/// logic proof of each resource in the order of the list.
+/// logic proof of each resource in the order of the list. The leaf proofs use the real logic refs, and the action
+/// digest uses the public logic refs.
 pub struct ActionProofs<let K: u32> {
     pub resources: [ResourceInstance; K],
     pub delta_x: Field,

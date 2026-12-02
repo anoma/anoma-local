@@ -39,7 +39,10 @@ type ConsumedResource {
   verifier: String!
   action: Action!
   nullifier: String! @index
-  logicRef: String! @index
+  """
+  The logic ref of the resource if it has external calls, else null: the verifier emits zero for a hidden logic ref.
+  """
+  logicRef: String @index
   """
   The position of the resource among the consumed resources of its action. The nonces of the created resources take the
   nullifiers in this order.
@@ -64,7 +67,10 @@ type CreatedResource {
   The position of the commitment in the commitment tree of the verifier.
   """
   commitmentLeafIndex: BigInt! @index
-  logicRef: String! @index
+  """
+  The logic ref of the resource if it has external calls, else null: the verifier emits zero for a hidden logic ref.
+  """
+  logicRef: String @index
   """
   The position of the resource among the created resources of its action, which its nonce takes.
   """

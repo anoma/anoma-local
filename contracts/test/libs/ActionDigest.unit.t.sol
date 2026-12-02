@@ -20,7 +20,7 @@ contract ActionDigestTest is Test {
         action.resources[0] = IAnomaVerifier.Resource({
             isConsumed: true,
             tag: bytes32(uint256(1)),
-            logicRef: bytes32(uint256(2)),
+            logicRef: bytes32(0),
             commitmentTreeRoot: bytes32(uint256(3)),
             appData: _emptyAppData()
         });
@@ -31,11 +31,16 @@ contract ActionDigestTest is Test {
             commitmentTreeRoot: bytes32(0),
             appData: _emptyAppData()
         });
+        action.resources[1].appData.externalPayload = new IAnomaVerifier.ExpirableBlob[](1);
+        action.resources[1].appData.externalPayload[0] = IAnomaVerifier.ExpirableBlob({
+            deletionCriterion: IAnomaVerifier.DeletionCriterion.Immediately, blob: "call"
+        });
 
-        // The value of `extend` in the Noir library of the circuits for this action from the digest zero.
+        // The value of `extend` in the Noir library of the circuits for this action from the digest zero, where the
+        // consumed resource hides its logic ref and the created resource, which has an external payload, shows it.
         assertEq(
             ActionDigestCalldata.extend({digest: bytes32(0), action: action}),
-            0x0b60bead17f79a743fd35dc5f1d9948be77dceede95f75c6a7de00414a41138d
+            0x1258784944c070fce981c79445ac37a85d38378b3394711cfdf43aeac8923be8
         );
     }
 

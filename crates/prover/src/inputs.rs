@@ -213,7 +213,8 @@ impl From<&anoma_arm::action::ActionTreePath> for ActionTreePath {
     }
 }
 
-/// A `ResourceInstance` of the digest of the step circuits: the public data of a resource with its app data hash.
+/// A `ResourceInstance` of the digest of the step circuits: the public data of a resource with its app data hash, its
+/// real logic ref for the leaf proofs, and whether the action digest shows the logic ref.
 #[derive(Serialize)]
 pub(crate) struct StepResourceInstance {
     is_consumed: bool,
@@ -221,6 +222,7 @@ pub(crate) struct StepResourceInstance {
     logic_ref: Field,
     commitment_tree_root: Field,
     app_data_hash: Field,
+    reveals_logic_ref: bool,
 }
 
 impl From<&ResourceInstance> for StepResourceInstance {
@@ -231,6 +233,7 @@ impl From<&ResourceInstance> for StepResourceInstance {
             logic_ref: Field(resource.logic_ref),
             commitment_tree_root: Field(resource.commitment_tree_root),
             app_data_hash: Field(resource.app_data.hash()),
+            reveals_logic_ref: resource.reveals_logic_ref(),
         }
     }
 }

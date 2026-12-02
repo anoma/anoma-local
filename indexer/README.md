@@ -8,8 +8,8 @@ An [Envio HyperIndex](https://docs.envio.dev/docs/HyperIndex/overview) indexer o
 | --- | --- |
 | `Transaction` | One `execute` call and its action digest. One EVM transaction can hold several calls. |
 | `Action` | One action, with its consumed and created resources. |
-| `ConsumedResource` | The nullifier and the logic ref of one consumed resource, and its position among the consumed resources of its action. |
-| `CreatedResource` | The commitment and the logic ref of one created resource, its position among the created resources of its action, and the position of the commitment in the commitment tree (`commitmentLeafIndex`). |
+| `ConsumedResource` | The nullifier and the logic ref of one consumed resource (null if the resource has no external calls, as the verifier emits zero for it), and its position among the consumed resources of its action. |
+| `CreatedResource` | The commitment and the logic ref of one created resource (null if the resource has no external calls), its position among the created resources of its action, and the position of the commitment in the commitment tree (`commitmentLeafIndex`). |
 | `Payload` | One blob of a resource whose deletion criterion is `Never`, with its kind: `Resource`, `Discovery`, `External` or `Application`. |
 | `ForwarderCall` | The forwarder, the input and the output of one forwarder call. |
 | `CommitmentTreeRoot` | A root of the commitment tree and the number of commitments under it. |

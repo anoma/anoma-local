@@ -27,6 +27,24 @@ pub struct ResourceInstance {
     pub app_data: AppData,
 }
 
+impl ResourceInstance {
+    /// Whether the chain sees the logic ref. Only a resource with external calls shows it, because the forwarder of
+    /// each call checks the logic ref of the resource that carries the call. The contract enforces this rule.
+    pub fn reveals_logic_ref(&self) -> bool {
+        !self.app_data.external_payload.is_empty()
+    }
+
+    /// The logic ref that the contract gets and that the action digest holds: the logic ref if the resource shows it,
+    /// else zero.
+    pub fn public_logic_ref(&self) -> Fr {
+        if self.reveals_logic_ref() {
+            self.logic_ref
+        } else {
+            Fr::ZERO
+        }
+    }
+}
+
 /// An action as the contract takes it: one compliance unit of 1 to `MAX_RESOURCES` resources, of which at least one
 /// is consumed, in the order of the unit.
 #[derive(Clone, Debug, PartialEq, Eq)]

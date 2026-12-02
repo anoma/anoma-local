@@ -11,6 +11,7 @@ The goal of Anoma local is to make general, privacy-preserving, intent-centric a
 - **Nullifier**: the hash of a consumed resource and its nullifier key. The contract records it, so no one can consume the resource again.
 - **Nullifier key**: the secret that opens the nullifier of a resource. The resource holds its commitment.
 - **Logic ref**: the key hash of the logic circuit of a resource. A leaf proof of that circuit must exist for each resource of a transaction.
+- **Public logic ref**: the logic ref that the chain sees: the logic ref of a resource with external calls, else zero. The forwarder of an external call checks the logic ref of the resource that carries the call, so that logic ref is public. The step circuit puts the public logic ref into the action digest, and the contract requires zero for each resource without external calls. So the chain and the indexers see only the logics that make forwarder calls, and the leaf proofs still use the real logic refs.
 - **Label ref**: the hash of the label of a resource. The logic ref and the label ref together give the **kind**.
 - **Kind base**: a Grumpkin point, one for each kind, with no known discrete logarithm.
 - **Action**: one compliance unit: a list of 1 to 8 resources in any order, of which at least one is consumed. Each resource has its app data, and a consumed resource has the commitment tree root of its membership path. The contract makes the forwarder calls in the order of the list.
