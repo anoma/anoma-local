@@ -39,8 +39,8 @@ jobs:
 
       - name: Install bb
         run: |
-          curl -fsSL https://raw.githubusercontent.com/AztecProtocol/aztec-packages/v6.0.0/barretenberg/bbup/install | bash
-          "$HOME/.bb/bbup" --version 6.0.0
+          curl -fsSL https://raw.githubusercontent.com/AztecProtocol/aztec-packages/v6.1.0/barretenberg/bbup/install | bash
+          "$HOME/.bb/bbup" --version 6.1.0
           echo "$HOME/.bb" >> "$GITHUB_PATH"
 
       - name: Show the Noir and bb versions

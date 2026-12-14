@@ -6,7 +6,7 @@ This guide shows how to check that the feature works. The test names are the nam
 
 ## Prerequisites
 
-- The tools of `README.md`, Requirements: Rust, Go, Foundry, Bun, nargo 1.0.0, bb 6.0.0 and OR-Tools.
+- The tools of `README.md`, Requirements: Rust, Go, Foundry, Bun, nargo 1.0.0, bb 6.1.0 and OR-Tools.
 - The cargo environment of this machine:
 
   ```bash

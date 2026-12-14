@@ -106,7 +106,7 @@ circuits-variants:
     set -euo pipefail
     cd circuits
     max_resources=$(sed -nE 's/^pub global MAX_RESOURCES: u32 = ([0-9]+);$/\1/p' crates/arm/src/action.nr)
-    bb_proof_verification='bb_proof_verification = { git = "https://github.com/AztecProtocol/aztec-packages/", tag = "v6.0.0", directory = "barretenberg/noir/bb_proof_verification" }'
+    bb_proof_verification='bb_proof_verification = { git = "https://github.com/AztecProtocol/aztec-packages/", tag = "v6.1.0", directory = "barretenberg/noir/bb_proof_verification" }'
     rm -rf variants
     for size in $(seq 1 "$max_resources"); do
         for circuit in compliance first_step next_step; do

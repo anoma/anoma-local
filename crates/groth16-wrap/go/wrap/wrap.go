@@ -1,4 +1,4 @@
-// Package wrap proves with Groth16 over BN254 that a bb 6.0.0 UltraHonk proof (noir-recursive-no-zk) verifies
+// Package wrap proves with Groth16 over BN254 that a bb 6.1.0 UltraHonk proof (noir-recursive-no-zk) verifies
 // against one inner verifying key. A keys directory holds the keys of one inner circuit.
 package wrap
 

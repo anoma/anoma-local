@@ -414,7 +414,7 @@ func verifyShplemini(p *Proof, vk *VerificationKey, t *Transcript) error {
 	return nil
 }
 
-// Verify returns nil if and only if proof is a valid bb v6.0.0 UltraFlavor proof for vk and the user public inputs.
+// Verify returns nil if and only if proof is a valid bb v6.1.0 UltraFlavor proof for vk and the user public inputs.
 func Verify(vk *VerificationKey, proof *Proof, publicInputs []fr.Element) error {
 	if len(publicInputs) != vk.NumUserPublicInputs() {
 		return errors.New("honk: wrong number of public inputs")
