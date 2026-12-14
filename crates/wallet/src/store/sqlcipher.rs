@@ -351,6 +351,11 @@ impl SqlCipherStore {
         flags: OpenFlags,
     ) -> Result<Self, SqlCipherStoreError> {
         let mut connection = Connection::open_with_flags(database, flags)?;
+        // SQLCipher writes its log to standard error on Linux. The store gives each error in its result, so the log
+        // only repeats the error and breaks the one-line errors of the command-line wallet.
+        connection.query_row("PRAGMA cipher_log_level = NONE", [], |row| {
+            row.get::<_, String>(0)
+        })?;
         // A raw key in hexadecimal skips the PBKDF2 of SQLCipher.
         let pragma = Zeroizing::new(format!(
             "PRAGMA key = \"x'{}'\";",

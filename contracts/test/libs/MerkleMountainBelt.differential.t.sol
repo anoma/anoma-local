@@ -3,6 +3,7 @@ pragma solidity ^0.8.30;
 
 import {Test} from "forge-std-1.17.0/src/Test.sol";
 import {Poseidon2T4} from "privacy-boost-protocol-62a8140/Poseidon2T4.sol";
+import {LibString} from "solady-0.1.26/src/utils/LibString.sol";
 
 import {MerkleMountainBelt} from "../../src/libs/MerkleMountainBelt.sol";
 import {BeltReference} from "./BeltReference.sol";
@@ -14,6 +15,9 @@ contract MerkleMountainBeltDifferentialTest is Test {
 
     /// @dev The binary of `crates/belt-ffi`, which `just contracts-test` builds; forge runs it in the `contracts` folder.
     string internal constant _RUST_BELT = "../target/release/anoma-belt-ffi";
+
+    /// @dev The largest length of one argument of the Rust belt, below the 128 KiB limit of Linux for one argument.
+    uint256 internal constant _MAX_ARGUMENT_LENGTH = 1 << 16;
 
     /// @dev The most commitments that a fuzz run appends, as the Rust belt computes each root from all leaves.
     uint256 internal constant _MAX_FUZZ_COMMITMENTS = 128;
@@ -155,12 +159,17 @@ contract MerkleMountainBeltDifferentialTest is Test {
         }
     }
 
-    /// @dev Runs a command of the Rust belt on the ABI-encoded input and returns its ABI-encoded output.
+    /// @dev Runs a command of the Rust belt on the ABI-encoded input and returns its ABI-encoded output. The input goes
+    /// in parts of at most `_MAX_ARGUMENT_LENGTH` characters, which the binary joins.
     function _rust(string memory command, bytes memory input) internal returns (bytes memory output) {
-        string[] memory arguments = new string[](3);
+        string memory hexInput = vm.toString(input);
+        uint256 partCount = (bytes(hexInput).length + _MAX_ARGUMENT_LENGTH - 1) / _MAX_ARGUMENT_LENGTH;
+        string[] memory arguments = new string[](2 + partCount);
         arguments[0] = _RUST_BELT;
         arguments[1] = command;
-        arguments[2] = vm.toString(input);
+        for (uint256 i = 0; i < partCount; ++i) {
+            arguments[2 + i] = LibString.slice(hexInput, i * _MAX_ARGUMENT_LENGTH, (i + 1) * _MAX_ARGUMENT_LENGTH);
+        }
         output = vm.ffi(arguments);
     }
 
