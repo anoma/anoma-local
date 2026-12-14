@@ -7,15 +7,13 @@ import {Test, Vm} from "forge-std-1.17.0/src/Test.sol";
 import {Poseidon2T4} from "privacy-boost-protocol-62a8140/Poseidon2T4.sol";
 
 import {AnomaVerifier} from "../src/AnomaVerifier.sol";
+import {CommitmentTree} from "../src/CommitmentTree.sol";
 import {IAnomaVerifier} from "../src/interfaces/IAnomaVerifier.sol";
 import {IGroth16Verifier} from "../src/interfaces/IGroth16Verifier.sol";
-import {MerkleMountainBelt} from "../src/libs/MerkleMountainBelt.sol";
 import {ForwarderMock} from "./mocks/ForwarderMock.m.sol";
 import {Groth16VerifierMock} from "./mocks/Groth16VerifierMock.m.sol";
 
-contract AnomaVerifierTest is Test {
-    using MerkleMountainBelt for MerkleMountainBelt.Belt;
-
+contract AnomaVerifierTest is Test, CommitmentTree {
     bytes32 internal constant _CONSUMED_LOGIC_REF = keccak256("consumed logic");
     bytes32 internal constant _CREATED_LOGIC_REF = keccak256("created logic");
 
@@ -24,7 +22,7 @@ contract AnomaVerifierTest is Test {
     ForwarderMock internal _forwarder;
     bytes32 internal _emptyRoot;
 
-    MerkleMountainBelt.Belt internal _expectedTree;
+    Belt internal _expectedTree;
 
     function setUp() public {
         _groth16 = new Groth16VerifierMock();
@@ -149,7 +147,7 @@ contract AnomaVerifierTest is Test {
 
         _verifier.execute(_prove(_list(first, _action(_tag("second nullifier"), commitments[2]))));
 
-        bytes32 expectedRoot = _expectedTree.append(commitments);
+        bytes32 expectedRoot = _append(_expectedTree, commitments);
         assertEq(_verifier.latestCommitmentTreeRoot(), expectedRoot);
         assertTrue(_verifier.isCommitmentTreeRootHistorical(expectedRoot));
         assertEq(_verifier.commitmentCount(), commitments.length);
@@ -338,7 +336,7 @@ contract AnomaVerifierTest is Test {
     }
 
     function test_constructor_adds_the_empty_root_to_the_historical_roots() public view {
-        assertEq(_emptyRoot, _expectedTree.root(), "the latest root is the root of the empty belt");
+        assertEq(_emptyRoot, _root(_expectedTree), "the latest root is the root of the empty belt");
         assertTrue(_verifier.isCommitmentTreeRootHistorical(_emptyRoot));
         assertEq(_verifier.commitmentCount(), 0);
     }

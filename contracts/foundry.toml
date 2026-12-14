@@ -20,6 +20,7 @@ remappings = [
     "@openzeppelin-contracts-5.7.0/=dependencies/@openzeppelin-contracts-5.7.0/",
     "anoma-forwarder-bases-3.1.1/=dependencies/anoma-forwarder-bases-3.1.1/",
     "forge-std-1.17.0/=dependencies/forge-std-1.17.0/",
+    "merkle-accumulators-0.1.0/=dependencies/merkle-accumulators-0.1.0/",
     "privacy-boost-protocol-62a8140/=vendor/privacy-boost-protocol-62a8140/",
     "solady-0.1.26/=dependencies/solady-0.1.26/",
 ]
@@ -42,6 +43,7 @@ ignore = [
 "@openzeppelin-contracts" = "5.7.0"
 "anoma-forwarder-bases" = "3.1.1"
 "forge-std" = "1.17.0"
+"merkle-accumulators" = { version = "0.1.0", git = "https://github.com/heueristik/merkle-accumulators.git", rev = "ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad" }
 "solady" = "0.1.26"
 
 [soldeer]

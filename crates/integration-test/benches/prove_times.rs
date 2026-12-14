@@ -113,7 +113,7 @@ fn transactions() -> anyhow::Result<[(&'static str, Vec<ActionWitness>); 5]> {
     belt.append(&[
         fixtures::first_created(&wrap)?.commitment(),
         held_token.commitment(),
-    ]);
+    ])?;
     let spend_held = |created: Resource, rcv: u64| {
         fixtures::action(
             held_token,

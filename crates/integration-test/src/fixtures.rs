@@ -246,7 +246,7 @@ pub fn belt(mints: &[ActionWitness]) -> anyhow::Result<Belt> {
             .iter()
             .map(|mint| Ok(first_created(mint)?.commitment()))
             .collect::<anyhow::Result<Vec<_>>>()?,
-    );
+    )?;
     Ok(belt)
 }
 

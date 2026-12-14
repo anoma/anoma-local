@@ -45,7 +45,8 @@ fn roots(input: &[u8]) -> anyhow::Result<Vec<u8>> {
                 leaves.len()
             )
         })?;
-        belt.append(batch);
+        belt.append(batch)
+            .with_context(|| format!("append {append} of {size} leaves"))?;
         roots.push(B256::from(to_bytes(belt.root())));
         next += size;
     }
@@ -63,7 +64,8 @@ fn path(input: &[u8]) -> anyhow::Result<Vec<u8>> {
     let index =
         usize::try_from(index).with_context(|| format!("the index {index} is too large"))?;
     let mut belt = Belt::default();
-    belt.append(&to_fields(&leaves)?);
+    belt.append(&to_fields(&leaves)?)
+        .context("the belt does not take the leaves")?;
     let path = belt
         .path(index)
         .with_context(|| format!("no path for the leaf {index}"))?;

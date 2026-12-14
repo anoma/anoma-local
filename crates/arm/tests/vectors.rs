@@ -43,7 +43,8 @@ fn node_hash_matches_the_contract_and_noir() {
     assert_eq!(node_hash(Fr::from(1u64), Fr::from(2u64)), expected);
 
     let mut belt = Belt::default();
-    belt.append(&[Fr::from(1u64), Fr::from(2u64)]);
+    belt.append(&[Fr::from(1u64), Fr::from(2u64)])
+        .expect("the belt takes two leaves");
     assert_eq!(belt.root(), expected);
 }
 

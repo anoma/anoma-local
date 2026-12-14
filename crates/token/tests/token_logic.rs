@@ -121,7 +121,7 @@ fn mint(token: Resource, signer: Option<SigningKey>) -> anyhow::Result<ActionWit
 fn transfer(token: Resource, signer: SigningKey) -> anyhow::Result<ActionWitness> {
     let nullifier_key = NullifierKey(Fr::from(42u64));
     let mut belt = Belt::default();
-    belt.append(&[token.commitment()]);
+    belt.append(&[token.commitment()])?;
     Ok(ActionWitness::new(
         vec![
             ResourceWitness::consumed(
