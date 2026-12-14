@@ -17,7 +17,7 @@ concurrency:
 jobs:
   tests:
     name: Contracts Tests
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
@@ -59,7 +59,7 @@ jobs:
         run: just contracts-lint
 
       - name: Install Slither
-        run: pip install slither-analyzer
+        run: pipx install slither-analyzer
 
       - name: Show Slither version
         run: slither --version
