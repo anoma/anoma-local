@@ -1,11 +1,12 @@
-// Package honk is a native verifier for Barretenberg v6.0.0 UltraHonk proofs of the UltraFlavor: Poseidon2
+// Package honk is a native verifier for Barretenberg v6.1.0 UltraHonk proofs of the UltraFlavor: Poseidon2
 // transcript, no zero knowledge, padded to 25 rounds, as produced by `bb prove -t noir-recursive-no-zk`.
 // It follows the verification algorithm of the Solidity verifier that bb v6.0.0 generates, with the Keccak
 // transcript replaced by bb's Poseidon2 sponge, and it is the reference for the gnark circuit in package circuit.
+// The Solidity verifier, the transcript and the proof and verification key format are the same in v6.0.0 and v6.1.0.
 package honk
 
 // BBVersion is the Barretenberg release whose proof and verification key format this package accepts.
-const BBVersion = "6.0.0"
+const BBVersion = "6.1.0"
 
 const (
 	NumberOfSubrelations              = 31

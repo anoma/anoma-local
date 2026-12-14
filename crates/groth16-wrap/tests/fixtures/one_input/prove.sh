@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes vk, proof and public_inputs of the one_input circuit next to this script with nargo 1.0.0 and bb 6.0.0.
+# Writes vk, proof and public_inputs of the one_input circuit next to this script with nargo 1.0.0 and bb 6.1.0.
 set -euo pipefail
 
 nargo=${NARGO:-nargo}
@@ -10,7 +10,7 @@ target=noir-recursive-no-zk
 
 cd "$(dirname "$0")"
 
-[ "$("$bb" --version)" = "6.0.0" ] || { echo "bb 6.0.0 required, found $("$bb" --version)" >&2; exit 1; }
+[ "$("$bb" --version)" = "6.1.0" ] || { echo "bb 6.1.0 required, found $("$bb" --version)" >&2; exit 1; }
 
 "$nargo" --version | grep -qx 'nargo version = 1.0.0' || { echo "nargo 1.0.0 required" >&2; exit 1; }
 

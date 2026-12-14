@@ -43,7 +43,7 @@ The resource machine in `crates/arm`, the provers of actions and transactions, t
 
 Each implementation must keep these constraints:
 
-- A circuit prover gives bb 6.0.0 UltraHonk proofs and keys: the step circuits verify the leaf proofs, and the hash of the key of a logic is its logic ref.
+- A circuit prover gives bb 6.1.0 UltraHonk proofs and keys: the step circuits verify the leaf proofs, and the hash of the key of a logic is its logic ref.
 - A root proof wrapper needs its own verifier contract, which the AnomaVerifier gets at its deployment.
 - A resource logic is a Noir circuit whose public inputs are the tag, `is_consumed`, the action tree root and the app data hash. A new logic is a new circuit with its own logic ref.
 - A signer signs with ECDSA over SHA-256, as keriox and the secure element of a device do. The token logic accepts only the low s, so `TokenLogic` normalizes the signature.
@@ -64,7 +64,7 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 
 - Rust (stable) and Go 1.26.8 or later.
 - Foundry 1.9 or later, and Bun for solhint.
-- nargo 1.0.0 and bb 6.0.0. Set `NARGO` and `BB` if they are not on the `PATH`.
+- nargo 1.0.0 and bb 6.1.0. Set `NARGO` and `BB` if they are not on the `PATH`.
 - Node.js 22.15 or later and pnpm 9.15.9 for the indexer. See [indexer/README.md](indexer/README.md).
 - OR-Tools 9.15 for the solver. `just crates-tooling` installs it on arm64 macOS into `~/.ortools`. On other systems, install it and set `ORTOOLS_PREFIX`.
 

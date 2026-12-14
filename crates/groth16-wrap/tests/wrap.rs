@@ -14,7 +14,7 @@ use anoma_groth16_wrap::{
 };
 use anyhow::{Context, anyhow};
 
-/// The position of the first sumcheck field in a bb 6.0.0 proof: after 8 pairing point limbs and 8 commitments of 4 limbs.
+/// The position of the first sumcheck field in a bb 6.1.0 proof: after 8 pairing point limbs and 8 commitments of 4 limbs.
 const FIRST_SUMCHECK_FIELD: usize = 8 + 8 * 4;
 
 struct Wrap {

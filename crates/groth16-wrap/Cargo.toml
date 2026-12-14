@@ -1,6 +1,6 @@
 [package]
 name = "anoma-groth16-wrap"
-description = "Wraps a bb 6.0.0 UltraHonk proof into a Groth16 proof over BN254 that an EVM contract checks, and the root proof of the Anoma prover"
+description = "Wraps a bb 6.1.0 UltraHonk proof into a Groth16 proof over BN254 that an EVM contract checks, and the root proof of the Anoma prover"
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

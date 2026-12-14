@@ -1,7 +1,7 @@
 // Derived from Barretenberg (https://github.com/AztecProtocol/aztec-packages, Copyright 2022 Aztec, Apache-2.0):
 // the verification steps of the bb v6.0.0 Solidity verifier. Changed: expressed as a gnark circuit.
 
-// Package circuit is a Groth16 (BN254) circuit that verifies one Barretenberg v6.0.0 UltraHonk proof (UltraFlavor:
+// Package circuit is a Groth16 (BN254) circuit that verifies one Barretenberg v6.1.0 UltraHonk proof (UltraFlavor:
 // Poseidon2 transcript, no ZK, padded to 25 rounds) against one fixed verification key, step for step like
 // honk.Verify. The inner verification key is compiled in as constants, so the Groth16 verifying key of the circuit
 // pins the inner circuit; the inner public inputs are the Groth16 public inputs.
