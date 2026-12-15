@@ -142,6 +142,8 @@ fn help_names_each_global_option() -> Result<()> {
         "--pool",
         "--pool-lifetime",
         "--solver",
+        "--open",
+        "--yes",
         "--json",
     ] {
         ensure!(help.contains(option), "the help does not name {option}");
@@ -241,6 +243,47 @@ fn a_command_that_sends_a_submission_with_no_pool_or_no_solver_is_a_usage_error(
             line.contains("--pool-lifetime"),
             "{command:?}: the error does not name --pool-lifetime: {line}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_command_that_sends_moves_with_open_is_a_usage_error() -> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    std::fs::write(store.path("other"), OTHER_PHRASE)?;
+    let other_file = store.path("other");
+    let resource = format!("0x{}", "0".repeat(63) + "1");
+    let commands: [&[&str]; 3] = [
+        &["intent", "cancel", "3", "--fee", "1"],
+        &[
+            "rotate",
+            "0",
+            "--reason",
+            "theft",
+            "--phrase-file",
+            &other_file,
+        ],
+        &["move", "send", &resource, "--fee", "1"],
+    ];
+    let pool = ["--pool", "ws://127.0.0.1:7777@http://127.0.0.1:3000"];
+    let solver = solver();
+    let solver = ["--solver", solver.as_str()];
+    for command in commands {
+        for (name, options) in [
+            ("open", [&pool[..], &["--open"]].concat()),
+            (
+                "open and a solver",
+                [&pool[..], &solver, &["--open"]].concat(),
+            ),
+        ] {
+            let output = store.run(&[&options[..], command].concat())?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            ensure!(
+                output.status.code() == Some(2) && stderr.contains("never open"),
+                "{command:?} with {name}: expected the usage error of --open, got {output:?}"
+            );
+        }
     }
     Ok(())
 }
@@ -487,6 +530,43 @@ fn issuer_new_shows_the_phrase_one_time_with_the_warning_and_creates_the_issuer_
     error_line(&other.run(&["issuer", "new"])?)?;
     std::fs::write(other.path("secret"), "correct horse battery staple\n")?;
     ensure!(other.json(&["identity", "list"])?.as_array().map(Vec::len) == Some(2));
+    Ok(())
+}
+
+#[test]
+fn an_open_submission_with_no_terminal_and_no_yes_is_refused() -> Result<()> {
+    let store = Store::new()?;
+    let identity = store.json(&["identity", "new"])?;
+    let issuer = identity["identifierString"]
+        .as_str()
+        .context("no identifier string in the JSON")?;
+    let tokens = format!("{issuer}:5");
+    let command = [
+        "--pool",
+        "ws://127.0.0.1:7777@http://127.0.0.1:3000",
+        "--open",
+        "intent",
+        "new",
+        "--from",
+        "0",
+        "--give",
+        &tokens,
+        "--want",
+        &tokens,
+    ];
+
+    let line = error_line(&store.run(&command)?)?;
+    ensure!(
+        line.contains("--yes"),
+        "the error does not name --yes: {line}"
+    );
+
+    // With --yes, the command gets past the confirmation and fails on the next missing option.
+    let line = error_line(&store.run(&[&["--yes"][..], &command].concat())?)?;
+    ensure!(
+        line.contains("--pool-lifetime"),
+        "the error does not name --pool-lifetime: {line}"
+    );
     Ok(())
 }
 

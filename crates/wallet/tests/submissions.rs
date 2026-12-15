@@ -21,6 +21,7 @@ use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::intents::{CreatedIntent, Tokens};
 use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::store::{Carried, MemoryStore, SubmissionRecord, SubmissionState};
+use anoma_wallet::submissions::{Disclosed, open_disclosure};
 use anoma_wallet::{Error, SolverChoice, SolverRef, TokenKind, Wallet};
 use anyhow::Context;
 use common::RecordingProver;
@@ -131,6 +132,13 @@ fn banana() -> TokenKind {
     TokenKind {
         logic_ref: common::token_logic_ref(),
         label_ref: Fr::from(6u64),
+    }
+}
+
+fn cherry() -> TokenKind {
+    TokenKind {
+        logic_ref: common::token_logic_ref(),
+        label_ref: Fr::from(7u64),
     }
 }
 
@@ -409,6 +417,70 @@ async fn a_submission_record_shows_no_withdrawal_token_in_its_debug_output() -> 
 
 /// The error of a pool that refuses each submission.
 const REFUSAL: &str = "the relay does not answer";
+
+#[test]
+fn open_disclosure_of_an_intent_names_the_terms_the_offer_the_receiver_and_the_fee() {
+    let (offer, want, fee) = (
+        Tokens {
+            kind: apple(),
+            quantity: OFFER,
+        },
+        Tokens {
+            kind: banana(),
+            quantity: 3,
+        },
+        Tokens {
+            kind: cherry(),
+            quantity: 2,
+        },
+    );
+
+    let text = open_disclosure(&Disclosed::Intent {
+        offer,
+        want,
+        fee: Some(fee),
+    });
+
+    for (item, tokens) in [("terms", want), ("offer", offer), ("fee", fee)] {
+        let line = text
+            .lines()
+            .find(|line| line.contains(&format!("the {item}:")))
+            .unwrap_or_else(|| panic!("the disclosure names no {item}: {text}"));
+        assert!(
+            line.contains(&tokens.quantity.to_string()) && line.contains(&tokens.kind.to_string()),
+            "the {item} line does not name {} tokens of {}: {line}",
+            tokens.quantity,
+            tokens.kind
+        );
+    }
+    assert!(text.contains("the receiver:"), "{text}");
+    let no_fee = open_disclosure(&Disclosed::Intent {
+        offer,
+        want,
+        fee: None,
+    });
+    assert!(no_fee.contains("the fee: none"), "{no_fee}");
+}
+
+#[test]
+fn open_disclosure_of_a_fee_payload_names_the_fee_and_no_terms() {
+    let fee = Tokens {
+        kind: apple(),
+        quantity: 2,
+    };
+
+    let text = open_disclosure(&Disclosed::Fee(fee));
+
+    let line = text
+        .lines()
+        .find(|line| line.contains("the fee:"))
+        .unwrap_or_else(|| panic!("the disclosure names no fee: {text}"));
+    assert!(line.contains(&fee.quantity.to_string()) && line.contains(&fee.kind.to_string()));
+    assert!(
+        !text.contains("the terms:") && !text.contains("the offer:"),
+        "{text}"
+    );
+}
 
 /// A memory pool that takes each submission or refuses each one.
 #[derive(Debug)]

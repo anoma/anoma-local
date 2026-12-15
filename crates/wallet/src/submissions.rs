@@ -10,6 +10,7 @@ use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
 use anoma_intent_pool::{IntentPool, Receipt, Submission, SubmissionType};
 
 use crate::chain::ChainReader;
+use crate::intents::Tokens;
 use crate::resolver::KeyStateReader;
 use crate::store::{Carried, Settlement, StoreTx, SubmissionRecord, SubmissionState, WalletStore};
 use crate::{Error, SolverChoice, Stop, Wallet, transact};
@@ -23,6 +24,55 @@ pub struct SentSubmission {
     pub expires_at: u64,
     /// The index of each pool that refused it, with the error of the pool.
     pub refused: Vec<(usize, String)>,
+}
+
+/// What a submission gives up and wants, as its payload states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disclosed {
+    /// An intent, with an intent payload.
+    Intent {
+        offer: Tokens,
+        want: Tokens,
+        fee: Option<Tokens>,
+    },
+    /// A transfer, a move or a mint, with a fee payload.
+    Fee(Tokens),
+}
+
+/// The text that the wallet shows before it sends an open submission: what each party that reads the pools then reads
+/// in its payload (FR-025).
+pub fn open_disclosure(disclosed: &Disclosed) -> String {
+    let tokens =
+        |tokens: &Tokens| format!("{} tokens of the kind {}", tokens.quantity, tokens.kind);
+    let mut text = String::from(
+        "Each party that reads the pools can read the payload of an open submission, and any solver can fill it.\n",
+    );
+    match disclosed {
+        Disclosed::Intent { offer, want, fee } => {
+            text.push_str("The payload of this intent shows:\n");
+            text.push_str(&format!(
+                "- the terms: it wants {}, for a new unpublished external identity of yours;\n",
+                tokens(want)
+            ));
+            text.push_str(&format!("- the offer: it gives up {};\n", tokens(offer)));
+            text.push_str(
+                "- the receiver: the discovery key and the encryption key of that unpublished external identity;\n",
+            );
+            text.push_str(&match fee {
+                Some(fee) => format!("- the fee: it leaves {} for the solver.\n", tokens(fee)),
+                None => "- the fee: none.\n".to_owned(),
+            });
+        }
+        Disclosed::Fee(fee) => {
+            text.push_str("The payload of this partial transaction shows:\n");
+            text.push_str(&format!(
+                "- the fee: it leaves {} for the solver.\n",
+                tokens(fee)
+            ));
+            text.push_str("It has no terms and no offer, and it does not name the receiver.\n");
+        }
+    }
+    text
 }
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {

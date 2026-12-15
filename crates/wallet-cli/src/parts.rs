@@ -236,8 +236,12 @@ pub async fn wallet_parts(
             option: "--circuits",
         }),
     };
+    // A move is never open: no command asks before the wallet sends one.
     let move_solvers = if sending {
-        solver_choice(global)?
+        SolverChoice {
+            open: false,
+            ..solver_choice(global)?
+        }
     } else {
         SolverChoice::default()
     };
@@ -252,7 +256,7 @@ pub async fn wallet_parts(
     })
 }
 
-/// The solvers of `--solver`.
+/// The solvers of `--solver`, and `--open`.
 pub fn solver_choice(global: &GlobalOptions) -> Result<SolverChoice, CliError> {
     Ok(SolverChoice {
         solvers: global
@@ -260,7 +264,7 @@ pub fn solver_choice(global: &GlobalOptions) -> Result<SolverChoice, CliError> {
             .iter()
             .map(|keys| Ok(SolverRef::Keys(solver_keys(keys)?)))
             .collect::<Result<_, CliError>>()?,
-        open: false,
+        open: global.open,
     })
 }
 

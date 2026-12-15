@@ -153,7 +153,7 @@ description: "Task list of the feature Intent Infrastructure"
 
 - [X] T041 [US3] Add `GrumpkinSecretKeys::open()` and the open public keys to `crates/discovery/src/grumpkin.rs` and `crates/discovery/src/encryption.rs` (D5), with a constructor of a `SecretKey` from the scalar 1 that only this function uses.
 - [X] T042 [US3] Make `Solver::solve` in `crates/solver/src/lib.rs` try the open keys next to its own keys, unless they are turned off, and add `--no-open` to `crates/solver-service/src/config.rs`.
-- [ ] T043 [US3] Add `SolverChoice.open` and `Wallet::open_disclosure` to `crates/wallet/src/submissions.rs`, and add `--open` and `--yes` to `crates/wallet-cli/src/main.rs`: the command shows the disclosure and asks for a confirmation before it sends an open submission (FR-025). Extend `crates/wallet-cli/tests/cli.rs`: with no terminal and no `--yes`, the command refuses to send.
+- [X] T043 [US3] Add `SolverChoice.open` and `Wallet::open_disclosure` to `crates/wallet/src/submissions.rs`, and add `--open` and `--yes` to `crates/wallet-cli/src/main.rs`: the command shows the disclosure and asks for a confirmation before it sends an open submission (FR-025). Extend `crates/wallet-cli/tests/cli.rs`: with no terminal and no `--yes`, the command refuses to send.
 
 **Checkpoint**: Open submissions settle through any solver. US1 and US2 still pass.
 
