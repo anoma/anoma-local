@@ -12,8 +12,11 @@ use anoma_bindings::deployments::{Deployment, DeploymentFile, Deployments, HomeD
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{ExternalIdentity, IdentifierString};
 use anoma_wallet::intents::Tokens;
+use anoma_wallet::restore::{GAP_LIMIT, RestoreReport};
 use anoma_wallet::scan::ScanReport;
-use anoma_wallet::store::{IdentityKind, IntentState, SqlCipherStore, StoreTx, WalletStore};
+use anoma_wallet::store::{
+    IdentityKind, IntentState, ResourceState, SqlCipherStore, StoreHeader, StoreTx, WalletStore,
+};
 use anoma_wallet::transaction::Fee;
 use anoma_wallet::{Error, TokenKind, Wallet};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -145,6 +148,12 @@ enum Command {
     /// The intents of the wallet.
     #[command(subcommand)]
     Intent(IntentCommand),
+    /// Asks for the recovery phrase and restores each identity of it into a new store.
+    Restore {
+        /// The file that holds the recovery phrase [default: a prompt on the terminal, with no echo].
+        #[arg(long, value_name = "FILE")]
+        phrase_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -460,6 +469,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 json: Value::Array(list),
             })
         }
+        Command::Restore { phrase_file } => restore(global, phrase_file.as_deref()).await,
     }
 }
 
@@ -492,6 +502,120 @@ async fn identity_new(global: &GlobalOptions) -> Result<Output, CliError> {
             "phrase": words.as_str(),
             "identity": identity.index,
             "identifierString": identity.identifier_string.to_string(),
+        }),
+    })
+}
+
+/// Restores each identity of the recovery phrase into a new store, or into a store with no identity and no chain data.
+/// If the restore fails or finds no identity in use, the command removes the store that it created.
+async fn restore(global: &GlobalOptions, phrase_file: Option<&Path>) -> Result<Output, CliError> {
+    let phrase = read_phrase(phrase_file)?;
+    let directory = store_directory(global)?;
+    let database = directory.join(STORE_FILE);
+    if database.exists() {
+        let mut wallet = open(global, Use::Local).await?;
+        let report = wallet.restore(&phrase, IdentityKind::Owner).await?;
+        return restore_output(&report);
+    }
+    let new_directory = !directory.exists();
+    let restored = restore_into_new_store(global, &phrase, &directory, &database).await;
+    if let Ok(report) = &restored
+        && !report.identities.is_empty()
+    {
+        return restore_output(report);
+    }
+    remove_store(&directory, &database, new_directory)?;
+    restore_output(&restored?)
+}
+
+/// Creates the store and the wallet, and restores the phrase into it. The store is closed on return.
+async fn restore_into_new_store(
+    global: &GlobalOptions,
+    phrase: &RecoveryPhrase,
+    directory: &Path,
+    database: &Path,
+) -> Result<RestoreReport, CliError> {
+    let (home, deployment) = deployments_for_new(global).await?;
+    let parts = parts::wallet_parts(global, home, deployment, directory, Use::Local).await?;
+    let secret = read_new_secret(global)?;
+    fs::create_dir_all(directory).map_err(|error| {
+        format!(
+            "cannot create the store directory {}: {error}",
+            directory.display()
+        )
+    })?;
+    let store = SqlCipherStore::create(database, secret.as_bytes())?;
+    let mut wallet = Wallet::create(store, parts).await?;
+    Ok(wallet.restore(phrase, IdentityKind::Owner).await?)
+}
+
+/// Removes the store files of `database`, and the store directory if the command created it.
+fn remove_store(directory: &Path, database: &Path, new_directory: bool) -> Result<(), CliError> {
+    let removed = if new_directory {
+        fs::remove_dir_all(directory)
+    } else {
+        let mut paths = vec![database.to_owned(), StoreHeader::path(database)];
+        // The files of the write-ahead log of SQLite.
+        for suffix in ["-wal", "-shm"] {
+            let mut name = database.as_os_str().to_owned();
+            name.push(suffix);
+            paths.push(PathBuf::from(name));
+        }
+        paths
+            .iter()
+            .filter(|path| path.exists())
+            .try_for_each(fs::remove_file)
+    };
+    removed.map_err(|error| {
+        format!(
+            "cannot remove the store {} that the restore created: {error}",
+            database.display()
+        )
+        .into()
+    })
+}
+
+/// The restored identities and the number of their resources, or an error if the restore found no identity in use.
+fn restore_output(report: &RestoreReport) -> Result<Output, CliError> {
+    if report.identities.is_empty() {
+        return Err(format!(
+            "the recovery phrase restores no identity: none of its first {GAP_LIMIT} identities has an account on \
+             the home chain or a resource on the settlement chain"
+        )
+        .into());
+    }
+    let mut text = String::new();
+    let mut identities = Vec::new();
+    for identity in &report.identities {
+        text.push_str(&format!(
+            "identity {}: {} sequence {}, account on the home chain: {}\n",
+            identity.index,
+            identity.identifier,
+            identity.sequence_number,
+            if identity.has_code { "yes" } else { "no" }
+        ));
+        identities.push(json!({
+            "identity": identity.index,
+            "identifier": identity.identifier.to_string(),
+            "sequenceNumber": identity.sequence_number,
+            "hasAccount": identity.has_code,
+        }));
+    }
+    let unspent = report
+        .resources
+        .iter()
+        .filter(|record| record.state == ResourceState::Unspent)
+        .count();
+    text.push_str(&format!(
+        "resources: {}, of which {unspent} are unspent\n",
+        report.resources.len()
+    ));
+    Ok(Output {
+        text,
+        json: json!({
+            "identities": identities,
+            "resources": report.resources.len(),
+            "unspent": unspent,
         }),
     })
 }
