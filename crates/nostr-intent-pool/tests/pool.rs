@@ -5,6 +5,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use anoma_integration_test::pool::{RELAY_EVENT_LIMIT, blossom, false_blossom, relay};
 use anoma_intent_pool::IntentPool;
 use anoma_nostr_intent_pool::{INTENT_KIND, NostrIntentPool, encoding};
 use blossom_rs::{BlossomClient, Signer};
@@ -18,8 +19,8 @@ use sha2::{Digest, Sha256};
 
 #[tokio::test]
 async fn intents_lists_the_submitted_intents_with_their_actions() -> anyhow::Result<()> {
-    let relay = common::relay().await?;
-    let blossom = common::blossom().await?;
+    let relay = relay().await?;
+    let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let solver = common::pool(&relay, &blossom).await?;
     let actions = [
@@ -28,7 +29,7 @@ async fn intents_lists_the_submitted_intents_with_their_actions() -> anyhow::Res
     ];
     let base64_length = encoding::to_bytes(&actions[0]).len().div_ceil(3) * 4;
     assert!(
-        base64_length > common::RELAY_EVENT_LIMIT,
+        base64_length > RELAY_EVENT_LIMIT,
         "one action in base64 is larger than the relay takes in an event"
     );
 
@@ -50,8 +51,8 @@ async fn intents_lists_the_submitted_intents_with_their_actions() -> anyhow::Res
 #[tokio::test]
 async fn submit_signs_each_intent_with_a_new_key_and_names_only_the_blob_hash() -> anyhow::Result<()>
 {
-    let relay = common::relay().await?;
-    let blossom = common::blossom().await?;
+    let relay = relay().await?;
+    let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let actions = vec![common::action(0)];
 
@@ -85,8 +86,8 @@ async fn submit_signs_each_intent_with_a_new_key_and_names_only_the_blob_hash() 
 
 #[tokio::test]
 async fn remove_withdraws_an_intent_of_this_pool_from_all_pools() -> anyhow::Result<()> {
-    let relay = common::relay().await?;
-    let blossom = common::blossom().await?;
+    let relay = relay().await?;
+    let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let solver = common::pool(&relay, &blossom).await?;
     let withdrawn_actions = vec![common::action(0)];
@@ -116,8 +117,8 @@ async fn remove_withdraws_an_intent_of_this_pool_from_all_pools() -> anyhow::Res
 
 #[tokio::test]
 async fn remove_hides_an_intent_of_another_pool_from_this_pool_only() -> anyhow::Result<()> {
-    let relay = common::relay().await?;
-    let blossom = common::blossom().await?;
+    let relay = relay().await?;
+    let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let mut solver = common::pool(&relay, &blossom).await?;
     let id = party.submit(vec![common::action(0)]).await?;
@@ -135,8 +136,8 @@ async fn remove_hides_an_intent_of_another_pool_from_this_pool_only() -> anyhow:
 #[tokio::test]
 async fn intents_skips_an_intent_that_a_deletion_request_on_another_relay_withdraws()
 -> anyhow::Result<()> {
-    let (keeping, deleting) = (common::relay().await?, common::relay().await?);
-    let blossom = common::blossom().await?;
+    let (keeping, deleting) = (relay().await?, relay().await?);
+    let blossom = blossom().await?;
     let keys = Keys::generate();
     let blob = encoding::to_bytes(&[common::action(0)]);
     BlossomClient::new(vec![blossom.clone()], Signer::generate())
@@ -177,8 +178,8 @@ async fn intents_skips_an_intent_that_a_deletion_request_on_another_relay_withdr
 async fn intents_ignores_a_deletion_request_of_another_key() -> anyhow::Result<()> {
     // A relay refuses a deletion request for an event of another key that it holds, but not one for an event that it
     // does not hold.
-    let (holding, other) = (common::relay().await?, common::relay().await?);
-    let blossom = common::blossom().await?;
+    let (holding, other) = (relay().await?, relay().await?);
+    let blossom = blossom().await?;
     let mut party = common::pool(&holding, &blossom).await?;
     let id = party.submit(vec![common::action(0)]).await?;
     let relays = [holding.url().await, other.url().await];
@@ -204,8 +205,8 @@ async fn intents_ignores_a_deletion_request_of_another_key() -> anyhow::Result<(
 
 #[tokio::test]
 async fn intents_skips_an_expired_intent() -> anyhow::Result<()> {
-    let relay = common::relay().await?;
-    let blossom = common::blossom().await?;
+    let relay = relay().await?;
+    let blossom = blossom().await?;
     let lifetime = Duration::from_secs(1);
     let mut party = NostrIntentPool::connect(&[relay.url().await], blossom, lifetime).await?;
     let id = party.submit(vec![common::action(0)]).await?;
@@ -224,11 +225,11 @@ async fn intents_skips_an_expired_intent() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn intents_skips_an_intent_whose_blob_does_not_have_its_hash() -> anyhow::Result<()> {
-    let relay = common::relay().await?;
+    let relay = relay().await?;
     let blob = encoding::to_bytes(&[common::action(0)]);
     let mut other_blob = blob.clone();
     other_blob.push(0);
-    let blossom = common::false_blossom(other_blob.leak()).await?;
+    let blossom = false_blossom(other_blob.leak()).await?;
     let pool = common::pool(&relay, &blossom).await?;
 
     let intent = intent(&Keys::generate(), &blob)?;

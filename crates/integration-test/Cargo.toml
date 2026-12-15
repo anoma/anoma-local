@@ -23,9 +23,13 @@ anoma-intent = { workspace = true }
 anoma-prover = { workspace = true }
 anoma-token = { workspace = true }
 anyhow = { workspace = true }
+axum = { workspace = true }
+blossom-rs = { workspace = true, features = ["server"] }
+nostr-sdk = { workspace = true, features = ["local-relay"] }
 p256 = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
@@ -35,7 +39,6 @@ anoma-solver = { workspace = true }
 anoma-wallet = { workspace = true, features = ["testing"] }
 ark-ff = { workspace = true }
 rand_core = { workspace = true }
-tokio = { workspace = true }
 
 [[bench]]
 name = "prove_times"

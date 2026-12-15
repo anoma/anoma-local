@@ -20,8 +20,7 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+anoma-integration-test = { workspace = true }
 anyhow = { workspace = true }
-axum = { workspace = true }
-blossom-rs = { workspace = true, features = ["server"] }
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tokio = { workspace = true }

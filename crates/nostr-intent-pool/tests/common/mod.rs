@@ -9,13 +9,7 @@ use anoma_nostr_intent_pool::NostrIntentPool;
 use anoma_prover::action::{LogicProof, ProvedAction};
 use anoma_prover::circuit_prover::{Proof, VerificationKey};
 use ark_ec::AffineRepr;
-use axum::Router;
-use blossom_rs::{BlobServer, MemoryBackend};
 use nostr_sdk::local_relay::LocalRelay;
-use tokio::net::TcpListener;
-
-/// The largest event that the relay takes, a common limit of public relays.
-pub const RELAY_EVENT_LIMIT: usize = 64 * 1024;
 
 /// The fields of a leaf proof and of a logic key of the circuits: 14,656 and 3,680 bytes, as bb writes them.
 pub const PROOF_FIELDS: usize = 458;
@@ -32,25 +26,6 @@ const FIELD_STRIDE: u64 = 1 << 16;
 
 /// The lifetime of the intents of a pool that no test lets expire.
 pub const LIFETIME: Duration = Duration::from_secs(3600);
-
-pub async fn relay() -> anyhow::Result<LocalRelay> {
-    let relay = LocalRelay::builder()
-        .max_event_size(RELAY_EVENT_LIMIT)
-        .build();
-    relay.run().await?;
-    Ok(relay)
-}
-
-/// A Blossom server in memory that requires a signed authorization for each upload and deletion.
-pub async fn blossom() -> anyhow::Result<String> {
-    serve(|url| BlobServer::new_with_auth(MemoryBackend::new(), url).router()).await
-}
-
-/// A server that answers each download with `blob`, whatever hash the request names.
-pub async fn false_blossom(blob: &'static [u8]) -> anyhow::Result<String> {
-    serve(|_| Router::new().route("/{sha256}", axum::routing::get(move || async move { blob })))
-        .await
-}
 
 pub async fn pool(relay: &LocalRelay, blossom: &str) -> anyhow::Result<NostrIntentPool> {
     Ok(NostrIntentPool::connect(&[relay.url().await], blossom.to_string(), LIFETIME).await?)
@@ -123,13 +98,4 @@ pub fn action(index: u64) -> ProvedAction {
         compliance_proof,
         logic_proofs,
     }
-}
-
-/// Serves the router of `server`, which takes the URL of the server, on a free port.
-async fn serve(server: impl FnOnce(&str) -> Router) -> anyhow::Result<String> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}", listener.local_addr()?);
-    let router = server(&url);
-    tokio::spawn(async move { axum::serve(listener, router).await });
-    Ok(url)
 }
