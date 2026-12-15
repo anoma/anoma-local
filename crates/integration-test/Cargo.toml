@@ -36,6 +36,7 @@ toml = { workspace = true }
 anoma-account = { workspace = true }
 anoma-intent-pool = { workspace = true }
 anoma-solver = { workspace = true }
+anoma-solver-service = { workspace = true, features = ["testing"] }
 anoma-wallet = { workspace = true, features = ["testing"] }
 ark-ff = { workspace = true }
 rand_core = { workspace = true }

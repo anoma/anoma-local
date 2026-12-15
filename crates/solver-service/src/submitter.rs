@@ -1,7 +1,9 @@
 //! The submitter of the transactions of the solver (contracts/interfaces.md, TransactionSubmitter): it sends a proved
 //! transaction to the AnomaVerifier and pays its gas from the gas address of the solver.
 
+mod gas_key;
 mod memory;
+mod rpc;
 
 use std::fmt;
 use std::future::Future;
@@ -10,7 +12,9 @@ use alloy::primitives::{Address, B256, Bytes, Signature, TxHash};
 use anoma_bindings::generated::anoma_verifier::AnomaVerifier::AnomaVerifierErrors;
 use anoma_prover::Transaction;
 
+pub use gas_key::{GasKeyError, read_keystore, read_private_key_file};
 pub use memory::MemorySubmitter;
+pub use rpc::AlloySubmitter;
 
 /// Sends proved transactions to the AnomaVerifier of the deployment, and pays their gas.
 pub trait TransactionSubmitter {

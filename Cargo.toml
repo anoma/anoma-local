@@ -24,6 +24,7 @@ anoma-intent = { path = "crates/intent" }
 anoma-intent-pool = { path = "crates/intent-pool" }
 anoma-prover = { path = "crates/prover" }
 anoma-solver = { path = "crates/solver" }
+anoma-solver-service = { path = "crates/solver-service" }
 anoma-nostr-intent-pool = { path = "crates/nostr-intent-pool" }
 anoma-token = { path = "crates/token" }
 anoma-wallet = { path = "crates/wallet" }

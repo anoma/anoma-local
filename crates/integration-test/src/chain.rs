@@ -20,6 +20,7 @@ use anoma_bindings::generated::anoma_verifier::IAnomaVerifier;
 use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
 use anoma_groth16_wrap::{WrapKeys, solidity_verifier};
 use anoma_prover::Transaction;
+use anoma_prover::root_proof_wrapper::TransactionProof;
 use anyhow::{Context, ensure};
 
 /// The default chain ID of anvil.
@@ -76,9 +77,20 @@ impl Chain {
 
     /// Executes actions with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
     pub async fn execute_unproved(&self, actions: &[Action]) -> anyhow::Result<TransactionReceipt> {
-        let bound = self.deployment.bind(digest::action_digest(actions));
+        self.execute(&self.unproved(actions.to_vec())).await
+    }
+
+    /// The transaction of `actions` with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
+    pub fn unproved(&self, actions: Vec<Action>) -> Transaction {
+        let bound = self.deployment.bind(digest::action_digest(&actions));
         let proof = U256::from_be_bytes(to_bytes(bound)).to_be_bytes::<32>();
-        self.send(conversion::transaction(actions, &proof)).await
+        Transaction {
+            actions,
+            proof: TransactionProof {
+                bytes: proof.to_vec(),
+                public_inputs: vec![bound],
+            },
+        }
     }
 
     async fn deploy_with_groth16_verifier(

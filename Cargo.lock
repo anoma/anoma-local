@@ -1062,6 +1062,7 @@ dependencies = [
  "anoma-intent-pool",
  "anoma-prover",
  "anoma-solver",
+ "anoma-solver-service",
  "anoma-token",
  "anoma-wallet",
  "anyhow",
@@ -1167,8 +1168,11 @@ dependencies = [
  "anoma-prover",
  "anoma-wallet",
  "anyhow",
+ "rand_core 0.6.4",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
