@@ -4065,7 +4065,8 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "merkle-accumulators"
 version = "0.1.0"
-source = "git+https://github.com/heueristik/merkle-accumulators?rev=ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad#ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e90f79874aae7f7884e6734ab751bdafdfa2509d0dff1a0ee2f52e323f3e0"
 dependencies = [
  "alloy-primitives",
  "thiserror 2.0.21",

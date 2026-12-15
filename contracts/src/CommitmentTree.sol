@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.30;
 
-import {MerkleMountainBelt} from "merkle-accumulators-0.1.0/contracts/src/MerkleMountainBelt.sol";
+import {MerkleMountainBelt} from "merkle-accumulators-0.1.0/src/MerkleMountainBelt.sol";
 import {Poseidon2T4} from "privacy-boost-protocol-62a8140/Poseidon2T4.sol";
 
 /// @title CommitmentTree

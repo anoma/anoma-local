@@ -438,11 +438,9 @@ fn display_gives_the_24_words_that_from_str_reads_and_debug_gives_none() -> anyh
     assert_eq!(words.split(' ').count(), 24);
     assert_eq!(words.parse::<RecoveryPhrase>()?, phrase);
     assert_ne!(RecoveryPhrase::generate(), phrase, "each phrase is new");
-    let debug = format!("{phrase:?}");
-    assert!(
-        words.split(' ').all(|word| !debug.contains(word)),
-        "{debug}"
-    );
+    // NOTE: A check that no word occurs in the output fails for some phrases, as "act", "cover", "over" and "very" occur
+    // in "RecoveryPhrase(<redacted>)".
+    assert_eq!(format!("{phrase:?}"), "RecoveryPhrase(<redacted>)");
     Ok(())
 }
 
