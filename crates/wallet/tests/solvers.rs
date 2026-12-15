@@ -21,8 +21,10 @@ use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{Identifier, IdentifierString, SignedKeyEvent};
 use anoma_wallet::intents::Tokens;
 use anoma_wallet::resolver::{KeyStateReader, MemoryKeyStateReader};
-use anoma_wallet::solvers::{AnnouncementCheckError, FeeWarning};
-use anoma_wallet::store::MemoryStore;
+use anoma_wallet::solvers::{AnnouncementCheckError, FeeWarning, SolverRecord, SolverSubmission};
+use anoma_wallet::store::{
+    Carried, MemoryStore, Settlement, StoreTx, SubmissionRecord, SubmissionState, WalletStore,
+};
 use anoma_wallet::submit::{KeyEventSubmitter, MemoryKeyEventSubmitter};
 use anoma_wallet::testing::{SuiteError, TestSolver};
 use anoma_wallet::{Error, SolverChoice, SolverRef, TokenKind, Wallet, WalletParts};
@@ -444,6 +446,90 @@ async fn fee_warnings_names_each_chosen_solver_whose_minimum_fee_is_above_the_fe
             "{submission_type:?} with a fee of {quantity}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn solver_records_gives_the_submissions_of_each_chosen_solver_with_their_states_and_times_to_settle()
+-> Result<(), SuiteError> {
+    let named = solver()?.identifier_string()?;
+    let named_without_inception = IdentifierString {
+        inception: None,
+        ..named.clone()
+    };
+    let by_keys = SolverRef::Keys(GrumpkinSecretKeys::random().public_keys());
+    let created_at = 1_000;
+    let time_to_settle = 50;
+    let record = |byte: u8, solvers: Vec<SolverRef>, state, settlement| SubmissionRecord {
+        blob_hash: [byte; 32],
+        blob: vec![byte],
+        submission_type: SubmissionType::Intent,
+        is_open: false,
+        solvers,
+        receipts: Vec::new(),
+        state,
+        created_at: created_at + u64::from(byte),
+        settlement,
+        carries: Carried::Intent(u64::from(byte)),
+    };
+    let records = [
+        record(
+            1,
+            vec![SolverRef::Identifier(named.clone())],
+            SubmissionState::Settled,
+            Some(Settlement {
+                block: 9,
+                seen_at: created_at + 1 + time_to_settle,
+            }),
+        ),
+        record(
+            2,
+            vec![SolverRef::Identifier(named.clone()), by_keys.clone()],
+            SubmissionState::Void,
+            None,
+        ),
+        record(
+            3,
+            vec![SolverRef::Identifier(named_without_inception)],
+            SubmissionState::Open,
+            None,
+        ),
+        record(4, Vec::new(), SubmissionState::Open, None),
+    ];
+    let (mut store, parts) = wallet(Vec::new()).await?.into_parts();
+    store.transaction(|tx| {
+        records
+            .iter()
+            .try_for_each(|record| tx.put_submission(record))
+    })?;
+    let mut wallet = Wallet::open(store, parts).await?;
+
+    let solver_records = wallet.solver_records()?;
+
+    let submission = |byte: u8, state, time_to_settle| SolverSubmission {
+        blob_hash: [byte; 32],
+        state,
+        created_at: created_at + u64::from(byte),
+        time_to_settle,
+    };
+    assert_eq!(
+        solver_records,
+        [
+            SolverRecord {
+                solver: SolverRef::Identifier(named),
+                submissions: vec![
+                    submission(1, SubmissionState::Settled, Some(time_to_settle)),
+                    submission(2, SubmissionState::Void, None),
+                    submission(3, SubmissionState::Open, None),
+                ],
+            },
+            SolverRecord {
+                solver: by_keys,
+                submissions: vec![submission(2, SubmissionState::Void, None)],
+            },
+        ],
+        "one record for each chosen solver, whether its identifier string has the inception or not"
+    );
     Ok(())
 }
 

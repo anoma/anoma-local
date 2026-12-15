@@ -11,7 +11,7 @@ use crate::chain::ChainReader;
 use crate::identity::{Identifier, IdentifierString};
 use crate::intents::Tokens;
 use crate::resolver::KeyStateReader;
-use crate::store::{StoreTx, WalletStore};
+use crate::store::{StoreTx, SubmissionState, WalletStore};
 use crate::{Error, SolverChoice, SolverRef, Wallet, transact};
 
 /// Why the wallet does not keep a solver announcement: the errors of a reader in contracts/formats.md (Solver
@@ -45,9 +45,39 @@ pub struct FeeWarning {
     pub minimum: Option<u128>,
 }
 
+/// The submissions of one chosen solver (data-model, Solver record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolverRecord {
+    /// The solver as the first of its submissions names it.
+    pub solver: SolverRef,
+    /// By creation time.
+    pub submissions: Vec<SolverSubmission>,
+}
+
+/// A submission of a solver record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolverSubmission {
+    pub blob_hash: [u8; 32],
+    pub state: SubmissionState,
+    pub created_at: u64,
+    /// The seconds from the creation to the scan that saw the settlement, for a settled submission.
+    pub time_to_settle: Option<u64>,
+}
+
 /// The latest announcement of each identifier: the valid one with the highest sequence number, or the reason of the
 /// announcement with the highest sequence number if none is valid.
 type Announced = BTreeMap<Identifier, Result<SolverAnnouncement, AnnouncementCheckError>>;
+
+/// Whether two references name one solver: the same payload keys, or the same identifier on the same home chain.
+fn same_solver(first: &SolverRef, second: &SolverRef) -> bool {
+    match (first, second) {
+        (SolverRef::Keys(first), SolverRef::Keys(second)) => first == second,
+        (SolverRef::Identifier(first), SolverRef::Identifier(second)) => {
+            (first.home_chain_id, first.identifier) == (second.home_chain_id, second.identifier)
+        }
+        _ => false,
+    }
+}
 
 /// The latest valid announcement of the identifier string on the home chain.
 fn announcement<'a>(
@@ -162,6 +192,39 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             }
         }
         Ok(warnings)
+    }
+
+    /// For each chosen solver, its submissions with their states and the time to settle of each settled one (FR-029). A
+    /// solver chosen by its identifier string is one solver, with the inception in the string or not.
+    pub fn solver_records(&mut self) -> Result<Vec<SolverRecord>, Error> {
+        let mut submissions = self.submissions()?;
+        submissions.sort_by_key(|record| (record.created_at, record.blob_hash));
+        let mut records: Vec<SolverRecord> = Vec::new();
+        for submission in &submissions {
+            let time_to_settle = submission
+                .settlement
+                .filter(|_| submission.state == SubmissionState::Settled)
+                .map(|settlement| settlement.seen_at.saturating_sub(submission.created_at));
+            for solver in &submission.solvers {
+                let entry = SolverSubmission {
+                    blob_hash: submission.blob_hash,
+                    state: submission.state,
+                    created_at: submission.created_at,
+                    time_to_settle,
+                };
+                match records
+                    .iter_mut()
+                    .find(|record| same_solver(&record.solver, solver))
+                {
+                    Some(record) => record.submissions.push(entry),
+                    None => records.push(SolverRecord {
+                        solver: solver.clone(),
+                        submissions: vec![entry],
+                    }),
+                }
+            }
+        }
+        Ok(records)
     }
 
     /// Checks an announcement with the four checks of research D8: the version and the deployment, the submitter
