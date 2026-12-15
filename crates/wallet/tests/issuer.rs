@@ -28,7 +28,7 @@ use anoma_wallet::store::{
     IdentityKind, KeyEventState, MemoryStore, StoreTx, TransactionKind, TransactionRecord,
     TransactionState, WalletStore,
 };
-use anoma_wallet::{Error, TokenKind, Wallet, WalletParts};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use common::{HOME, RecordingProver};
 
 type MemoryWallet<P = MemoryIntentPool> =
@@ -40,6 +40,8 @@ struct Setup {
     prover: Arc<RecordingProver>,
     chain: MemoryChainReader,
     solver: GrumpkinSecretKeys,
+    /// The choice of `solver`.
+    choice: SolverChoice,
     receiver: InternalIdentity,
     receiver_string: IdentifierString,
 }
@@ -48,7 +50,7 @@ impl Setup {
     async fn new() -> anyhow::Result<Self> {
         let prover = Arc::new(RecordingProver::default());
         let solver = GrumpkinSecretKeys::random();
-        let parts = common::parts(prover.clone(), solver.public_keys());
+        let parts = common::parts(prover.clone());
         let chain = parts.chain.clone();
         let receiver_phrase = RecoveryPhrase::generate();
         let receiver = receiver_phrase.internal_identity(0, 0)?;
@@ -71,6 +73,7 @@ impl Setup {
             wallet: Wallet::create(MemoryStore::default(), parts).await?,
             prover,
             chain,
+            choice: SolverChoice::keys(solver.public_keys()),
             solver,
             receiver,
             receiver_string,
@@ -94,10 +97,7 @@ impl Setup {
     }
 
     async fn pooled(&self) -> anyhow::Result<Vec<(MemorySubmissionId, Submission)>> {
-        Ok(self
-            .wallet
-            .parts()
-            .pool
+        Ok(self.wallet.parts().pools[0]
             .submissions()
             .await?
             .into_iter()
@@ -339,15 +339,15 @@ async fn mint_pools_a_partial_transaction_that_creates_the_tokens_for_the_receiv
     let receiver_string = setup.receiver_string.clone();
     let sent = setup
         .wallet
-        .mint(issuer.index, &receiver_string, 7, 2)
+        .mint(issuer.index, &receiver_string, 7, 2, &setup.choice)
         .await?;
     assert_eq!(sent.kind, kind);
 
     let pooled = setup.pooled().await?;
-    let [(pool_id, submission)] = pooled.as_slice() else {
+    let [(_, submission)] = pooled.as_slice() else {
         anyhow::bail!("the pool holds one submission: {pooled:?}")
     };
-    assert_eq!(*pool_id, sent.pool_id);
+    assert_eq!(submission.blob_hash(), sent.submission.blob_hash);
     let actions = submission.actions.as_slice();
     let [action] = actions else {
         anyhow::bail!("the mint is one action")
@@ -411,7 +411,7 @@ async fn mint_pools_a_partial_transaction_that_creates_the_tokens_for_the_receiv
             fee_kind: kind,
             fee_quantity: 2,
             sent_at_block: 0,
-            expires_at: u64::MAX,
+            expires_at: sent.submission.expires_at,
             state: TransactionState::InPool,
         }]
     );
@@ -426,7 +426,7 @@ async fn mint_at_two_times_gives_tokens_of_one_kind() -> anyhow::Result<()> {
     let receiver_string = setup.receiver_string.clone();
     let first = setup
         .wallet
-        .mint(issuer.index, &receiver_string, 3, 1)
+        .mint(issuer.index, &receiver_string, 3, 1, &setup.choice)
         .await?;
     let first_actions = setup.pooled().await?[0].1.actions.clone();
     common::execute(
@@ -440,7 +440,7 @@ async fn mint_at_two_times_gives_tokens_of_one_kind() -> anyhow::Result<()> {
 
     let second = setup
         .wallet
-        .mint(issuer.index, &receiver_string, 5, 1)
+        .mint(issuer.index, &receiver_string, 5, 1, &setup.choice)
         .await?;
     let kind = setup.wallet.token_kind(&issuer.identifier_string).await?;
     assert_eq!((first.kind, second.kind), (kind, kind));
@@ -469,7 +469,7 @@ async fn mint_shows_the_root_of_the_commitments_that_the_wallet_holds() -> anyho
     let receiver_string = setup.receiver_string.clone();
     setup
         .wallet
-        .mint(issuer.index, &receiver_string, 1, 0)
+        .mint(issuer.index, &receiver_string, 1, 0, &setup.choice)
         .await?;
 
     let other = Resource {
@@ -486,7 +486,7 @@ async fn mint_shows_the_root_of_the_commitments_that_the_wallet_holds() -> anyho
     setup.wallet.scan().await?;
     setup
         .wallet
-        .mint(issuer.index, &receiver_string, 1, 0)
+        .mint(issuer.index, &receiver_string, 1, 0, &setup.choice)
         .await?;
 
     let mut belt = Belt::default();
@@ -514,7 +514,10 @@ async fn mint_of_an_owner_identity_gives_not_issuer() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     setup.wallet.create_identity(&RecoveryPhrase::generate())?;
     let receiver_string = setup.receiver_string.clone();
-    let sent = setup.wallet.mint(0, &receiver_string, 1, 0).await;
+    let sent = setup
+        .wallet
+        .mint(0, &receiver_string, 1, 0, &setup.choice)
+        .await;
     assert!(
         matches!(sent, Err(Error::NotIssuer { identity: 0 })),
         "{sent:?}"
@@ -529,7 +532,10 @@ async fn mint_of_an_owner_identity_gives_not_issuer() -> anyhow::Result<()> {
 async fn mint_of_an_unknown_identity_gives_unknown_identity() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     let receiver_string = setup.receiver_string.clone();
-    let sent = setup.wallet.mint(3, &receiver_string, 1, 0).await;
+    let sent = setup
+        .wallet
+        .mint(3, &receiver_string, 1, 0, &setup.choice)
+        .await;
     assert!(
         matches!(sent, Err(Error::UnknownIdentity { identity: 3 })),
         "{sent:?}"
@@ -545,7 +551,7 @@ async fn mint_whose_quantity_and_fee_need_more_than_128_bits_gives_mint_overflow
     let receiver_string = setup.receiver_string.clone();
     let sent = setup
         .wallet
-        .mint(issuer.index, &receiver_string, u128::MAX, 1)
+        .mint(issuer.index, &receiver_string, u128::MAX, 1, &setup.choice)
         .await;
     assert!(
         matches!(
@@ -570,7 +576,10 @@ async fn mint_to_an_identifier_string_of_another_home_chain_gives_wrong_home_cha
         home_chain_id: 1,
         ..setup.receiver_string.clone()
     };
-    let sent = setup.wallet.mint(issuer.index, &other_chain, 1, 0).await;
+    let sent = setup
+        .wallet
+        .mint(issuer.index, &other_chain, 1, 0, &setup.choice)
+        .await;
     assert!(
         matches!(
             sent,
@@ -589,26 +598,14 @@ async fn mint_to_an_identifier_string_of_another_home_chain_gives_wrong_home_cha
 #[tokio::test]
 async fn mint_that_the_pool_refuses_gives_pool_and_a_failed_transaction() -> anyhow::Result<()> {
     let setup = Setup::new().await?;
-    let parts = common::parts(
-        Arc::new(RecordingProver::default()),
-        setup.solver.public_keys(),
-    );
     let mut wallet: MemoryWallet<FailingPool> = Wallet::create(
         MemoryStore::default(),
-        WalletParts {
-            key_states: parts.key_states,
-            chain: parts.chain,
-            pool: FailingPool,
-            prover: parts.prover,
-            home: parts.home,
-            deployment: parts.deployment,
-            solver: parts.solver,
-        },
+        common::parts_with_pools(Arc::new(RecordingProver::default()), vec![FailingPool]),
     )
     .await?;
     let issuer = wallet.create_issuer(&RecoveryPhrase::generate())?;
     let sent = wallet
-        .mint(issuer.index, &setup.receiver_string, 1, 0)
+        .mint(issuer.index, &setup.receiver_string, 1, 0, &setup.choice)
         .await;
     assert!(matches!(sent, Err(Error::Pool(_))), "{sent:?}");
     let transactions = wallet.store().clone().transaction(|tx| tx.transactions())?;

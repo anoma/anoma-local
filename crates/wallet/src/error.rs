@@ -125,6 +125,15 @@ pub enum Error {
     PhraseInUse { identity: u32 },
     #[error("the mint of {quantity} with the fee {fee} needs more than 128 bits")]
     MintOverflow { quantity: u128, fee: u128 },
+    #[error("the submission has no chosen solver and is not open, so no solver reads its payloads")]
+    NoSolver,
+    #[error("the wallet has no intent pool for the submission")]
+    NoPool,
+    #[error(
+        "the wallet has no submission with the blob hash {}",
+        alloy::hex::encode(blob_hash)
+    )]
+    UnknownSubmission { blob_hash: [u8; 32] },
     #[error(
         "the {role:?} chain of the wallet has the chain ID {expected}, and its RPC has the chain ID {found}"
     )]

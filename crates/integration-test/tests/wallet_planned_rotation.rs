@@ -44,9 +44,10 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple_issuer, banana_issuer] = [4u64, 1001, 1002].map(Party::new);
     let mut solver = common::solver(&sally);
+    let choice = common::choice(&solver);
     let (phrase, counterparty_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
-    let mut wallet = common::wallet(&chain, &solver).await?;
-    let mut counterparty = common::wallet(&chain, &solver).await?;
+    let mut wallet = common::wallet(&chain).await?;
+    let mut counterparty = common::wallet(&chain).await?;
     wallet.create_identity(&phrase)?;
     counterparty.create_identity(&counterparty_phrase)?;
     let [apple, banana] = [&apple_issuer, &banana_issuer].map(|issuer| {
@@ -80,7 +81,13 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
 
     // The intent takes the largest resources first, so it offers the resource of 4 apples.
     let intent = wallet
-        .create_intent(0, tokens(apple, OFFERED), tokens(banana, WANTED), None)
+        .create_intent(
+            0,
+            tokens(apple, OFFERED),
+            tokens(banana, WANTED),
+            None,
+            &choice,
+        )
         .await?;
     let other = wallet
         .resources()?
@@ -117,17 +124,27 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
             &EthereumKeyEventSubmitter::new(chain.provider(), chain.home),
         )
         .await?;
-    let sent = wallet.send_moves(&rotation.moves).await?;
+    let sent = wallet.send_moves(&rotation.moves, &choice).await?;
     wallet.scan().await?;
     assert_eq!(intent_state(&mut wallet, intent.intent)?, IntentState::Open);
 
     // SC-011: the solver fills the intent with the intent of the counterparty, and settles the move in the same
     // transaction.
     let counter = counterparty
-        .create_intent(0, tokens(banana, WANTED), tokens(apple, OFFERED), None)
+        .create_intent(
+            0,
+            tokens(banana, WANTED),
+            tokens(apple, OFFERED),
+            None,
+            &choice,
+        )
         .await?;
-    let mut pooled = common::pooled(&wallet, &[intent.pool_id, sent[0].pool_id]).await?;
-    pooled.extend(common::pooled(&counterparty, &[counter.pool_id]).await?);
+    let mut pooled = common::pooled(
+        &wallet,
+        &[intent.submission.blob_hash, sent[0].submission.blob_hash],
+    )
+    .await?;
+    pooled.extend(common::pooled(&counterparty, &[counter.submission.blob_hash]).await?);
     common::settle(
         &chain,
         &wrapper,

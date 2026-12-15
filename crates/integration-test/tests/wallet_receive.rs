@@ -72,8 +72,8 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         }],
     };
     let (receiver_phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
-    let mut receiver = common::wallet(&chain, &solver).await?;
-    let mut sender = common::wallet(&chain, &solver).await?;
+    let mut receiver = common::wallet(&chain).await?;
+    let mut sender = common::wallet(&chain).await?;
     let identity = receiver.create_identity(&receiver_phrase)?;
     sender.create_identity(&sender_phrase)?;
 
@@ -109,13 +109,17 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
                 kind,
                 quantity: FEE,
             },
+            &common::choice(&solver),
         )
         .await?;
-    let pooled = sender.parts().pool.submissions().await?;
+    let pooled = sender.parts().pools[0].submissions().await?;
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
     assert_eq!(
-        pooled.iter().map(|pooled| pooled.id).collect::<Vec<_>>(),
-        [sent.pool_id],
+        pooled
+            .iter()
+            .map(|pooled| pooled.submission.blob_hash())
+            .collect::<Vec<_>>(),
+        [sent.submission.blob_hash],
         "the premise is that the pool holds only the transfer"
     );
     let solution = solver.solve(prover, &pooled, root, &BTreeSet::new())?;

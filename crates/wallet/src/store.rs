@@ -253,7 +253,7 @@ pub struct TransactionRecord {
     pub fee_quantity: u128,
     /// The block of the settlement chain at which the wallet sent it.
     pub sent_at_block: u64,
-    /// The Unix time in seconds at which its pool entry expires.
+    /// The Unix time in seconds at which its last copy in a pool expires.
     pub expires_at: u64,
     pub state: TransactionState,
 }

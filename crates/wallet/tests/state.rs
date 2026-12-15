@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use anoma_arm::Fr;
 use anoma_arm::belt::Belt;
-use anoma_discovery::GrumpkinSecretKeys;
 use anoma_intent_pool::MemoryIntentPool;
 use anoma_wallet::chain::{ExecutedAction, MemoryChainReader};
 use anoma_wallet::derivation::RecoveryPhrase;
@@ -19,10 +18,7 @@ use common::RecordingProver;
 type TestWallet = Wallet<MemoryStore, MemoryKeyStateReader, MemoryChainReader, MemoryIntentPool>;
 
 async fn wallet() -> anyhow::Result<(TestWallet, MemoryChainReader)> {
-    let parts = common::parts(
-        Arc::new(RecordingProver::default()),
-        GrumpkinSecretKeys::random().public_keys(),
-    );
+    let parts = common::parts(Arc::new(RecordingProver::default()));
     let chain = parts.chain.clone();
     Ok((Wallet::create(MemoryStore::default(), parts).await?, chain))
 }

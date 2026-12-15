@@ -13,7 +13,7 @@ use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
 use anoma_intent::{IntentLogic, IntentPayload, Offer, Terms};
-use anoma_intent_pool::{IntentPool, Submission};
+use anoma_intent_pool::{IntentPool, Submission, SubmissionType};
 use anoma_prover::action::{self, ActionWitness, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::CircuitProver;
 use anoma_token::TokenLogic;
@@ -24,14 +24,15 @@ use crate::chain::ChainReader;
 use crate::identity::{ExternalIdentity, InternalIdentity};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    IntentRecord, IntentState, ResourceOwner, ResourceState, StoreTx, UnpublishedIdentityRecord,
-    WalletStore,
+    Carried, IntentRecord, IntentState, ResourceOwner, ResourceState, StoreTx,
+    UnpublishedIdentityRecord, WalletStore,
 };
+use crate::submissions::{SentSubmission, add_payload};
 use crate::transaction::{
     Fee, Forward, Move, SentMove, Spend, current_key_event, key_events, kind_of, plan_move, select,
     set_states, spends, token,
 };
-use crate::{Error, Stop, TokenKind, Wallet, transact};
+use crate::{Error, SolverChoice, Stop, TokenKind, Wallet, transact};
 
 /// A quantity of one kind of token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,13 +41,12 @@ pub struct Tokens {
     pub quantity: u128,
 }
 
-/// An intent that the wallet put in the intent pool.
+/// An intent that the wallet put in its pools.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreatedIntent<I> {
+pub struct CreatedIntent {
     /// The ID of the intent in the wallet store.
     pub intent: u64,
-    /// The ID of the intent in the intent pool.
-    pub pool_id: I,
+    pub submission: SentSubmission,
     /// The unpublished external identity that the terms bind, and that gets the change.
     pub receiver: ResourceOwner,
     /// The commitments of the offered resources.
@@ -60,8 +60,8 @@ struct ProvedIntent {
 }
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
-    /// Creates an intent of identity `from` that gives up `offer` for `want`, and puts it in the intent pool (FR-009,
-    /// FR-025). The terms and the payload bind the next unpublished external identity of the current key event, which
+    /// Creates an intent of identity `from` that gives up `offer` for `want`, and puts it in each pool with the payload
+    /// for the chosen solvers (FR-009, FR-025). The terms and the payload bind the next unpublished external identity of the current key event, which
     /// also gets the change. The intent consumes the unspent resources of `from` with the largest quantities first,
     /// or, with `alternative_to`, the offered resources of that open intent: the first of the two that settles voids
     /// the other. The offered resources are reserved while the intent is open. The solver keeps what the offer gives
@@ -72,7 +72,9 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         offer: Tokens,
         want: Tokens,
         alternative_to: Option<u64>,
-    ) -> Result<CreatedIntent<P::SubmissionId>, Error> {
+        choice: &SolverChoice,
+    ) -> Result<CreatedIntent, Error> {
+        let payload_keys = choice.payload_keys()?;
         let plan = transact(&mut self.store, |tx| {
             plan_intent(tx, from, offer, alternative_to)
         })?;
@@ -91,7 +93,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             want,
             plan.change,
             &external_identity,
-            &self.parts.solver,
+            &payload_keys,
         )?;
         let offered: Vec<Fr> = plan
             .spends
@@ -123,12 +125,15 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             Ok(record)
         })?;
         let submitted = self
-            .parts
-            .pool
-            .submit(&Submission::new(proved.actions))
+            .send(
+                &Submission::new(proved.actions),
+                SubmissionType::Intent,
+                choice,
+                Carried::Intent(record.id),
+            )
             .await;
         if submitted.is_err() {
-            // The unpublished external identity stays taken: the pool may hold the intent after all.
+            // The unpublished external identity stays taken: a pool may hold the intent after all.
             record.state = IntentState::Void;
             transact(&mut self.store, |tx| {
                 tx.put_intent(&record)?;
@@ -148,20 +153,21 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         }
         Ok(CreatedIntent {
             intent: record.id,
-            pool_id: submitted.map_err(Error::pool)?.id,
+            submission: submitted?,
             receiver: plan.receiver,
             offered,
         })
     }
 
     /// Sends a move of the offered resources of the open intent to the published external identity of the current key
-    /// event, with the fee in the kind of the offer (FR-012). A solver can fill the intent until the move settles; the
-    /// scan then sets the intent cancelled.
+    /// event, with the fee in the kind of the offer for the chosen solvers (FR-012). A solver can fill the intent until
+    /// the move settles; the scan then sets the intent cancelled.
     pub async fn cancel_intent(
         &mut self,
         intent: u64,
         fee: u128,
-    ) -> Result<SentMove<P::SubmissionId>, Error> {
+        choice: &SolverChoice,
+    ) -> Result<SentMove, Error> {
         let (planned, plan) = transact(&mut self.store, |tx| {
             let record = tx
                 .intents()?
@@ -191,7 +197,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             let plan = plan_move(tx, &planned)?;
             Ok((planned, plan))
         })?;
-        self.send_move(&planned, &plan).await
+        self.send_move(&planned, &plan, &choice.payload_keys()?, choice)
+            .await
     }
 
     /// The intents of the wallet, by ID.
@@ -272,8 +279,8 @@ fn plan_intent<T: StoreTx>(
 }
 
 /// Proves on the device the action that consumes the spends and creates the intent and the change, in this order. The
-/// terms want `want` for `receiver`, and the payload for `solver` gives up `offer`; the change is the rest of the
-/// spends, for `receiver`.
+/// terms want `want` for `receiver`, and the payload for each of `payload_keys` gives up `offer`; the change is the
+/// rest of the spends, for `receiver`.
 fn prove_intent(
     prover: &(dyn CircuitProver + Send + Sync),
     spends: &[Spend],
@@ -281,7 +288,7 @@ fn prove_intent(
     want: Tokens,
     change: u128,
     receiver: &ExternalIdentity,
-    solver: &GrumpkinPublicKeys,
+    payload_keys: &[GrumpkinPublicKeys],
 ) -> Result<ProvedIntent, Error> {
     let intent_logic_ref = prover
         .verification_key(anoma_intent::CIRCUIT)
@@ -339,7 +346,9 @@ fn prove_intent(
     };
     for (index, created) in witness.created_mut().enumerate() {
         created.app_data = if index == 0 {
-            solver_app_data(&payload, solver)?
+            let mut app_data = AppData::default();
+            add_payload(&mut app_data, &payload.to_fields(), payload_keys)?;
+            app_data
         } else {
             GrumpkinDiscovery
                 .app_data(
@@ -355,15 +364,4 @@ fn prove_intent(
         actions: partial.actions,
         payload,
     })
-}
-
-/// The app data of the intent: the payload, encrypted to the solver. Its blobs have the deletion criterion
-/// `Immediately`, so that the verifier emits no event for them.
-fn solver_app_data(
-    payload: &IntentPayload<GrumpkinPublicKeys>,
-    solver: &GrumpkinPublicKeys,
-) -> Result<AppData, Error> {
-    GrumpkinDiscovery
-        .app_data(solver, &payload.to_fields(), DeletionCriterion::Immediately)
-        .map_err(Error::discovery)
 }

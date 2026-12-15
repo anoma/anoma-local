@@ -8,7 +8,7 @@ use alloy::primitives::{B256, Bytes};
 use anoma_arm::Fr;
 use anoma_arm::belt::Belt;
 use anoma_arm::resource::{NullifierKey, Resource};
-use anoma_intent_pool::{IntentPool, Submission};
+use anoma_intent_pool::{IntentPool, Submission, SubmissionType};
 use anoma_prover::action::{Membership, ResourceWitness};
 use anoma_prover::resource_logic::ResourceLogic;
 use anoma_token::TokenLogic;
@@ -20,11 +20,12 @@ use crate::derivation::RecoveryPhrase;
 use crate::identity::{IdentifierString, KeyEvent};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    IdentityKind, IdentityRecord, KeyEventRecord, KeyEventState, StoreTx, TransactionKind,
+    Carried, IdentityKind, IdentityRecord, KeyEventRecord, KeyEventState, StoreTx, TransactionKind,
     TransactionRecord, TransactionState, WalletStore,
 };
+use crate::submissions::SentSubmission;
 use crate::transaction::{Fee, Output, current_key_event, prove_consumed_with_fee, token};
-use crate::{Error, Stop, TokenKind, Wallet, transact};
+use crate::{Error, SolverChoice, Stop, TokenKind, Wallet, transact};
 
 /// The warning of FR-019, which the wallet shows when it creates an issuer identity.
 pub const ISSUER_WARNING: &str = "Keep the recovery phrase of the issuer identity secret. A thief who steals the issuer \
@@ -40,13 +41,12 @@ pub struct NewIssuer {
     pub warning: &'static str,
 }
 
-/// A mint that the wallet put in the intent pool.
+/// A mint that the wallet put in its pools.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SentMint<I> {
+pub struct SentMint {
     /// The ID of the transaction in the wallet store.
     pub transaction: u64,
-    /// The ID of the partial transaction in the intent pool.
-    pub pool_id: I,
+    pub submission: SentSubmission,
     /// The kind of the tokens of the issuer.
     pub kind: TokenKind,
     /// The commitment of the minted token.
@@ -124,14 +124,17 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
     /// Mints `quantity` tokens of the kind of the issuer identity `issuer` for the current external identity of `to`,
     /// and leaves `fee` tokens of that kind for the solver. The action consumes an ephemeral token of the quantity and
     /// the fee, which the issuer key signs, with the root of the commitments that the wallet holds, so that its root
-    /// shows no mint. The wallet proves the leaf proofs and puts the partial transaction in the pool.
+    /// shows no mint. The wallet proves the leaf proofs and puts the partial transaction in each pool, with the fee
+    /// payload for the chosen solvers.
     pub async fn mint(
         &mut self,
         issuer: u32,
         to: &IdentifierString,
         quantity: u128,
         fee: u128,
-    ) -> Result<SentMint<P::SubmissionId>, Error> {
+        choice: &SolverChoice,
+    ) -> Result<SentMint, Error> {
+        let payload_keys = choice.payload_keys()?;
         let consumed_quantity = quantity
             .checked_add(fee)
             .ok_or(Error::MintOverflow { quantity, fee })?;
@@ -192,7 +195,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                 kind,
                 quantity: fee,
             },
-            &self.parts.solver,
+            &payload_keys,
         )?;
         let created = partial.created[0].commitment();
         let start = ChainCursor::start(self.parts.deployment.deployment_block);
@@ -211,7 +214,6 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                 fee_kind: kind,
                 fee_quantity: fee,
                 sent_at_block: tx.chain_cursor()?.unwrap_or(start).next_block,
-                // The intent pool of spec 002 states the lifetime of its entries; this pool keeps each entry.
                 expires_at: u64::MAX,
                 state: TransactionState::Proved,
             };
@@ -219,18 +221,21 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             Ok(record)
         })?;
         let submitted = self
-            .parts
-            .pool
-            .submit(&Submission::new(partial.actions))
+            .send(
+                &Submission::new(partial.actions),
+                SubmissionType::Fee,
+                choice,
+                Carried::Transaction(record.id),
+            )
             .await;
-        record.state = match submitted {
-            Ok(_) => TransactionState::InPool,
-            Err(_) => TransactionState::Failed,
+        (record.state, record.expires_at) = match &submitted {
+            Ok(sent) => (TransactionState::InPool, sent.expires_at),
+            Err(_) => (TransactionState::Failed, u64::MAX),
         };
         transact(&mut self.store, |tx| Ok(tx.put_transaction(&record)?))?;
         Ok(SentMint {
             transaction: record.id,
-            pool_id: submitted.map_err(Error::pool)?.id,
+            submission: submitted?,
             kind,
             created,
         })

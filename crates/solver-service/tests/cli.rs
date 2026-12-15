@@ -194,7 +194,7 @@ mod anvil {
     use alloy::providers::ext::AnvilApi;
     use anoma_arm::field::to_bytes;
     use anoma_bindings::deployments::Deployment;
-    use anoma_discovery::{DiscoveryPublicKeys, GrumpkinSecretKeys};
+    use anoma_discovery::DiscoveryPublicKeys;
     use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
     use anoma_integration_test::pool::{blossom, relay};
     use anoma_intent_pool::MemoryIntentPool;
@@ -203,7 +203,7 @@ mod anvil {
     use anoma_wallet::derivation::RecoveryPhrase;
     use anoma_wallet::resolver::RpcKeyStateReader;
     use anoma_wallet::store::SqlCipherStore;
-    use anoma_wallet::{Wallet, WalletParts};
+    use anoma_wallet::{SolverChoice, Wallet, WalletParts};
     use tokio::io::{AsyncBufReadExt, BufReader, Lines};
     use tokio::process::{Child, ChildStdout};
 
@@ -335,7 +335,7 @@ mod anvil {
         let parts = WalletParts {
             key_states: RpcKeyStateReader::new(chain.provider(), 0, BLOCK_RANGE),
             chain: RpcChainReader::new(chain.provider(), *chain.verifier.address(), BLOCK_RANGE),
-            pool: MemoryIntentPool::new(Duration::from_secs(60)),
+            pools: Vec::<MemoryIntentPool>::new(),
             prover: Arc::new(CliProver::from_env(
                 files.path("circuits"),
                 files.path("prover"),
@@ -345,7 +345,7 @@ mod anvil {
                 verifier: chain.deployment,
                 deployment_block: 0,
             },
-            solver: GrumpkinSecretKeys::random().public_keys(),
+            move_solvers: SolverChoice::default(),
         };
         let mut wallet = Wallet::create(store, parts).await?;
         wallet.create_identity(phrase)?;

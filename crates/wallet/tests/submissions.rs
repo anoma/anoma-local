@@ -1,0 +1,487 @@
+//! The tests of the submission records on the memory chains and pools (research D9, D10): the payloads for the chosen
+//! solvers and the open keys, a receipt for each pool, and the states that the scan derives from the chain.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anoma_arm::Fr;
+use anoma_arm::app_data::DeletionCriterion;
+use anoma_arm::resource::Resource;
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_intent::IntentPayload;
+use anoma_intent_pool::{
+    IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Receipt,
+    SolverAnnouncement, Submission, SubmissionType,
+};
+use anoma_prover::action::ProvedAction;
+use anoma_wallet::chain::MemoryChainReader;
+use anoma_wallet::derivation::RecoveryPhrase;
+use anoma_wallet::intents::{CreatedIntent, Tokens};
+use anoma_wallet::resolver::MemoryKeyStateReader;
+use anoma_wallet::store::{Carried, MemoryStore, SubmissionRecord, SubmissionState};
+use anoma_wallet::{Error, SolverChoice, SolverRef, TokenKind, Wallet};
+use anyhow::Context;
+use common::RecordingProver;
+
+type TestWallet = Wallet<MemoryStore, MemoryKeyStateReader, MemoryChainReader, TestPool>;
+
+/// The apples of the token of identity 0, which each intent offers.
+const OFFER: u128 = 5;
+
+/// A wallet with identity 0, a token of `OFFER` apples for it, and two pools, with a handle to its chain.
+struct Setup {
+    wallet: TestWallet,
+    chain: MemoryChainReader,
+    solver: GrumpkinSecretKeys,
+}
+
+impl Setup {
+    async fn new(pools: Vec<TestPool>) -> anyhow::Result<Self> {
+        let parts = common::parts_with_pools(Arc::new(RecordingProver::default()), pools);
+        let chain = parts.chain.clone();
+        let phrase = RecoveryPhrase::generate();
+        let mut wallet = Wallet::create(MemoryStore::default(), parts).await?;
+        wallet.create_identity(&phrase)?;
+        let owner = phrase.internal_identity(0, 0)?.external_identity();
+        let token = Resource {
+            logic_ref: apple().logic_ref,
+            label_ref: apple().label_ref,
+            value_ref: owner.owner_key_hash(),
+            quantity: OFFER,
+            nonce: Fr::from(1u64),
+            nullifier_key_commitment: owner.nullifier_key_commitment,
+            is_ephemeral: false,
+            rand_seed: Fr::from(2u64),
+        };
+        common::receive(&chain, &token, &owner.grumpkin_public_keys())?;
+        wallet.scan().await?;
+        Ok(Self {
+            wallet,
+            chain,
+            solver: GrumpkinSecretKeys::random(),
+        })
+    }
+
+    /// A setup with two pools that take each submission.
+    async fn two_pools() -> anyhow::Result<Self> {
+        Self::new(vec![TestPool::taking(), TestPool::taking()]).await
+    }
+
+    /// The choice of the solver of the setup.
+    fn choice(&self) -> SolverChoice {
+        SolverChoice::keys(self.solver.public_keys())
+    }
+
+    /// An intent that offers the token for a banana.
+    async fn intent(&mut self, choice: &SolverChoice) -> Result<CreatedIntent, Error> {
+        let (offer, want) = (
+            Tokens {
+                kind: apple(),
+                quantity: OFFER,
+            },
+            Tokens {
+                kind: banana(),
+                quantity: 1,
+            },
+        );
+        self.wallet
+            .create_intent(0, offer, want, None, choice)
+            .await
+    }
+
+    fn record(&mut self, blob_hash: [u8; 32]) -> anyhow::Result<SubmissionRecord> {
+        self.wallet
+            .submissions()?
+            .into_iter()
+            .find(|record| record.blob_hash == blob_hash)
+            .context("the wallet keeps a record of the submission")
+    }
+
+    /// The submissions of each pool.
+    async fn pooled(&self) -> anyhow::Result<Vec<Vec<PooledSubmission<MemorySubmissionId>>>> {
+        let mut pooled = Vec::new();
+        for pool in &self.wallet.parts().pools {
+            pooled.push(pool.submissions().await?);
+        }
+        Ok(pooled)
+    }
+
+    /// The actions of the submission in the first pool.
+    async fn actions(&self, blob_hash: [u8; 32]) -> anyhow::Result<Vec<ProvedAction>> {
+        self.pooled()
+            .await?
+            .remove(0)
+            .into_iter()
+            .find(|pooled| pooled.submission.blob_hash() == blob_hash)
+            .map(|pooled| pooled.submission.actions)
+            .context("the first pool has the submission")
+    }
+}
+
+fn apple() -> TokenKind {
+    TokenKind {
+        logic_ref: common::token_logic_ref(),
+        label_ref: Fr::from(5u64),
+    }
+}
+
+fn banana() -> TokenKind {
+    TokenKind {
+        logic_ref: common::token_logic_ref(),
+        label_ref: Fr::from(6u64),
+    }
+}
+
+/// The intent payloads in the app data of the created resources of the actions that `keys` reads.
+fn payloads(
+    actions: &[ProvedAction],
+    keys: &GrumpkinSecretKeys,
+) -> Vec<IntentPayload<anoma_discovery::GrumpkinPublicKeys>> {
+    actions
+        .iter()
+        .flat_map(|proved| &proved.action.resources)
+        .filter(|resource| !resource.is_consumed)
+        .filter_map(|resource| GrumpkinDiscovery.discover(&resource.app_data, keys))
+        .flatten()
+        .filter_map(|fields| IntentPayload::from_fields(&fields).ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn create_intent_with_an_empty_solver_choice_gives_no_solver_and_sends_nothing()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+
+    let created = setup.intent(&SolverChoice::default()).await;
+
+    assert!(matches!(created, Err(Error::NoSolver)), "{created:?}");
+    assert_eq!(setup.wallet.submissions()?, []);
+    assert_eq!(setup.pooled().await?, [vec![], vec![]]);
+    assert_eq!(setup.wallet.intents()?, [], "the wallet reserves nothing");
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_puts_the_submission_in_each_pool_and_keeps_a_receipt_of_each()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+
+    let created = setup.intent(&choice).await?;
+
+    assert_eq!(created.submission.refused, []);
+    let record = setup.record(created.submission.blob_hash)?;
+    let pooled = setup.pooled().await?;
+    assert_eq!(
+        record.receipts.len(),
+        pooled.len(),
+        "one receipt for each pool"
+    );
+    for (receipt, pooled) in record.receipts.iter().zip(&pooled) {
+        let [pooled] = &pooled[..] else {
+            anyhow::bail!("each pool holds the intent: {pooled:?}")
+        };
+        assert_eq!(
+            MemoryIntentPool::id_from_bytes(&receipt.id),
+            Some(pooled.id),
+            "the receipt holds the id of the pool"
+        );
+        assert_eq!(pooled.submission.to_blob(), record.blob);
+        assert_eq!(receipt.expires_at, pooled.expires_at);
+    }
+    let blob_hash = Submission::from_blob(&record.blob)
+        .context("the record holds the blob")?
+        .blob_hash();
+    assert_eq!(
+        SubmissionRecord {
+            receipts: Vec::new(),
+            ..record.clone()
+        },
+        SubmissionRecord {
+            blob_hash,
+            blob: record.blob.clone(),
+            submission_type: SubmissionType::Intent,
+            is_open: false,
+            solvers: choice.solvers,
+            receipts: Vec::new(),
+            state: SubmissionState::Open,
+            created_at: record.created_at,
+            settlement: None,
+            carries: Carried::Intent(created.intent),
+        }
+    );
+    assert_eq!(
+        created.submission.expires_at,
+        record
+            .receipts
+            .iter()
+            .map(|receipt| receipt.expires_at)
+            .max()
+            .unwrap_or_default()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_encrypts_the_payload_to_each_chosen_solver_and_to_the_open_keys_if_open()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let other = GrumpkinSecretKeys::random();
+    let choice = SolverChoice {
+        solvers: [&setup.solver, &other]
+            .map(|keys| SolverRef::Keys(keys.public_keys()))
+            .into(),
+        open: true,
+    };
+
+    let created = setup.intent(&choice).await?;
+
+    let actions = setup.actions(created.submission.blob_hash).await?;
+    for keys in [&setup.solver, &other, &GrumpkinSecretKeys::open()] {
+        assert_eq!(
+            payloads(&actions, keys).len(),
+            1,
+            "each chosen key reads the payload"
+        );
+    }
+    assert_eq!(payloads(&actions, &GrumpkinSecretKeys::random()), []);
+    let intent = actions
+        .iter()
+        .flat_map(|proved| &proved.action.resources)
+        .find(|resource| !resource.is_consumed)
+        .context("the intent is the first created resource")?;
+    assert_eq!(
+        intent.app_data.discovery_payload.len(),
+        choice.solvers.len() + 1,
+        "one discovery blob for each solver and one for the open keys"
+    );
+    assert!(
+        [
+            &intent.app_data.discovery_payload,
+            &intent.app_data.resource_payload
+        ]
+        .into_iter()
+        .flatten()
+        .all(|blob| blob.deletion_criterion == DeletionCriterion::Immediately),
+        "the verifier emits no event for the payloads"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_submission_record_has_no_solver_only_if_it_is_open() -> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let open = SolverChoice {
+        solvers: Vec::new(),
+        open: true,
+    };
+
+    let created = setup.intent(&open).await?;
+
+    let record = setup.record(created.submission.blob_hash)?;
+    assert!(record.is_open && record.solvers.is_empty());
+    let actions = setup.actions(created.submission.blob_hash).await?;
+    assert_eq!(payloads(&actions, &GrumpkinSecretKeys::open()).len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_keeps_the_receipt_of_each_pool_that_takes_it_and_names_each_pool_that_refuses_it()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new(vec![TestPool::refusing(), TestPool::taking()]).await?;
+    let choice = setup.choice();
+
+    let created = setup.intent(&choice).await?;
+
+    let [(0, error)] = &created.submission.refused[..] else {
+        anyhow::bail!("pool 0 refuses: {:?}", created.submission.refused)
+    };
+    assert!(error.contains(REFUSAL), "{error}");
+    let record = setup.record(created.submission.blob_hash)?;
+    assert_eq!(record.receipts.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_that_each_pool_refuses_keeps_no_record() -> anyhow::Result<()> {
+    let mut setup = Setup::new(vec![TestPool::refusing(), TestPool::refusing()]).await?;
+    let choice = setup.choice();
+
+    let created = setup.intent(&choice).await;
+
+    assert!(matches!(created, Err(Error::Pool(_))), "{created:?}");
+    assert_eq!(setup.wallet.submissions()?, []);
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_settles_a_submission_whose_commitments_are_on_chain_and_opens_it_again_after_a_reorg()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let created = setup.intent(&choice).await?;
+    let blob_hash = created.submission.blob_hash;
+    let actions = setup.actions(blob_hash).await?;
+    let block = setup.chain.height();
+
+    common::execute(
+        &setup.chain,
+        &actions
+            .into_iter()
+            .map(|proved| proved.action)
+            .collect::<Vec<_>>(),
+    );
+    setup.wallet.scan().await?;
+
+    let settled = setup.record(blob_hash)?;
+    assert_eq!(settled.state, SubmissionState::Settled);
+    let settlement = settled
+        .settlement
+        .context("a settled record has its settlement")?;
+    assert_eq!(settlement.block, block);
+    assert!(settlement.seen_at >= settled.created_at);
+    setup.wallet.scan().await?;
+    assert_eq!(
+        setup.record(blob_hash)?.settlement,
+        Some(settlement),
+        "a later scan keeps the settlement"
+    );
+
+    setup.chain.remove_blocks(block);
+    setup.chain.push_block(Vec::new(), Vec::new());
+    assert!(setup.wallet.scan().await?.reorged);
+    let reopened = setup.record(blob_hash)?;
+    assert_eq!(
+        (reopened.state, reopened.settlement),
+        (SubmissionState::Open, None)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_voids_a_submission_when_a_nullifier_of_its_actions_is_on_chain_without_its_commitments()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let created = setup.intent(&choice).await?;
+    let blob_hash = created.submission.blob_hash;
+    let nullifier = setup.actions(blob_hash).await?[0]
+        .action
+        .nullifiers()
+        .next()
+        .context("the intent consumes the token")?;
+
+    common::spend(&setup.chain, nullifier);
+    setup.wallet.scan().await?;
+
+    let record = setup.record(blob_hash)?;
+    assert_eq!(
+        (record.state, record.settlement),
+        (SubmissionState::Void, None)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_submission_record_shows_no_withdrawal_token_in_its_debug_output() -> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let created = setup.intent(&choice).await?;
+    let record = setup.record(created.submission.blob_hash)?;
+
+    let outputs = [
+        format!("{record:?}"),
+        format!("{created:?}"),
+        format!("{:?}", setup.wallet.submissions()?),
+    ];
+
+    for receipt in &record.receipts {
+        let token = receipt.withdrawal_token.as_bytes();
+        for output in &outputs {
+            assert!(!output.contains(&hex::encode(token)), "{output}");
+            assert!(!output.contains(&format!("{token:?}")), "{output}");
+        }
+    }
+    Ok(())
+}
+
+/// The error of a pool that refuses each submission.
+const REFUSAL: &str = "the relay does not answer";
+
+/// A memory pool that takes each submission or refuses each one.
+#[derive(Debug)]
+struct TestPool {
+    pool: MemoryIntentPool,
+    refuses: bool,
+}
+
+impl TestPool {
+    fn taking() -> Self {
+        Self {
+            pool: MemoryIntentPool::new(common::POOL_LIFETIME),
+            refuses: false,
+        }
+    }
+
+    fn refusing() -> Self {
+        Self {
+            refuses: true,
+            ..Self::taking()
+        }
+    }
+}
+
+impl IntentPool for TestPool {
+    type SubmissionId = MemorySubmissionId;
+    type Error = std::io::Error;
+
+    fn lifetime(&self) -> Duration {
+        self.pool.lifetime()
+    }
+
+    fn id_to_bytes(id: &MemorySubmissionId) -> Vec<u8> {
+        MemoryIntentPool::id_to_bytes(id)
+    }
+
+    fn id_from_bytes(bytes: &[u8]) -> Option<MemorySubmissionId> {
+        MemoryIntentPool::id_from_bytes(bytes)
+    }
+
+    async fn submit(
+        &mut self,
+        submission: &Submission,
+    ) -> Result<Receipt<MemorySubmissionId>, std::io::Error> {
+        if self.refuses {
+            return Err(std::io::Error::other(REFUSAL));
+        }
+        let Ok(receipt) = self.pool.submit(submission).await;
+        Ok(receipt)
+    }
+
+    async fn submissions(
+        &self,
+    ) -> Result<Vec<PooledSubmission<MemorySubmissionId>>, std::io::Error> {
+        let Ok(submissions) = self.pool.submissions().await;
+        Ok(submissions)
+    }
+
+    async fn withdraw(
+        &mut self,
+        receipt: &Receipt<MemorySubmissionId>,
+    ) -> Result<(), std::io::Error> {
+        let Ok(()) = self.pool.withdraw(receipt).await;
+        Ok(())
+    }
+
+    async fn announce(&mut self, announcement: &SolverAnnouncement) -> Result<(), std::io::Error> {
+        let Ok(()) = self.pool.announce(announcement).await;
+        Ok(())
+    }
+
+    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, std::io::Error> {
+        let Ok(announcements) = self.pool.announcements().await;
+        Ok(announcements)
+    }
+}

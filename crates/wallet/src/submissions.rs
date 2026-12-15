@@ -1,0 +1,185 @@
+//! The submissions of the wallet (research D9, D10): the payload blobs for the chosen solvers, a copy in each pool, and
+//! the record of each submission, whose state the scan derives from the chain.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anoma_arm::Fr;
+use anoma_arm::app_data::{AppData, DeletionCriterion};
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
+use anoma_intent_pool::{IntentPool, Receipt, Submission, SubmissionType};
+
+use crate::chain::ChainReader;
+use crate::resolver::KeyStateReader;
+use crate::store::{Carried, Settlement, StoreTx, SubmissionRecord, SubmissionState, WalletStore};
+use crate::{Error, SolverChoice, Stop, Wallet, transact};
+
+/// A submission that the wallet put in its pools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentSubmission {
+    /// The key of its record.
+    pub blob_hash: [u8; 32],
+    /// The latest end of the pool lifetime of its copies, in Unix seconds.
+    pub expires_at: u64,
+    /// The index of each pool that refused it, with the error of the pool.
+    pub refused: Vec<(usize, String)>,
+}
+
+impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
+    /// The records of the submissions, by blob hash.
+    pub fn submissions(&mut self) -> Result<Vec<SubmissionRecord>, Error> {
+        transact(&mut self.store, |tx| Ok(tx.submissions()?))
+    }
+
+    /// Puts the submission in each pool and writes its record, with the receipt of each pool that takes it. If no pool
+    /// takes it, it writes no record and gives the error of the first pool.
+    pub(crate) async fn send(
+        &mut self,
+        submission: &Submission,
+        submission_type: SubmissionType,
+        choice: &SolverChoice,
+        carries: Carried,
+    ) -> Result<SentSubmission, Error> {
+        let (receipts, refused) = self.put_in_pools(submission).await?;
+        let blob_hash = submission.blob_hash();
+        let expires_at = receipts
+            .iter()
+            .map(|receipt| receipt.expires_at)
+            .max()
+            .unwrap_or_default();
+        let record = SubmissionRecord {
+            blob_hash,
+            blob: submission.to_blob(),
+            submission_type,
+            is_open: choice.open,
+            solvers: choice.solvers.clone(),
+            receipts: receipts
+                .into_iter()
+                .map(|receipt| Receipt {
+                    id: P::id_to_bytes(&receipt.id),
+                    pool: receipt.pool,
+                    expires_at: receipt.expires_at,
+                    withdrawal_token: receipt.withdrawal_token,
+                })
+                .collect(),
+            state: SubmissionState::Open,
+            created_at: unix_now(),
+            settlement: None,
+            carries,
+        };
+        transact(&mut self.store, |tx| Ok(tx.put_submission(&record)?))?;
+        Ok(SentSubmission {
+            blob_hash,
+            expires_at,
+            refused: refused
+                .into_iter()
+                .map(|(pool, error)| (pool, error.to_string()))
+                .collect(),
+        })
+    }
+
+    /// Puts the submission in each pool. Gives the receipt of each pool that takes it, in the order of the pools, and
+    /// the index and the error of each pool that refuses it. If no pool takes it, it gives the error of the first pool.
+    pub(crate) async fn put_in_pools(
+        &mut self,
+        submission: &Submission,
+    ) -> Result<(Vec<Receipt<P::SubmissionId>>, Vec<(usize, Error)>), Error> {
+        let mut receipts = Vec::new();
+        let mut refused = Vec::new();
+        for (index, pool) in self.parts.pools.iter_mut().enumerate() {
+            match pool.submit(submission).await {
+                Ok(receipt) => receipts.push(receipt),
+                Err(error) => refused.push((index, Error::pool(error))),
+            }
+        }
+        if receipts.is_empty() {
+            return Err(refused
+                .into_iter()
+                .next()
+                .map_or(Error::NoPool, |(_, error)| error));
+        }
+        Ok((receipts, refused))
+    }
+}
+
+/// Adds the payload to the app data: for each of the keys, a discovery blob and a resource blob with the deletion
+/// criterion `Immediately`, after the blobs that are there (contracts/formats.md, Payload blobs).
+pub(crate) fn add_payload(
+    app_data: &mut AppData,
+    payload: &[Fr],
+    keys: &[GrumpkinPublicKeys],
+) -> Result<(), Error> {
+    for keys in keys {
+        let blobs = GrumpkinDiscovery
+            .app_data(keys, payload, DeletionCriterion::Immediately)
+            .map_err(Error::discovery)?;
+        let lists = [
+            (&mut app_data.resource_payload, blobs.resource_payload),
+            (&mut app_data.discovery_payload, blobs.discovery_payload),
+            (&mut app_data.external_payload, blobs.external_payload),
+            (&mut app_data.application_payload, blobs.application_payload),
+        ];
+        for (list, blobs) in lists {
+            list.extend(blobs);
+        }
+    }
+    Ok(())
+}
+
+/// Sets the state of each submission record from the chain that the store holds: `Settled` when the commitments of
+/// its actions are on chain, `Void` when a nullifier of its actions is on chain without them, and `Open` otherwise, so
+/// that a reorg opens it again. `blocks` holds the block of each commitment that the scan read; a commitment that it
+/// did not read settled at or before `last_block`.
+pub(crate) fn derive_submission_states<T: StoreTx>(
+    tx: &mut T,
+    blocks: &BTreeMap<Fr, u64>,
+    last_block: u64,
+    now: u64,
+) -> Result<(), Stop<T::Error>> {
+    let commitments: BTreeSet<Fr> = tx.commitments()?.into_iter().collect();
+    let nullifiers = tx.nullifiers()?;
+    for mut record in tx.submissions()? {
+        // The wallet wrote the blob, so it decodes; a record whose blob does not decode keeps its state.
+        let Some(submission) = Submission::from_blob(&record.blob) else {
+            continue;
+        };
+        let created: Vec<Fr> = submission
+            .actions
+            .iter()
+            .flat_map(|action| action.action.commitments())
+            .collect();
+        let settled = !created.is_empty()
+            && created
+                .iter()
+                .all(|commitment| commitments.contains(commitment));
+        let spent = submission
+            .actions
+            .iter()
+            .flat_map(|action| action.action.nullifiers())
+            .any(|nullifier| nullifiers.contains(&nullifier));
+        let (state, settlement) = if settled {
+            let settlement = record.settlement.unwrap_or(Settlement {
+                block: blocks.get(&created[0]).copied().unwrap_or(last_block),
+                seen_at: now,
+            });
+            (SubmissionState::Settled, Some(settlement))
+        } else if spent {
+            (SubmissionState::Void, None)
+        } else {
+            (SubmissionState::Open, None)
+        };
+        if (state, settlement) != (record.state, record.settlement) {
+            record.state = state;
+            record.settlement = settlement;
+            tx.put_submission(&record)?;
+        }
+    }
+    Ok(())
+}
+
+/// The Unix time in seconds.
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}

@@ -28,7 +28,7 @@ use anoma_wallet::chain::{ExecutedAction, MemoryChainReader};
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::store::MemoryStore;
-use anoma_wallet::{Wallet, WalletParts};
+use anoma_wallet::{SolverChoice, Wallet, WalletParts};
 use anyhow::Context;
 
 const HOME: HomeDeployment = HomeDeployment {
@@ -332,11 +332,11 @@ impl Setup {
         let parts = WalletParts {
             key_states: MemoryKeyStateReader::new(HOME.chain_id),
             chain: chain.clone(),
-            pool: MemoryIntentPool::new(LIFETIME),
+            pools: Vec::<MemoryIntentPool>::new(),
             prover: prover.clone(),
             home: HOME,
             deployment: DEPLOYMENT,
-            solver: GrumpkinSecretKeys::random().public_keys(),
+            move_solvers: SolverChoice::default(),
         };
         let mut wallet = Wallet::create(MemoryStore::default(), parts).await?;
         let identity = wallet.create_identity(&keys.phrase)?.index;

@@ -16,7 +16,7 @@ use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::InternalIdentity;
 use anoma_wallet::store::MemoryStore;
 use anoma_wallet::transaction::{Fee, Output, Spend};
-use anoma_wallet::{Error, TokenKind, Wallet};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use common::RecordingProver;
 
 /// A wallet with a recording prover, the owner of the spent token, and the keys of the receiver and of the solver.
@@ -31,6 +31,8 @@ struct Setup {
     owner: InternalIdentity,
     receiver: GrumpkinSecretKeys,
     solver: GrumpkinSecretKeys,
+    /// The choice of `solver`.
+    choice: SolverChoice,
     kind: TokenKind,
 }
 
@@ -38,16 +40,13 @@ impl Setup {
     async fn new() -> anyhow::Result<Self> {
         let prover = Arc::new(RecordingProver::default());
         let solver = GrumpkinSecretKeys::random();
-        let wallet = Wallet::create(
-            MemoryStore::default(),
-            common::parts(prover.clone(), solver.public_keys()),
-        )
-        .await?;
+        let wallet = Wallet::create(MemoryStore::default(), common::parts(prover.clone())).await?;
         Ok(Self {
             wallet,
             prover,
             owner: RecoveryPhrase::generate().internal_identity(0, 0)?,
             receiver: GrumpkinSecretKeys::random(),
+            choice: SolverChoice::keys(solver.public_keys()),
             solver,
             kind: TokenKind {
                 logic_ref: common::token_logic_ref(),
@@ -101,7 +100,7 @@ impl Setup {
     async fn pooled(
         &self,
     ) -> anyhow::Result<Vec<PooledSubmission<anoma_intent_pool::MemorySubmissionId>>> {
-        Ok(self.wallet.parts().pool.submissions().await?)
+        Ok(self.wallet.parts().pools[0].submissions().await?)
     }
 }
 
@@ -114,7 +113,13 @@ async fn send_with_fee_pools_a_partial_transaction_whose_delta_is_the_fee_plus_t
         setup.output(setup.kind, 2, 9),
     ];
     let (spend, fee) = (setup.spend(10), setup.fee(1));
-    let (id, partial) = setup.wallet.send_with_fee(&[spend], &outputs, fee).await?;
+    let (receipts, partial) = setup
+        .wallet
+        .send_with_fee(&[spend], &outputs, fee, &setup.choice)
+        .await?;
+    let [receipt] = &receipts[..] else {
+        anyhow::bail!("the one pool gives one receipt: {receipts:?}")
+    };
 
     let pooled: Vec<(_, Submission)> = setup
         .pooled()
@@ -122,7 +127,10 @@ async fn send_with_fee_pools_a_partial_transaction_whose_delta_is_the_fee_plus_t
         .into_iter()
         .map(|pooled| (pooled.id, pooled.submission))
         .collect();
-    assert_eq!(pooled, [(id, Submission::new(partial.actions.clone()))]);
+    assert_eq!(
+        pooled,
+        [(receipt.id, Submission::new(partial.actions.clone()))]
+    );
     assert_eq!(
         partial.fee,
         FeePayload {
@@ -182,7 +190,10 @@ async fn send_with_fee_makes_only_leaf_proofs_on_the_device() -> anyhow::Result<
     let mut setup = Setup::new().await?;
     let outputs = [setup.output(setup.kind, 9, 8)];
     let (spend, fee) = (setup.spend(10), setup.fee(1));
-    let (_, partial) = setup.wallet.send_with_fee(&[spend], &outputs, fee).await?;
+    let (_, partial) = setup
+        .wallet
+        .send_with_fee(&[spend], &outputs, fee, &setup.choice)
+        .await?;
 
     let proofs = setup.prover.proofs();
     assert_eq!(
@@ -207,7 +218,10 @@ async fn send_with_fee_with_less_than_the_outputs_and_the_fee_gives_insufficient
         setup.output(setup.kind, 2, 9),
     ];
     let (spend, fee) = (setup.spend(10), setup.fee(2));
-    let sent = setup.wallet.send_with_fee(&[spend], &outputs, fee).await;
+    let sent = setup
+        .wallet
+        .send_with_fee(&[spend], &outputs, fee, &setup.choice)
+        .await;
     assert!(
         matches!(sent, Err(Error::InsufficientFunds { kind, needed: 11, available: 10 }) if kind == setup.kind),
         "{sent:?}"
@@ -219,7 +233,10 @@ async fn send_with_fee_with_less_than_the_outputs_and_the_fee_gives_insufficient
     };
     let outputs = [setup.output(setup.kind, 9, 8), setup.output(other, 3, 9)];
     let (spend, fee) = (setup.spend(10), setup.fee(1));
-    let sent = setup.wallet.send_with_fee(&[spend], &outputs, fee).await;
+    let sent = setup
+        .wallet
+        .send_with_fee(&[spend], &outputs, fee, &setup.choice)
+        .await;
     assert!(
         matches!(sent, Err(Error::InsufficientFunds { kind, needed: 3, available: 0 }) if kind == other),
         "{sent:?}"
@@ -235,7 +252,10 @@ async fn send_with_fee_with_more_than_the_outputs_and_the_fee_gives_surplus() ->
     let mut setup = Setup::new().await?;
     let outputs = [setup.output(setup.kind, 7, 8)];
     let (spend, fee) = (setup.spend(10), setup.fee(1));
-    let sent = setup.wallet.send_with_fee(&[spend], &outputs, fee).await;
+    let sent = setup
+        .wallet
+        .send_with_fee(&[spend], &outputs, fee, &setup.choice)
+        .await;
     assert!(
         matches!(sent, Err(Error::Surplus { kind, quantity: 2 }) if kind == setup.kind),
         "{sent:?}"
@@ -248,7 +268,10 @@ async fn send_with_fee_with_more_than_the_outputs_and_the_fee_gives_surplus() ->
 async fn send_with_fee_with_no_output_gives_no_created_resource() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     let (spend, fee) = (setup.spend(1), setup.fee(1));
-    let sent = setup.wallet.send_with_fee(&[spend], &[], fee).await;
+    let sent = setup
+        .wallet
+        .send_with_fee(&[spend], &[], fee, &setup.choice)
+        .await;
     assert!(matches!(sent, Err(Error::NoCreatedResource)), "{sent:?}");
     Ok(())
 }

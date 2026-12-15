@@ -529,6 +529,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
         Command::Move(MoveCommand::List) => move_list(global).await,
         Command::Move(MoveCommand::Send { resources, fee }) => {
             let mut wallet = open(global, Use::Send).await?;
+            let choice = parts::solver_choice(global)?;
             let consumed: Vec<Fr> = resources.iter().map(|resource| resource.0).collect();
             let first = consumed[0];
             let kind = wallet
@@ -538,13 +539,16 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 .map(|record| kind_of(&record.resource))
                 .ok_or(Error::UnknownResource { commitment: first })?;
             let sent = wallet
-                .send_moves(&[Move {
-                    consumed,
-                    fee: Fee {
-                        kind,
-                        quantity: fee,
-                    },
-                }])
+                .send_moves(
+                    &[Move {
+                        consumed,
+                        fee: Fee {
+                            kind,
+                            quantity: fee,
+                        },
+                    }],
+                    &choice,
+                )
                 .await?;
             Ok(sent_moves_output(&sent))
         }
@@ -559,7 +563,8 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
         }
         Command::Intent(IntentCommand::Cancel { intent, fee }) => {
             let mut wallet = open(global, Use::Send).await?;
-            let sent = wallet.cancel_intent(intent, fee).await?;
+            let choice = parts::solver_choice(global)?;
+            let sent = wallet.cancel_intent(intent, fee, &choice).await?;
             let mut output = sent_moves_output(std::slice::from_ref(&sent));
             output.text.push_str(&format!(
                 "intent {intent} is cancelled when move {} settles\n",
@@ -598,6 +603,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             fee,
         } => {
             let mut wallet = open(global, Use::Send).await?;
+            let choice = parts::solver_choice(global)?;
             let kind = wallet.token_kind(&kind).await?;
             let sent = wallet
                 .transfer(
@@ -609,16 +615,18 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                         kind,
                         quantity: fee,
                     },
+                    &choice,
                 )
                 .await?;
             Ok(Output {
                 text: format!(
-                    "transaction {} in the pool as {}\n",
-                    sent.transaction, sent.pool_id
+                    "transaction {} in the pools as {}\n",
+                    sent.transaction,
+                    alloy::hex::encode(sent.submission.blob_hash)
                 ),
                 json: json!({
                     "transaction": sent.transaction,
-                    "poolId": sent.pool_id.to_string(),
+                    "blobHash": alloy::hex::encode(sent.submission.blob_hash),
                     "created": sent.created.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                 }),
             })
@@ -630,15 +638,18 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             fee,
         } => {
             let mut wallet = open(global, Use::Send).await?;
-            let sent = wallet.mint(issuer, &to, quantity, fee).await?;
+            let choice = parts::solver_choice(global)?;
+            let sent = wallet.mint(issuer, &to, quantity, fee, &choice).await?;
             Ok(Output {
                 text: format!(
-                    "transaction {} in the pool as {}: {quantity} of {}\n",
-                    sent.transaction, sent.pool_id, sent.kind
+                    "transaction {} in the pools as {}: {quantity} of {}\n",
+                    sent.transaction,
+                    alloy::hex::encode(sent.submission.blob_hash),
+                    sent.kind
                 ),
                 json: json!({
                     "transaction": sent.transaction,
-                    "poolId": sent.pool_id.to_string(),
+                    "blobHash": alloy::hex::encode(sent.submission.blob_hash),
                     "kind": sent.kind.to_string(),
                     "created": to_hex(sent.created),
                 }),
@@ -654,15 +665,19 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 kind: wallet.token_kind(&want.issuer).await?,
                 quantity: want.quantity,
             };
-            let created = wallet.create_intent(from, offer, want, None).await?;
+            let choice = parts::solver_choice(global)?;
+            let created = wallet
+                .create_intent(from, offer, want, None, &choice)
+                .await?;
             Ok(Output {
                 text: format!(
-                    "intent {} in the pool as {}\n",
-                    created.intent, created.pool_id
+                    "intent {} in the pools as {}\n",
+                    created.intent,
+                    alloy::hex::encode(created.submission.blob_hash)
                 ),
                 json: json!({
                     "intent": created.intent,
-                    "poolId": created.pool_id.to_string(),
+                    "blobHash": alloy::hex::encode(created.submission.blob_hash),
                     "offered": created.offered.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                 }),
             })
@@ -889,6 +904,7 @@ async fn rotate(
 ) -> Result<Output, CliError> {
     let phrase = read_phrase(phrase_file)?;
     let mut wallet = open(global, Use::Send).await?;
+    let choice = parts::solver_choice(global)?;
     let reason = match reason {
         Reason::Theft => RotationReason::Theft,
         Reason::Planned => RotationReason::Planned,
@@ -904,7 +920,7 @@ async fn rotate(
             )
         })?;
     }
-    let sent = match wallet.send_moves(&rotation.moves).await {
+    let sent = match wallet.send_moves(&rotation.moves, &choice).await {
         Ok(sent) => sent,
         Err(error) => {
             if out.is_none() {
@@ -965,11 +981,15 @@ async fn identity_follow(
     }
     let (sent, not_sent) = match parts::require_sending(global) {
         Ok(()) if !followed.moves.is_empty() => {
-            let sent = wallet.send_moves(&followed.moves).await.map_err(|error| {
-                format!(
-                    "the wallet keeps the key events of identity {identity}, but the moves are not sent: {error}"
-                )
-            })?;
+            let choice = parts::solver_choice(global)?;
+            let sent = wallet
+                .send_moves(&followed.moves, &choice)
+                .await
+                .map_err(|error| {
+                    format!(
+                        "the wallet keeps the key events of identity {identity}, but the moves are not sent: {error}"
+                    )
+                })?;
             (sent, None)
         }
         Ok(()) => (Vec::new(), None),
@@ -1167,13 +1187,13 @@ fn resource_json(record: &ResourceRecord) -> Value {
     })
 }
 
-fn sent_moves_output<I: std::fmt::Display>(sent: &[SentMove<I>]) -> Output {
+fn sent_moves_output(sent: &[SentMove]) -> Output {
     let mut text = String::new();
     for sent_move in sent {
         text.push_str(&format!(
-            "move {} in the pool as {}: {} resources\n",
+            "move {} in the pools as {}: {} resources\n",
             sent_move.transaction,
-            sent_move.pool_id,
+            alloy::hex::encode(sent_move.submission.blob_hash),
             sent_move.consumed.len()
         ));
     }
@@ -1184,7 +1204,7 @@ fn sent_moves_output<I: std::fmt::Display>(sent: &[SentMove<I>]) -> Output {
                 .map(|sent_move| {
                     json!({
                         "transaction": sent_move.transaction,
-                        "poolId": sent_move.pool_id.to_string(),
+                        "blobHash": alloy::hex::encode(sent_move.submission.blob_hash),
                         "consumed": sent_move.consumed.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                         "created": sent_move.created.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                     })

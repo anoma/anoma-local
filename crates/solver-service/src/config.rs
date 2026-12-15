@@ -9,7 +9,6 @@ use std::time::Duration;
 use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use alloy::signers::local::PrivateKeySigner;
 use anoma_bindings::deployments::{DeploymentFile, DeploymentFileError};
-use anoma_discovery::GrumpkinSecretKeys;
 use anoma_groth16_wrap::{Groth16Wrapper, WrapKeys};
 use anoma_intent_pool::{MemoryIntentPool, MinimumFee, SubmissionType};
 use anoma_nostr_intent_pool::{NostrIntentPool, PoolLocator};
@@ -18,7 +17,7 @@ use anoma_wallet::chain::RpcChainReader;
 use anoma_wallet::identity::IdentifierString;
 use anoma_wallet::resolver::RpcKeyStateReader;
 use anoma_wallet::store::{Settings, SqlCipherStore, SqlCipherStoreError, StoreTx, WalletStore};
-use anoma_wallet::{Wallet, WalletParts};
+use anoma_wallet::{SolverChoice, Wallet, WalletParts};
 use clap::ArgGroup;
 use zeroize::Zeroizing;
 
@@ -296,15 +295,15 @@ impl RunOptions {
                 deployment.verifier.verifier.into(),
                 self.block_range,
             ),
-            pool: MemoryIntentPool::new(lifetime),
+            // The service sends no submission through its wallet.
+            pools: Vec::new(),
             prover: Arc::new(CliProver::from_env(
                 self.circuits.clone(),
                 directory.join("prover"),
             )),
             home,
             deployment,
-            // The service sends no fee payload.
-            solver: GrumpkinSecretKeys::random().public_keys(),
+            move_solvers: SolverChoice::default(),
         };
         let mut wallet = Wallet::open(store, parts).await?;
         let identity = match self.identity {

@@ -22,10 +22,10 @@ use anoma_prover::{PartialTransaction, action};
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{KeyEvent, SignedKeyEvent};
 use anoma_wallet::rotation::RotationReason;
-use anoma_wallet::store::{KeyEventState, StoreTx, WalletStore};
+use anoma_wallet::store::{KeyEventState, MemoryStore, StoreTx, WalletStore};
 use anoma_wallet::submit::{EthereumKeyEventSubmitter, SubmitError};
 use anoma_wallet::transaction::{Balance, Fee};
-use anoma_wallet::{Error, TokenKind, Wallet};
+use anoma_wallet::{Error, TokenKind, Wallet, WalletParts};
 use anyhow::Context;
 use tempfile::TempDir;
 
@@ -53,9 +53,18 @@ async fn a_rotation_after_a_theft_moves_the_tokens_and_the_copy_of_the_store_spe
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple] = [4u64, 1001].map(Party::new);
     let mut solver = common::solver(&sally);
+    let choice = common::choice(&solver);
     let (phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
-    let mut wallet = common::wallet(&chain, &solver).await?;
-    let mut sender = common::wallet(&chain, &solver).await?;
+    // The scan of the wallet sends the move of a late resource to the solver.
+    let mut wallet = Wallet::create(
+        MemoryStore::default(),
+        WalletParts {
+            move_solvers: choice.clone(),
+            ..common::parts(&chain, &chain)
+        },
+    )
+    .await?;
+    let mut sender = common::wallet(&chain).await?;
     let identity = wallet.create_identity(&phrase)?;
     sender.create_identity(&sender_phrase)?;
     let identifier = identity.identifier_string.identifier;
@@ -86,11 +95,7 @@ async fn a_rotation_after_a_theft_moves_the_tokens_and_the_copy_of_the_store_spe
     assert_eq!(sender.scan().await?.found.len(), 1);
 
     // SC-002: the thief has a full copy of the store and no phrase.
-    let mut thief = Wallet::open(
-        wallet.store().clone(),
-        common::parts(&chain, &chain, &solver),
-    )
-    .await?;
+    let mut thief = Wallet::open(wallet.store().clone(), common::parts(&chain, &chain)).await?;
     let result = thief.rotate(0, &RecoveryPhrase::generate(), RotationReason::Theft);
     assert!(
         matches!(result, Err(Error::WrongPhrase { identity: 0 })),
@@ -170,9 +175,14 @@ async fn a_rotation_after_a_theft_moves_the_tokens_and_the_copy_of_the_store_spe
     );
 
     // The moves settle through the solver, in one transaction with a late mint for the earlier key.
-    let sent = wallet.send_moves(&rotation.moves).await?;
-    let pool_ids: Vec<_> = sent.iter().map(|sent| sent.pool_id).collect();
-    let moves = common::solve(&chain, &solver, &common::pooled(&wallet, &pool_ids).await?).await?;
+    let sent = wallet.send_moves(&rotation.moves, &choice).await?;
+    let blob_hashes: Vec<_> = sent.iter().map(|sent| sent.submission.blob_hash).collect();
+    let moves = common::solve(
+        &chain,
+        &solver,
+        &common::pooled(&wallet, &blob_hashes).await?,
+    )
+    .await?;
     let late_mint = common::mint(&apple, common::token(kind, LATE, &earlier), &earlier, 31)?;
     common::settle(
         &chain,
@@ -203,22 +213,21 @@ async fn a_rotation_after_a_theft_moves_the_tokens_and_the_copy_of_the_store_spe
                 kind,
                 quantity: FEE,
             },
+            &choice,
         )
         .await?;
-    let late: Vec<_> = wallet
-        .parts()
-        .pool
+    let late: Vec<_> = wallet.parts().pools[0]
         .submissions()
         .await?
         .into_iter()
-        .filter(|pooled| !pool_ids.contains(&pooled.id))
+        .filter(|pooled| !blob_hashes.contains(&pooled.submission.blob_hash()))
         .collect();
     assert_eq!(
         late.len(),
         1,
         "the premise is that the pool holds one move besides those of the rotation"
     );
-    let mut pooled = common::pooled(&sender, &[transfer.pool_id]).await?;
+    let mut pooled = common::pooled(&sender, &[transfer.submission.blob_hash]).await?;
     pooled.extend(late);
     common::settle(
         &chain,
@@ -277,6 +286,7 @@ async fn a_rotation_after_a_theft_moves_the_tokens_and_the_copy_of_the_store_spe
             kind,
             1,
             Fee { kind, quantity: 0 },
+            &choice,
         )
         .await;
     assert!(

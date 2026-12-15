@@ -19,7 +19,7 @@ use anoma_wallet::scan::KeyEventId;
 use anoma_wallet::store::{KeyEventRecord, KeyEventState, MemoryStore, StoreTx, WalletStore};
 use anoma_wallet::submit::{KeyEventSubmitter, MemoryKeyEventSubmitter};
 use anoma_wallet::transaction::{Fee, Move};
-use anoma_wallet::{Error, TokenKind, Wallet};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use common::{HOME, Parts, RecordingProver};
 
 type TestWallet = Wallet<MemoryStore, MemoryKeyStateReader, MemoryChainReader, MemoryIntentPool>;
@@ -100,10 +100,7 @@ impl Setup {
 }
 
 fn parts() -> Parts {
-    common::parts(
-        Arc::new(RecordingProver::default()),
-        GrumpkinSecretKeys::random().public_keys(),
-    )
+    common::parts(Arc::new(RecordingProver::default()))
 }
 
 fn apple() -> TokenKind {
@@ -173,7 +170,13 @@ async fn follow_rotation_keeps_the_key_event_of_the_home_chain_and_moves_the_res
     assert_eq!(setup.wallet.identity(0)?.sequence_number, 1);
     assert_eq!(setup.wallet.scan().await?.other_key_events, []);
 
-    let sent = setup.wallet.send_moves(&followed.moves).await?;
+    let sent = setup
+        .wallet
+        .send_moves(
+            &followed.moves,
+            &SolverChoice::keys(GrumpkinSecretKeys::random().public_keys()),
+        )
+        .await?;
     assert_eq!(sent.len(), 1);
     Ok(())
 }

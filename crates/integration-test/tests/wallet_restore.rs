@@ -53,7 +53,7 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
     let phrase = RecoveryPhrase::generate();
     let identifier = {
         // The earlier wallet. The test drops it, as the loss of the device does.
-        let mut earlier = common::wallet(&chain, &solver).await?;
+        let mut earlier = common::wallet(&chain).await?;
         earlier
             .create_identity(&phrase)?
             .identifier_string
@@ -98,7 +98,7 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
         )?)
         .await?;
 
-    let mut restored = common::wallet(&chain, &solver).await?;
+    let mut restored = common::wallet(&chain).await?;
     let report = restored.restore(&phrase, IdentityKind::Owner).await?;
 
     let [identity] = report.identities.as_slice() else {
@@ -142,7 +142,7 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
 
     // One transfer spends each token: each owner key signs for its own token.
     let receiver_phrase = RecoveryPhrase::generate();
-    let mut receiver = common::wallet(&chain, &solver).await?;
+    let mut receiver = common::wallet(&chain).await?;
     let receiver_identity = receiver.create_identity(&receiver_phrase)?;
     let sent = restored
         .transfer(
@@ -154,9 +154,10 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
                 kind,
                 quantity: FEE,
             },
+            &common::choice(&solver),
         )
         .await?;
-    let pooled = restored.parts().pool.submissions().await?;
+    let pooled = restored.parts().pools[0].submissions().await?;
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
     let solution = solver.solve(prover, &pooled, root, &BTreeSet::new())?;
     let partial = solution
@@ -206,13 +207,12 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
 async fn a_phrase_with_no_use_restores_nothing_and_creates_nothing() -> anyhow::Result<()> {
     let work = TempDir::new()?;
     let chain = Chain::deploy_with_mock_verifier(work.path(), ANVIL_CHAIN_ID).await?;
-    let solver = solver();
     // Another phrase has an account on the home chain.
     put_key_events(&chain, &RecoveryPhrase::generate(), 0, 1).await?;
     let provider = chain.provider();
     let block = provider.get_block_number().await?;
 
-    let mut wallet = common::wallet(&chain, &solver).await?;
+    let mut wallet = common::wallet(&chain).await?;
     let report = wallet
         .restore(&RecoveryPhrase::generate(), IdentityKind::Owner)
         .await?;
