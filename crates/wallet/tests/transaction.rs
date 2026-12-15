@@ -10,7 +10,7 @@ use anoma_arm::belt::MembershipPath;
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_intent::FeePayload;
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledIntent};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledSubmission};
 use anoma_prover::circuit_prover::Target;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::InternalIdentity;
@@ -98,8 +98,10 @@ impl Setup {
         }
     }
 
-    async fn pooled(&self) -> anyhow::Result<Vec<PooledIntent<anoma_intent_pool::MemoryIntentId>>> {
-        Ok(self.wallet.parts().pool.intents().await?)
+    async fn pooled(
+        &self,
+    ) -> anyhow::Result<Vec<PooledSubmission<anoma_intent_pool::MemorySubmissionId>>> {
+        Ok(self.wallet.parts().pool.submissions().await?)
     }
 }
 
@@ -116,7 +118,7 @@ async fn send_with_fee_pools_a_partial_transaction_whose_delta_is_the_fee_plus_t
 
     assert_eq!(
         setup.pooled().await?,
-        [PooledIntent {
+        [PooledSubmission {
             id,
             actions: partial.actions.clone()
         }]

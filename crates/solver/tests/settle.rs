@@ -12,7 +12,7 @@ use anoma_arm::belt::MembershipPath;
 use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, belt, received, received_token, token};
-use anoma_intent_pool::{IntentPool, MemoryIntentId, MemoryIntentPool, PooledIntent};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission};
 use anoma_prover::action::{self, ActionWitness, ProvedAction};
 use anoma_prover::transaction;
 use anoma_solver::Solver;
@@ -90,7 +90,7 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
         .await?;
 
     let solution = solver
-        .solve(prover, &pool.intents().await?, belt.root())?
+        .solve(prover, &pool.submissions().await?, belt.root())?
         .context("the solver fills no intent")?;
     assert_eq!(solution.filled, [alice_intent, bob_intent]);
     assert_eq!(
@@ -310,15 +310,15 @@ fn solve_skips_an_intent_whose_payload_is_for_another_solver() -> anyhow::Result
     Ok(())
 }
 
-/// An intent that a test names, as a pool gives it.
-fn intent(name: &'static str, actions: Vec<ProvedAction>) -> PooledIntent<&'static str> {
-    PooledIntent { id: name, actions }
+/// The submission of an intent that a test names, as a pool gives it.
+fn intent(name: &'static str, actions: Vec<ProvedAction>) -> PooledSubmission<&'static str> {
+    PooledSubmission { id: name, actions }
 }
 
 /// The ids of the intents in the pool.
-async fn ids(pool: &MemoryIntentPool) -> anyhow::Result<Vec<MemoryIntentId>> {
+async fn ids(pool: &MemoryIntentPool) -> anyhow::Result<Vec<MemorySubmissionId>> {
     Ok(pool
-        .intents()
+        .submissions()
         .await?
         .iter()
         .map(|intent| intent.id)

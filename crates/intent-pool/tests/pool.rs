@@ -1,7 +1,7 @@
 use anoma_arm::action::{Action, ResourceInstance};
 use anoma_arm::app_data::AppData;
 use anoma_arm::{Fr, Point};
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledIntent};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledSubmission};
 use anoma_prover::action::{LogicProof, ProvedAction};
 use anoma_prover::circuit_prover::Proof;
 
@@ -25,21 +25,21 @@ fn action(nullifier: u64) -> ProvedAction {
 }
 
 #[tokio::test]
-async fn intents_gives_the_submitted_intents_in_the_order_of_submission() -> anyhow::Result<()> {
+async fn submissions_gives_the_submissions_in_the_order_of_submission() -> anyhow::Result<()> {
     let mut pool = MemoryIntentPool::default();
     let first = pool.submit(vec![action(1)]).await?;
     let second = pool.submit(vec![action(2), action(3)]).await?;
 
-    let intents = pool.intents().await?;
+    let submissions = pool.submissions().await?;
 
     assert_eq!(
-        intents,
+        submissions,
         [
-            PooledIntent {
+            PooledSubmission {
                 id: first,
                 actions: vec![action(1)],
             },
-            PooledIntent {
+            PooledSubmission {
                 id: second,
                 actions: vec![action(2), action(3)],
             },
@@ -49,7 +49,7 @@ async fn intents_gives_the_submitted_intents_in_the_order_of_submission() -> any
 }
 
 #[tokio::test]
-async fn remove_removes_only_the_intent_with_the_id() -> anyhow::Result<()> {
+async fn remove_removes_only_the_submission_with_the_id() -> anyhow::Result<()> {
     let mut pool = MemoryIntentPool::default();
     let removed = pool.submit(vec![action(1)]).await?;
     let kept = pool.submit(vec![action(2)]).await?;
@@ -57,17 +57,17 @@ async fn remove_removes_only_the_intent_with_the_id() -> anyhow::Result<()> {
     pool.remove(removed).await?;
 
     let ids: Vec<_> = pool
-        .intents()
+        .submissions()
         .await?
         .iter()
-        .map(|intent| intent.id)
+        .map(|submission| submission.id)
         .collect();
     assert_eq!(ids, [kept]);
     Ok(())
 }
 
 #[tokio::test]
-async fn submit_gives_a_new_id_to_a_copy_of_an_intent() -> anyhow::Result<()> {
+async fn submit_gives_a_new_id_to_a_copy_of_a_submission() -> anyhow::Result<()> {
     let mut pool = MemoryIntentPool::default();
     let original = pool.submit(vec![action(1)]).await?;
     pool.remove(original).await?;

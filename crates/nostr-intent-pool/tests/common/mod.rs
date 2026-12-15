@@ -24,7 +24,7 @@ const LOGIC_INPUTS: usize = 4;
 /// More field values than one action takes, so that no two actions share a value.
 const FIELD_STRIDE: u64 = 1 << 16;
 
-/// The lifetime of the intents of a pool that no test lets expire.
+/// The lifetime of the submissions of a pool that no test lets expire.
 pub const LIFETIME: Duration = Duration::from_secs(3600);
 
 pub async fn pool(relay: &LocalRelay, blossom: &str) -> anyhow::Result<NostrIntentPool> {

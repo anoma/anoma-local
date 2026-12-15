@@ -11,7 +11,7 @@ use anoma_arm::Fr;
 use anoma_arm::field::from_bytes;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys, GrumpkinSecretKeys};
-use anoma_intent_pool::{IntentPool, PooledIntent};
+use anoma_intent_pool::{IntentPool, PooledSubmission};
 use anoma_nostr_intent_pool::NostrIntentPool;
 use anoma_prover::action::ProvedAction;
 use anoma_prover::circuit_prover::{
@@ -103,10 +103,10 @@ pub enum CliPool {
     None,
 }
 
-type PoolId = <NostrIntentPool as IntentPool>::IntentId;
+type PoolId = <NostrIntentPool as IntentPool>::SubmissionId;
 
 impl IntentPool for CliPool {
-    type IntentId = PoolId;
+    type SubmissionId = PoolId;
     type Error = PartError;
 
     async fn submit(&mut self, actions: Vec<ProvedAction>) -> Result<PoolId, PartError> {
@@ -116,9 +116,9 @@ impl IntentPool for CliPool {
         }
     }
 
-    async fn intents(&self) -> Result<Vec<PooledIntent<PoolId>>, PartError> {
+    async fn submissions(&self) -> Result<Vec<PooledSubmission<PoolId>>, PartError> {
         match self {
-            Self::Nostr(pool) => Ok(pool.intents().await?),
+            Self::Nostr(pool) => Ok(pool.submissions().await?),
             Self::None => Ok(Vec::new()),
         }
     }

@@ -167,7 +167,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         spends: &[Spend],
         outputs: &[Output],
         fee: Fee,
-    ) -> Result<(P::IntentId, PartialWithFee), Error> {
+    ) -> Result<(P::SubmissionId, PartialWithFee), Error> {
         let partial = prove_with_fee(
             self.parts.prover.as_ref(),
             spends,
@@ -249,7 +249,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         kind: TokenKind,
         quantity: u128,
         fee: Fee,
-    ) -> Result<SentTransfer<P::IntentId>, Error> {
+    ) -> Result<SentTransfer<P::SubmissionId>, Error> {
         let receiver = self.resolve(to).await?.external_identity;
         let start = ChainCursor::start(self.parts.deployment.deployment_block);
         let plan = transact(&mut self.store, |tx| {

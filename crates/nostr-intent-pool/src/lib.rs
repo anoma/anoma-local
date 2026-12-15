@@ -1,11 +1,11 @@
-//! An intent pool on Nostr relays. Each intent is an event signed with a new key, so the intents of one party do not
-//! share a key. The event names the SHA-256 hash of a blob on a Blossom server, and the blob holds the proved actions:
-//! an action of two resources is about 51 KB, more than many relays take in an event. The pool checks no proof and no
-//! payload; a solver checks what it lists.
+//! An intent pool on Nostr relays. Each submission is an event signed with a new key, so the submissions of one party
+//! do not share a key. The event names the SHA-256 hash of a blob on a Blossom server, and the blob holds the proved
+//! actions: an action of two resources is about 51 KB, more than many relays take in an event. The pool checks no proof
+//! and no payload; a solver checks what it lists.
 //!
-//! No pool can remove an intent from the relays for all solvers. For an intent that this pool submitted, `remove`
-//! publishes a NIP-09 deletion request and deletes the blob; for any intent, it hides the intent from the later lists
-//! of this pool. A deletion request or an expiration does not stop a solver that holds the actions: only the
+//! No pool can remove a submission from the relays for all solvers. For a submission that this pool made, `remove`
+//! publishes a NIP-09 deletion request and deletes the blob; for any submission, it hides the submission from the later
+//! lists of this pool. A deletion request or an expiration does not stop a solver that holds the actions: only the
 //! nullifiers on the chain do.
 
 mod blossom;
@@ -15,7 +15,7 @@ mod event;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use anoma_intent_pool::{IntentPool, PooledIntent};
+use anoma_intent_pool::{IntentPool, PooledSubmission};
 use anoma_prover::action::ProvedAction;
 use blossom_rs::BlossomClient;
 use nostr::event::{Event, EventId};
@@ -24,7 +24,7 @@ use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
 use sha2::{Digest, Sha256};
 
-pub use event::INTENT_KIND;
+pub use event::SUBMISSION_KIND;
 
 /// How long the pool waits for a relay to connect, to answer a query, or to accept an event.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,7 +49,7 @@ pub enum Error {
     Delete { blob_hash: String, reason: String },
 }
 
-/// The relays and the Blossom server of the pool, the keys of the intents that it submitted, and the intents that it
+/// The relays and the Blossom server of the pool, the keys of the submissions that it made, and the submissions that it
 /// removed.
 pub struct NostrIntentPool {
     client: Client,
@@ -61,17 +61,17 @@ pub struct NostrIntentPool {
     removed: BTreeSet<EventId>,
 }
 
-/// The key that signs an intent event, its deletion request and the requests for its blob.
+/// The key that signs a submission event, its deletion request and the requests for its blob.
 struct Submitted {
     keys: Keys,
     blob_hash: [u8; 32],
 }
 
 impl IntentPool for NostrIntentPool {
-    type IntentId = EventId;
+    type SubmissionId = EventId;
     type Error = Error;
 
-    /// Stores the actions in a blob, then publishes an intent event that names the blob.
+    /// Stores the actions in a blob, then publishes a submission event that names the blob.
     async fn submit(&mut self, actions: Vec<ProvedAction>) -> Result<EventId, Error> {
         let keys = Keys::generate();
         let blob = encoding::to_bytes(&actions);
@@ -83,38 +83,38 @@ impl IntentPool for NostrIntentPool {
                 blob_hash: hex::encode(blob_hash),
                 reason,
             })?;
-        let intent = event::intent(&keys, blob_hash, Timestamp::now() + self.lifetime)?;
-        self.publish(&intent).await?;
+        let submission = event::submission(&keys, blob_hash, Timestamp::now() + self.lifetime)?;
+        self.publish(&submission).await?;
         self.submitted
-            .insert(intent.id, Submitted { keys, blob_hash });
-        Ok(intent.id)
+            .insert(submission.id, Submitted { keys, blob_hash });
+        Ok(submission.id)
     }
 
-    /// The intents on the relays, without the expired, withdrawn and removed intents, oldest first by the creation time
-    /// of their events. It skips an intent whose blob it cannot download, or whose blob does not decode.
-    async fn intents(&self) -> Result<Vec<PooledIntent<EventId>>, Error> {
+    /// The submissions on the relays, without the expired, withdrawn and removed submissions, oldest first by the
+    /// creation time of their events. It skips a submission whose blob it cannot download, or whose blob does not decode.
+    async fn submissions(&self) -> Result<Vec<PooledSubmission<EventId>>, Error> {
         let events = self
             .client
             .fetch_events(event::filters())
             .timeout(TIMEOUT)
             .await?;
-        let mut intents = Vec::new();
-        for intent in event::live(events, Timestamp::now()) {
-            if self.removed.contains(&intent.id) {
+        let mut submissions = Vec::new();
+        for submission in event::live(events, Timestamp::now()) {
+            if self.removed.contains(&submission.id) {
                 continue;
             }
-            if let Some(actions) = self.actions(&intent).await {
-                intents.push(PooledIntent {
-                    id: intent.id,
+            if let Some(actions) = self.actions(&submission).await {
+                submissions.push(PooledSubmission {
+                    id: submission.id,
                     actions,
                 });
             }
         }
-        Ok(intents)
+        Ok(submissions)
     }
 
-    /// Hides the intent from the later lists of this pool. If this pool submitted it, it also publishes a deletion
-    /// request and deletes the blob. On an error, the pool keeps the intent.
+    /// Hides the submission from the later lists of this pool. If this pool made it, it also publishes a deletion request
+    /// and deletes the blob. On an error, the pool keeps the submission.
     async fn remove(&mut self, id: EventId) -> Result<(), Error> {
         if let Some(submitted) = self.submitted.get(&id) {
             self.publish(&event::deletion(&submitted.keys, id)?).await?;
@@ -131,7 +131,7 @@ impl IntentPool for NostrIntentPool {
 }
 
 impl NostrIntentPool {
-    /// Connects to the relays. Each intent that the pool submits expires `lifetime` after its submission.
+    /// Connects to the relays. Each submission that the pool makes expires `lifetime` after it.
     pub async fn connect(
         relays: &[RelayUrl],
         blossom_server: String,
@@ -164,10 +164,10 @@ impl NostrIntentPool {
         Ok(())
     }
 
-    /// The actions of the blob of an intent event, if the blob decodes. `BlossomClient::download` rejects a blob whose
-    /// SHA-256 hash is not the one that the event names.
-    async fn actions(&self, intent: &Event) -> Option<Vec<ProvedAction>> {
-        let blob_hash = event::blob_hash(intent)?;
+    /// The actions of the blob of a submission event, if the blob decodes. `BlossomClient::download` rejects a blob
+    /// whose SHA-256 hash is not the one that the event names.
+    async fn actions(&self, submission: &Event) -> Option<Vec<ProvedAction>> {
+        let blob_hash = event::blob_hash(submission)?;
         let blob = self
             .downloader
             .download(&hex::encode(blob_hash))

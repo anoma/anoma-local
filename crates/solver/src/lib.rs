@@ -14,7 +14,7 @@ use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::Discovery;
 use anoma_intent::{FeePayload, Payload};
-use anoma_intent_pool::PooledIntent;
+use anoma_intent_pool::PooledSubmission;
 use anoma_prover::PartialTransaction;
 use anoma_prover::action::{self, ActionWitness};
 use anoma_prover::circuit_prover::{CircuitError, CircuitProver};
@@ -49,7 +49,7 @@ pub struct Solver<D: Discovery, M> {
     pub token_logic: Arc<dyn ResourceLogic>,
 }
 
-/// A balanced partial transaction, and the ids of the intents that it fills, which the caller removes from the pool
+/// A balanced partial transaction, and the ids of the submissions that it fills, which the caller removes from the pool
 /// once the chain executes the transaction.
 pub struct Solution<Id> {
     pub partial: PartialTransaction,
@@ -72,7 +72,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
     pub fn solve<Id: Copy>(
         &self,
         prover: &impl CircuitProver,
-        intents: &[PooledIntent<Id>],
+        submissions: &[PooledSubmission<Id>],
         commitment_tree_root: Fr,
     ) -> Result<Option<Solution<Id>>, Error> {
         let logic_keys = [
@@ -81,9 +81,9 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         ];
         let (token_logic_ref, intent_logic_ref) = (logic_keys[0].hash, logic_keys[1].hash);
         let mut nullifiers = BTreeSet::new();
-        let candidates: Vec<Candidate<Id, D::PublicKeys>> = intents
+        let candidates: Vec<Candidate<Id, D::PublicKeys>> = submissions
             .iter()
-            .filter_map(|intent| self.candidate(intent, token_logic_ref, intent_logic_ref))
+            .filter_map(|pooled| self.candidate(pooled, token_logic_ref, intent_logic_ref))
             // An action whose proofs do not verify makes the proof of the whole settlement fail.
             .filter(|candidate| {
                 candidate
@@ -130,12 +130,12 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         Ok(Some(Solution { partial, filled }))
     }
 
-    /// The candidate of a pooled partial transaction: an intent with a payload for the keys of the solver, else a partial
+    /// The candidate of a pooled submission: an intent with a payload for the keys of the solver, else a partial
     /// transaction with a fee payload for them. The solver skips the payloads of kinds of other logics, and the payloads
     /// that do not describe the actions.
     fn candidate<Id: Copy>(
         &self,
-        pooled: &PooledIntent<Id>,
+        pooled: &PooledSubmission<Id>,
         token_logic_ref: Fr,
         intent_logic_ref: Fr,
     ) -> Option<Candidate<Id, D::PublicKeys>> {

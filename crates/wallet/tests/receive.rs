@@ -10,7 +10,7 @@ use anoma_arm::Fr;
 use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::resource::Resource;
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
-use anoma_intent_pool::{IntentPool, MemoryIntentId, MemoryIntentPool};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId};
 use anoma_wallet::chain::{ExecutedAction, MemoryChainReader, PayloadBlob, PayloadKind};
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{
@@ -170,8 +170,8 @@ impl Setup {
 
     /// Puts the actions of the pooled intent in a new block, as the AnomaVerifier executes them: the nullifiers, the
     /// commitments, and the payload blobs that are never deleted.
-    async fn execute(&self, id: MemoryIntentId) -> anyhow::Result<()> {
-        let intents = self.wallet.parts().pool.intents().await?;
+    async fn execute(&self, id: MemorySubmissionId) -> anyhow::Result<()> {
+        let intents = self.wallet.parts().pool.submissions().await?;
         let intent = intents
             .into_iter()
             .find(|intent| intent.id == id)
@@ -255,7 +255,7 @@ async fn create_identity_takes_the_next_free_index_sends_nothing_and_keeps_no_ph
     );
     assert_eq!(setup.wallet.identities()?.len(), 2);
     assert_eq!(
-        setup.wallet.parts().pool.intents().await?,
+        setup.wallet.parts().pool.submissions().await?,
         [],
         "the pool has no intent"
     );
@@ -732,7 +732,7 @@ async fn transfer_with_too_little_gives_insufficient_funds_and_sends_nothing() -
         ),
         "{result:?}"
     );
-    assert_eq!(setup.wallet.parts().pool.intents().await?, []);
+    assert_eq!(setup.wallet.parts().pool.submissions().await?, []);
     assert_eq!(setup.balance(Some(0))?.unspent, 5);
     Ok(())
 }

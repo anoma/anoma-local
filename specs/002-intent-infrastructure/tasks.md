@@ -50,7 +50,7 @@ description: "Task list of the feature Intent Infrastructure"
 
 ### Names and glossary (D13)
 
-- [ ] T003 Rename `PooledIntent` to `PooledSubmission`, `IntentPool::intents` to `submissions`, `IntentPool::IntentId` to `SubmissionId` and `INTENT_KIND` to `SUBMISSION_KIND` in `crates/intent-pool`, `crates/nostr-intent-pool`, `crates/solver` and their tests, with no change of behaviour.
+- [X] T003 Rename `PooledIntent` to `PooledSubmission`, `IntentPool::intents` to `submissions`, `IntentPool::IntentId` to `SubmissionId` and `INTENT_KIND` to `SUBMISSION_KIND` in `crates/intent-pool`, `crates/nostr-intent-pool`, `crates/solver` and their tests, with no change of behaviour.
 - [ ] T004 [P] Update `CONTEXT.md` (D13): the intent pool holds **submissions**, and the glossary gets the submission, the open submission, the open keys, the fee payload, the solver announcement, the pool lifetime, the withdrawal token and the gas address, as `specs/002-intent-infrastructure/spec.md` (Key Entities) and research.md define them.
 
 ### Formats (D3, D4, D11, contracts/formats.md)

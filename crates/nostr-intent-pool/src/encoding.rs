@@ -1,4 +1,4 @@
-//! The bytes of a blob: the proved actions of one intent. A count or a length is 8 big-endian bytes, a flag or a
+//! The bytes of a blob: the proved actions of one submission. A count or a length is 8 big-endian bytes, a flag or a
 //! deletion criterion 1 byte, a field element 32 big-endian bytes, and a point its two coordinates, with the point at
 //! infinity as (0, 0).
 

@@ -111,7 +111,7 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
             },
         )
         .await?;
-    let pooled = sender.parts().pool.intents().await?;
+    let pooled = sender.parts().pool.submissions().await?;
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
     let solution = solver
         .solve(prover, &pooled, root)?

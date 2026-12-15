@@ -15,7 +15,7 @@ use anoma_integration_test::fixtures::{
     self, Party, belt, received, received_token, token, token_logic_ref,
 };
 use anoma_intent::FeePayload;
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledIntent};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledSubmission};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction};
 use anoma_prover::transaction;
 use anoma_solver::Solver;
@@ -76,7 +76,7 @@ async fn solve_takes_the_fee_with_its_surplus_action_and_the_chain_executes_the_
     let id = pool.submit(actions).await?;
 
     let solution = solver
-        .solve(prover, &pool.intents().await?, belt.root())?
+        .solve(prover, &pool.submissions().await?, belt.root())?
         .context("the solver takes no fee")?;
     assert_eq!(solution.filled, [id]);
     assert!(solution.partial.is_balanced());
@@ -129,7 +129,7 @@ fn solve_skips_a_partial_transaction_whose_delta_is_not_its_fee() -> anyhow::Res
             101,
             change,
         )?;
-        let pooled = [PooledIntent { id: name, actions }];
+        let pooled = [PooledSubmission { id: name, actions }];
         let solution = solver.solve(fixtures::circuit_prover(), &pooled, belt.root())?;
         assert!(solution.is_none(), "{name}: the solver takes the fee");
     }
@@ -157,7 +157,7 @@ fn solve_skips_a_fee_payload_for_another_solver() -> anyhow::Result<()> {
         101,
     )?;
 
-    let pooled = [PooledIntent {
+    let pooled = [PooledSubmission {
         id: "alice",
         actions,
     }];
@@ -238,9 +238,9 @@ fn move_with_fee_payload(
 /// The proved actions of a pooled partial transaction.
 async fn actions_of(
     pool: &MemoryIntentPool,
-    id: anoma_intent_pool::MemoryIntentId,
+    id: anoma_intent_pool::MemorySubmissionId,
 ) -> anyhow::Result<Vec<ProvedAction>> {
-    pool.intents()
+    pool.submissions()
         .await?
         .into_iter()
         .find(|pooled| pooled.id == id)

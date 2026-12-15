@@ -1,6 +1,6 @@
 [package]
 name = "anoma-nostr-intent-pool"
-description = "An intent pool on Nostr relays: each intent is an event that names a Blossom blob of its proved actions"
+description = "An intent pool on Nostr relays: each submission is an event that names a Blossom blob of its proved actions"
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
