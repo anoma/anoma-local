@@ -872,6 +872,54 @@ async fn scan_after_a_reorg_opens_again_an_intent_whose_fill_left_the_chain() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn transfer_spends_the_resources_of_an_unpublished_external_identity() -> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.wallet.create_identity(&setup.phrase)?;
+    setup.receive(&setup.published(0)?, apple(), 5, 1)?;
+    setup.wallet.scan().await?;
+    let created = setup
+        .wallet
+        .create_intent(0, tokens(apple(), 5), tokens(banana(), 3), None)
+        .await?;
+    let filling = setup.fill(created.pool_id).await?;
+    setup.wallet.scan().await?;
+    let to = setup.wallet.identifier_string(1).await?;
+
+    let sent = setup
+        .wallet
+        .transfer(
+            0,
+            &to,
+            banana(),
+            2,
+            Fee {
+                kind: banana(),
+                quantity: 1,
+            },
+        )
+        .await?;
+
+    let [proved] = setup
+        .actions(sent.pool_id)
+        .await?
+        .try_into()
+        .map_err(|actions: Vec<_>| anyhow::anyhow!("one action, got {}", actions.len()))?;
+    let owner = setup.unpublished(0)?;
+    assert_eq!(
+        proved.action.nullifiers().collect::<Vec<_>>(),
+        [filling.nullifier(owner.nullifier_key())?]
+    );
+    assert_eq!(
+        setup.balance(banana())?,
+        Balance {
+            reserved: 3,
+            ..Balance::default()
+        }
+    );
+    Ok(())
+}
+
 /// An intent pool whose submissions fail.
 struct FailingPool;
 

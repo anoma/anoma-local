@@ -61,8 +61,8 @@ struct ProvedIntent {
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
     /// Creates an intent of identity `from` that gives up `offer` for `want`, and puts it in the intent pool (FR-009,
     /// FR-025). The terms and the payload bind the next unpublished external identity of the current key event, which
-    /// also gets the change. The intent consumes the unspent resources of the published external identities of `from`
-    /// with the largest quantities first, or, with `alternative_to`, the offered resources of that open intent: the first of the two that settles voids
+    /// also gets the change. The intent consumes the unspent resources of `from` with the largest quantities first,
+    /// or, with `alternative_to`, the offered resources of that open intent: the first of the two that settles voids
     /// the other. The offered resources are reserved while the intent is open. The solver keeps what the offer gives
     /// beyond what the matched intents want.
     pub async fn create_intent(
@@ -191,9 +191,7 @@ fn plan_intent<T: StoreTx>(
         None => resources
             .into_iter()
             .filter(|record| {
-                record.owner.identity == from
-                    && record.owner.unpublished.is_none()
-                    && record.state == ResourceState::Unspent
+                record.owner.identity == from && record.state == ResourceState::Unspent
             })
             .collect(),
         Some(intent) => {

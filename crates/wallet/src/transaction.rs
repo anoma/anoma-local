@@ -243,10 +243,10 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
     }
 
     /// Sends `quantity` of `kind` from the identity `from` to the identifier string `to`, with the fee for the solver
-    /// (FR-007, FR-008, FR-013). The wallet resolves `to`, consumes the unspent resources of the published external
-    /// identities of `from` with the largest quantities first, creates the token for the current external identity of
-    /// `to` and the change for the latest external identity of `from`, and puts the partial transaction in the pool. The
-    /// consumed resources are reserved until the transaction settles or fails.
+    /// (FR-007, FR-008, FR-013). The wallet resolves `to`, consumes the unspent resources of the published and the
+    /// unpublished external identities of `from` with the largest quantities first, creates the token for the current
+    /// external identity of `to` and the change for the latest external identity of `from`, and puts the partial
+    /// transaction in the pool. The consumed resources are reserved until the transaction settles or fails.
     pub async fn transfer(
         &mut self,
         from: u32,
@@ -340,7 +340,7 @@ struct TransferPlan {
     change_owner: InternalIdentity,
 }
 
-/// Selects for each kind that the transfer needs the unspent resources of the published external identities of `from`.
+/// Selects for each kind that the transfer needs the unspent resources of `from`.
 fn plan_transfer<T: StoreTx>(
     tx: &mut T,
     from: u32,
@@ -359,11 +359,7 @@ fn plan_transfer<T: StoreTx>(
     let candidates = tx
         .resources()?
         .into_iter()
-        .filter(|record| {
-            record.owner.identity == from
-                && record.owner.unpublished.is_none()
-                && record.state == ResourceState::Unspent
-        })
+        .filter(|record| record.owner.identity == from && record.state == ResourceState::Unspent)
         .collect();
     let (selected, change) = select(candidates, &needs).map_err(Stop::Wallet)?;
     Ok(TransferPlan {
@@ -437,7 +433,7 @@ pub(crate) fn select(
     Ok((selected, change))
 }
 
-/// The spends of the resources of published external identities: the keys of the key event that owns each, and its
+/// The spends of the resources: the keys of the external identity that owns each, published or unpublished, and its
 /// path in the commitment tree that the store holds.
 pub(crate) fn spends<T: StoreTx>(
     tx: &T,
@@ -456,6 +452,13 @@ pub(crate) fn spends<T: StoreTx>(
             .ok_or(Stop::Wallet(Error::UnknownIdentity {
                 identity: record.owner.identity,
             }))?;
+        let owner = match record.owner.unpublished {
+            None => key_event.internal_identity.clone(),
+            Some(index) => key_event
+                .derivation_secret
+                .unpublished_identity(index)
+                .map_err(|error| Stop::Wallet(error.into()))?,
+        };
         let index = commitments
             .iter()
             .position(|commitment| *commitment == record.commitment)
@@ -464,7 +467,7 @@ pub(crate) fn spends<T: StoreTx>(
             }))?;
         spends.push(Spend {
             resource: record.resource,
-            owner: key_event.internal_identity.clone(),
+            owner,
             path: belt
                 .path(index)
                 .map_err(|error| Stop::Wallet(Error::prover(error)))?,
