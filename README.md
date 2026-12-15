@@ -78,6 +78,10 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 
 `just crates-groth16-verifier` writes the Solidity verifier of these keys to `contracts/src/Groth16Verifier.sol`. Pass another path as an argument to write it elsewhere. The verifier contains the Groth16 verifying key of the root circuit, so each change of the root circuit or of the keys needs a new verifier. A comment below its license identifier names the key hash of the root circuit, and `just groth16-verifier-check` checks that hash against the compiled root circuit. CI runs this check only for `main`, so the root circuit can change on `next` without a new setup. The committed verifier comes from a single-party setup on one machine: only that machine has the proving key, and it can make false proofs. Use it for tests only.
 
+## Deployment
+
+`just contracts-deploy <deployer> <rpc-url>` deploys `contracts/src/Groth16Verifier.sol` and the AnomaVerifier that calls it, with the keystore account `<deployer>`. `just contracts-simulate <rpc-url>` runs the same deployment without sending it. Both run `just groth16-verifier-check` first. The script deploys with CREATE2 through the deterministic deployment proxy, so the same verifier gives the same addresses on each chain. The Groth16 verifier stays if it is already deployed, and the script reverts if the AnomaVerifier is. A new root circuit or new keys give a new Groth16 verifier, and with it a new AnomaVerifier. The committed verifier is for tests only (see above), so a deployment with it is for tests only too.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE). The Poseidon2 contract in `contracts/vendor/` comes from the Privacy Boost protocol, under its own Apache-2.0 license.
