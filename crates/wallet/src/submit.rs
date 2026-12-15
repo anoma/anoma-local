@@ -2,8 +2,14 @@
 
 use std::future::Future;
 
+use alloy::contract::SolCallBuilder;
 use alloy::primitives::{B256, Bytes, U256};
+use alloy::providers::{DynProvider, Provider};
+use alloy::rpc::types::TransactionReceipt;
+use alloy::sol_types::SolCall;
 use anoma_bindings::deployments::HomeDeployment;
+use anoma_bindings::generated::p256_account::P256Account::{self, P256AccountErrors};
+use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
 use sha2::{Digest, Sha256};
 
 use crate::identity::{KeyEvent, SignedKeyEvent};
@@ -56,6 +62,125 @@ pub enum SubmitError {
     NoAccount,
     #[error("the home chain fails: {0}")]
     Transport(Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// A submitter to the home chain on an Ethereum RPC. Its provider signs with any funded account, which pays the gas
+/// (FR-027). It checks the key state of the account first, and decodes each revert of the account with the bindings.
+#[derive(Clone, Debug)]
+pub struct EthereumKeyEventSubmitter {
+    provider: DynProvider,
+    home: HomeDeployment,
+}
+
+impl EthereumKeyEventSubmitter {
+    /// A submitter with the provider of the home chain of `home`, whose signer pays the gas.
+    pub fn new(provider: DynProvider, home: HomeDeployment) -> Self {
+        Self { provider, home }
+    }
+}
+
+impl KeyEventSubmitter for EthereumKeyEventSubmitter {
+    type Error = SubmitError;
+
+    async fn submit(&self, signed: &SignedKeyEvent) -> Result<KeyEventSubmission, SubmitError> {
+        let chain_id = self.provider.get_chain_id().await.map_err(transport)?;
+        if signed.home_chain_id != chain_id {
+            return Err(SubmitError::WrongChain {
+                expected: signed.home_chain_id,
+                found: chain_id,
+            });
+        }
+        if self.home.chain_id != chain_id {
+            return Err(SubmitError::WrongChain {
+                expected: self.home.chain_id,
+                found: chain_id,
+            });
+        }
+        let sequence_number = signed.key_event.sequence_number;
+        let mut submission = KeyEventSubmission::default();
+        let code = self
+            .provider
+            .get_code_at(signed.identifier.0)
+            .await
+            .map_err(transport)?;
+        if code.is_empty() {
+            let inception = signed.inception.as_ref().ok_or(SubmitError::NoAccount)?;
+            if inception.identifier(&self.home) != signed.identifier {
+                return Err(SubmitError::InceptionMismatch);
+            }
+            let factory = P256AccountFactory::new(self.home.factory, self.provider.clone());
+            let create = factory.createAccount(
+                anoma_account::factory_external_identity(&inception.external_identity),
+                inception.next_key_digest,
+            );
+            let receipt = send(create, 0).await?;
+            submission.account_created = true;
+            submission.transactions.push(receipt.transaction_hash);
+        }
+
+        let account = P256Account::new(signed.identifier.0, self.provider.clone());
+        let key_state = account.getKeyState().call().await.map_err(transport)?;
+        if key_state.sequenceNumber >= U256::from(sequence_number) {
+            return Err(SubmitError::AlreadyApplied { sequence_number });
+        }
+        let key_event = &signed.key_event;
+        let rotate = account.rotate(
+            key_event.external_identity.clone(),
+            key_event.next_key_digest,
+            signed.signature.clone(),
+        );
+        let receipt = send(rotate, sequence_number).await?;
+        submission.transactions.push(receipt.transaction_hash);
+        Ok(submission)
+    }
+}
+
+/// Sends the call of a key event after a call that checks it, and waits for its receipt. A revert of the account is the
+/// error of the bindings, for key event `sequence_number`.
+async fn send<C: SolCall>(
+    call: SolCallBuilder<&DynProvider, C>,
+    sequence_number: u64,
+) -> Result<TransactionReceipt, SubmitError> {
+    call.call()
+        .await
+        .map_err(|error| revert(&error, sequence_number))?;
+    let receipt = call
+        .send()
+        .await
+        .map_err(|error| revert(&error, sequence_number))?
+        .get_receipt()
+        .await
+        .map_err(transport)?;
+    if !receipt.status() {
+        return Err(SubmitError::Transport(
+            format!(
+                "the transaction {} of key event {sequence_number} reverted",
+                receipt.transaction_hash
+            )
+            .into(),
+        ));
+    }
+    Ok(receipt)
+}
+
+/// The error of a revert of the account, or a transport error.
+fn revert(error: &alloy::contract::Error, sequence_number: u64) -> SubmitError {
+    match error.as_decoded_interface_error::<P256AccountErrors>() {
+        Some(P256AccountErrors::NextKeyMismatch(_)) => {
+            SubmitError::NextKeyMismatch { sequence_number }
+        }
+        Some(P256AccountErrors::InvalidRotationSignature(_)) => {
+            SubmitError::InvalidRotationSignature { sequence_number }
+        }
+        Some(P256AccountErrors::InvalidPublicKey(_)) => {
+            SubmitError::InvalidPublicKey { sequence_number }
+        }
+        _ => SubmitError::Transport(error.to_string().into()),
+    }
+}
+
+fn transport(error: impl std::error::Error + Send + Sync + 'static) -> SubmitError {
+    SubmitError::Transport(Box::new(error))
 }
 
 /// A submitter to a home chain in memory, with the checks of the factory and of `rotate` of the account.
