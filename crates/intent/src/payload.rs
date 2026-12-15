@@ -22,7 +22,7 @@ pub struct Offer {
 /// The fields of the intent that its terms do not fix, what the actions give up, the rcv sum that opens their delta,
 /// and the discovery public keys of the receiver of the resource that fills the terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Payload<A> {
+pub struct IntentPayload<A> {
     pub nonce: Fr,
     pub rand_seed: Fr,
     pub nullifier_key: NullifierKey,
@@ -46,7 +46,7 @@ pub enum Mismatch {
     FeeDelta,
 }
 
-impl<A: DiscoveryPublicKeys> Payload<A> {
+impl<A: DiscoveryPublicKeys> IntentPayload<A> {
     /// The fields in the order of the struct, the rcv sum as its low and high 128 bits, and the public keys of the
     /// receiver last.
     pub fn to_fields(&self) -> Vec<Fr> {
@@ -113,7 +113,7 @@ impl<A: DiscoveryPublicKeys> Payload<A> {
     }
 }
 
-impl<A> Payload<A> {
+impl<A> IntentPayload<A> {
     /// The intent of the payload, with `intent_logic_ref` as the key hash of the intent logic.
     pub fn intent(&self, intent_logic_ref: Fr) -> Resource {
         self.terms.intent(

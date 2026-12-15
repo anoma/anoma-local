@@ -5,13 +5,13 @@ use anoma_arm::kind::Kind;
 use anoma_arm::resource::NullifierKey;
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::{GrumpkinPublicKeys, GrumpkinSecretKeys};
-use anoma_intent::{Mismatch, Offer, Payload, Terms};
+use anoma_intent::{IntentPayload, Mismatch, Offer, Terms};
 use anoma_prover::action::{LogicProof, ProvedAction};
 use anoma_prover::circuit_prover::Proof;
 
 const INTENT_LOGIC_REF: u64 = 9;
 
-fn payload() -> Payload<GrumpkinPublicKeys> {
+fn payload() -> IntentPayload<GrumpkinPublicKeys> {
     let terms = Terms {
         want_logic_ref: Fr::from(1u64),
         want_label_ref: Fr::from(2u64),
@@ -21,7 +21,7 @@ fn payload() -> Payload<GrumpkinPublicKeys> {
         want_rand_seed: Fr::from(14u64),
     };
     let nullifier_key = NullifierKey(Fr::from(5u64));
-    Payload {
+    IntentPayload {
         nonce: Fr::from(6u64),
         rand_seed: Fr::from(7u64),
         nullifier_key,
@@ -38,7 +38,7 @@ fn payload() -> Payload<GrumpkinPublicKeys> {
 }
 
 /// The action that gives up `quantity` of the offered kind and creates the intent, with empty proofs.
-fn giving_action(payload: &Payload<GrumpkinPublicKeys>, quantity: u128) -> ProvedAction {
+fn giving_action(payload: &IntentPayload<GrumpkinPublicKeys>, quantity: u128) -> ProvedAction {
     let intent = payload.intent(Fr::from(INTENT_LOGIC_REF));
     let resource = |is_consumed, tag, logic_ref| ResourceInstance {
         is_consumed,
@@ -80,20 +80,26 @@ fn giving_action(payload: &Payload<GrumpkinPublicKeys>, quantity: u128) -> Prove
 fn from_fields_gives_the_payload_that_to_fields_encoded() {
     let payload = payload();
 
-    assert_eq!(Payload::from_fields(&payload.to_fields()), Some(payload));
+    assert_eq!(
+        IntentPayload::from_fields(&payload.to_fields()),
+        Some(payload)
+    );
 }
 
 #[test]
 fn from_fields_fails_on_an_extra_field() {
     let mut fields = payload().to_fields();
     assert!(
-        Payload::<GrumpkinPublicKeys>::from_fields(&fields).is_some(),
+        IntentPayload::<GrumpkinPublicKeys>::from_fields(&fields).is_some(),
         "the premise is that the encoding decodes"
     );
 
     fields.push(Fr::from(0u64));
 
-    assert_eq!(Payload::<GrumpkinPublicKeys>::from_fields(&fields), None);
+    assert_eq!(
+        IntentPayload::<GrumpkinPublicKeys>::from_fields(&fields),
+        None
+    );
 }
 
 #[test]

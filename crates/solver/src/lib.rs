@@ -13,7 +13,7 @@ use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::Discovery;
-use anoma_intent::{FeePayload, Payload};
+use anoma_intent::{FeePayload, IntentPayload};
 use anoma_intent_pool::PooledSubmission;
 use anoma_prover::PartialTransaction;
 use anoma_prover::action::{self, ActionWitness};
@@ -62,7 +62,7 @@ struct Candidate<Id, A> {
     id: Id,
     order: Order,
     /// The payload of an intent, which the solver fills; `None` for a partial transaction that leaves a fee.
-    intent: Option<Payload<A>>,
+    intent: Option<IntentPayload<A>>,
     partial: PartialTransaction,
 }
 
@@ -152,7 +152,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             .collect();
         let intent = plaintexts
             .iter()
-            .filter_map(|fields| Payload::<D::PublicKeys>::from_fields(fields))
+            .filter_map(|fields| IntentPayload::<D::PublicKeys>::from_fields(fields))
             .filter(|payload| {
                 payload.offer.logic_ref == token_logic_ref
                     && payload.terms.want_logic_ref == token_logic_ref
@@ -186,7 +186,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
     /// The action that consumes the intent and creates the resource of its terms for its receiver.
     fn fill(
         &self,
-        payload: &Payload<D::PublicKeys>,
+        payload: &IntentPayload<D::PublicKeys>,
         intent_logic_ref: Fr,
         commitment_tree_root: Fr,
     ) -> Result<ActionWitness, Error> {
@@ -261,7 +261,7 @@ fn has_fresh_nullifiers(partial: &PartialTransaction, seen: &mut BTreeSet<Fr>) -
 }
 
 /// The order of an intent: it gives the offer and wants the terms.
-fn order<A>(payload: &Payload<A>) -> Order {
+fn order<A>(payload: &IntentPayload<A>) -> Order {
     Order {
         give: KindRef {
             logic_ref: payload.offer.logic_ref,

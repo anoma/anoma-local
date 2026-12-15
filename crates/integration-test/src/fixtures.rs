@@ -10,7 +10,7 @@ use anoma_arm::resource::{NullifierKey, RESOURCE_FIELDS, Resource, created_nonce
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
-use anoma_intent::{IntentLogic, Offer, Payload, Terms};
+use anoma_intent::{IntentLogic, IntentPayload, Offer, Terms};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::CircuitProver;
 use anoma_prover::cli_prover::CliProver;
@@ -210,7 +210,7 @@ pub fn propose(
     solver: &GrumpkinPublicKeys,
     seed: u64,
 ) -> anyhow::Result<Vec<ProvedAction>> {
-    let payload = Payload {
+    let payload = IntentPayload {
         // The intent is the first created resource of an action that consumes only `token`.
         nonce: created_nonce(0, &[token.nullifier(owner.nullifier_key)?]),
         rand_seed: Fr::from(seed),
