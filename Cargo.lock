@@ -1084,6 +1084,7 @@ dependencies = [
  "anoma-prover",
  "anyhow",
  "ark-ec",
+ "sha2 0.11.1",
  "tokio",
 ]
 

@@ -14,7 +14,7 @@ mod event;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use anoma_intent_pool::{IntentPool, PooledSubmission, encoding};
+use anoma_intent_pool::{IntentPool, PooledSubmission, Submission};
 use anoma_prover::action::ProvedAction;
 use blossom_rs::BlossomClient;
 use nostr::event::{Event, EventId};
@@ -73,7 +73,7 @@ impl IntentPool for NostrIntentPool {
     /// Stores the actions in a blob, then publishes a submission event that names the blob.
     async fn submit(&mut self, actions: Vec<ProvedAction>) -> Result<EventId, Error> {
         let keys = Keys::generate();
-        let blob = encoding::to_bytes(&actions);
+        let blob = Submission::new(actions).to_blob();
         let blob_hash: [u8; 32] = Sha256::digest(&blob).into();
         blossom::client(&self.blossom_server, keys.clone())
             .upload(&blob, BLOB_TYPE)
@@ -172,6 +172,6 @@ impl NostrIntentPool {
             .download(&hex::encode(blob_hash))
             .await
             .ok()?;
-        encoding::from_bytes(&blob)
+        Submission::from_blob(&blob).map(|submission| submission.actions)
     }
 }

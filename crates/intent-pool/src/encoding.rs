@@ -1,6 +1,6 @@
-//! The bytes of a blob: the proved actions of one submission. A count or a length is 8 big-endian bytes, a flag or a
-//! deletion criterion 1 byte, a field element 32 big-endian bytes, and a point its two coordinates, with the point at
-//! infinity as (0, 0).
+//! The bytes of the proved actions of a submission, after the version byte of its blob. A count or a length is 8
+//! big-endian bytes, a flag or a deletion criterion 1 byte, a field element 32 big-endian bytes, and a point its two
+//! coordinates, with the point at infinity as (0, 0).
 
 use anoma_arm::action::{Action, ResourceInstance};
 use anoma_arm::app_data::{AppData, Blob, DeletionCriterion};
@@ -10,7 +10,7 @@ use anoma_prover::action::{LogicProof, ProvedAction};
 use anoma_prover::circuit_prover::{Proof, VerificationKey};
 use ark_ec::AffineRepr;
 
-pub fn to_bytes(actions: &[ProvedAction]) -> Vec<u8> {
+pub(crate) fn to_bytes(actions: &[ProvedAction]) -> Vec<u8> {
     let mut writer = Writer(Vec::new());
     writer.length(actions.len());
     for proved in actions {
@@ -24,7 +24,7 @@ pub fn to_bytes(actions: &[ProvedAction]) -> Vec<u8> {
 
 /// The actions of the bytes, if the bytes are exactly the encoding of actions: each field element is below the
 /// modulus, each flag and deletion criterion is 0 or 1, and each delta is a point of the curve.
-pub fn from_bytes(bytes: &[u8]) -> Option<Vec<ProvedAction>> {
+pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Vec<ProvedAction>> {
     let mut reader = Reader(bytes);
     let actions = reader.list(|reader| {
         Some(ProvedAction {

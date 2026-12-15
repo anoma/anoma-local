@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anoma_integration_test::pool::{RELAY_EVENT_LIMIT, blossom, false_blossom, relay};
 use anoma_intent_pool::testing::action;
-use anoma_intent_pool::{IntentPool, encoding};
+use anoma_intent_pool::{IntentPool, Submission};
 use anoma_nostr_intent_pool::{NostrIntentPool, SUBMISSION_KIND};
 use blossom_rs::{BlossomClient, Signer};
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
@@ -25,7 +25,11 @@ async fn submissions_lists_the_submissions_with_their_actions() -> anyhow::Resul
     let mut party = common::pool(&relay, &blossom).await?;
     let solver = common::pool(&relay, &blossom).await?;
     let actions = [vec![action(0)], vec![action(1), action(2)]];
-    let base64_length = encoding::to_bytes(&actions[0]).len().div_ceil(3) * 4;
+    let base64_length = Submission::new(actions[0].clone())
+        .to_blob()
+        .len()
+        .div_ceil(3)
+        * 4;
     assert!(
         base64_length > RELAY_EVENT_LIMIT,
         "one action in base64 is larger than the relay takes in an event"
@@ -69,7 +73,7 @@ async fn submit_signs_each_submission_with_a_new_key_and_names_only_the_blob_has
     );
     let authors: BTreeSet<_> = events.iter().map(|event| event.pubkey).collect();
     assert_eq!(authors.len(), ids.len(), "no two submissions share a key");
-    let blob_hash = hex::encode(Sha256::digest(encoding::to_bytes(&actions)));
+    let blob_hash = hex::encode(Sha256::digest(Submission::new(actions.clone()).to_blob()));
     for event in &events {
         assert_eq!(event.content, "");
         let tags: Vec<&str> = event.tags.iter().map(Tag::kind).collect();
@@ -101,7 +105,9 @@ async fn remove_withdraws_a_submission_of_this_pool_from_all_pools() -> anyhow::
 
     assert_eq!(listed(&solver).await?, [kept].into());
     assert_eq!(listed(&party).await?, [kept].into());
-    let blob_hash = hex::encode(Sha256::digest(encoding::to_bytes(&withdrawn_actions)));
+    let blob_hash = hex::encode(Sha256::digest(
+        Submission::new(withdrawn_actions.clone()).to_blob(),
+    ));
     let blob_store = BlossomClient::new(vec![blossom], Signer::generate());
     assert!(
         !blob_store
@@ -137,7 +143,7 @@ async fn submissions_skips_a_submission_that_a_deletion_request_on_another_relay
     let (keeping, deleting) = (relay().await?, relay().await?);
     let blossom = blossom().await?;
     let keys = Keys::generate();
-    let blob = encoding::to_bytes(&[action(0)]);
+    let blob = Submission::new(vec![action(0)]).to_blob();
     BlossomClient::new(vec![blossom.clone()], Signer::generate())
         .upload(&blob, "application/octet-stream")
         .await
@@ -224,7 +230,7 @@ async fn submissions_skips_an_expired_submission() -> anyhow::Result<()> {
 #[tokio::test]
 async fn submissions_skips_a_submission_whose_blob_does_not_have_its_hash() -> anyhow::Result<()> {
     let relay = relay().await?;
-    let blob = encoding::to_bytes(&[action(0)]);
+    let blob = Submission::new(vec![action(0)]).to_blob();
     let mut other_blob = blob.clone();
     other_blob.push(0);
     let blossom = false_blossom(other_blob.leak()).await?;

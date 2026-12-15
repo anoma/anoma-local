@@ -2,8 +2,9 @@
 //! pool in memory. A submission is the proved actions of an unbalanced partial transaction. A pool checks no proof and
 //! no payload; a solver checks what it takes.
 
-pub mod encoding;
+mod encoding;
 mod memory;
+mod submission;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -13,6 +14,7 @@ use std::future::Future;
 use anoma_prover::action::ProvedAction;
 
 pub use memory::{MemoryIntentPool, MemorySubmissionId};
+pub use submission::{SUBMISSION_VERSION, Submission};
 
 /// A submission in a pool: its id in the pool, and its proved actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
