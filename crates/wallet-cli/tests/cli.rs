@@ -3,6 +3,8 @@
 use std::process::{Command, Output};
 
 use alloy::primitives::{Address, B256};
+use anoma_arm::field::to_hex;
+use anoma_discovery::{DiscoveryPublicKeys, GrumpkinSecretKeys};
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{Identifier, KeyEvent, SignedKeyEvent};
 use anyhow::{Context, Result, ensure};
@@ -18,7 +20,7 @@ fn wallet(arguments: &[&str], environment: &[(&str, &str)]) -> Result<Output> {
 
 #[test]
 fn exits_with_the_code_of_the_contract() -> Result<()> {
-    let cases: [(&str, &[&str], i32); 12] = [
+    let cases: [(&str, &[&str], i32); 13] = [
         ("help", &["--help"], 0),
         ("version", &["--version"], 0),
         (
@@ -34,15 +36,20 @@ fn exits_with_the_code_of_the_contract() -> Result<()> {
         ),
         ("unknown option", &["--unknown"], 2),
         (
-            "blossom without relay",
-            &["--pool-blossom", "http://127.0.0.1:3000"],
+            "pool without blossom",
+            &["--pool", "ws://127.0.0.1:7777"],
+            2,
+        ),
+        (
+            "pool without relay",
+            &["--pool", "@http://127.0.0.1:3000"],
             2,
         ),
         (
             "lifetime not a number",
             &[
-                "--pool-relay",
-                "ws://127.0.0.1:7777",
+                "--pool",
+                "ws://127.0.0.1:7777@http://127.0.0.1:3000",
                 "--pool-lifetime",
                 "day",
             ],
@@ -116,28 +123,121 @@ fn help_names_each_global_option() -> Result<()> {
         "--rpc-url",
         "--home-rpc-url",
         "--deployment",
-        "--pool-relay",
-        "--pool-blossom",
+        "--pool",
         "--pool-lifetime",
         "--solver",
         "--json",
     ] {
         ensure!(help.contains(option), "the help does not name {option}");
     }
+    for option in ["--pool-relay", "--pool-blossom"] {
+        ensure!(!help.contains(option), "the help still names {option}");
+    }
     Ok(())
 }
 
 #[test]
-fn reads_the_relays_from_the_environment() -> Result<()> {
+fn reads_the_pools_and_the_solvers_from_the_environment() -> Result<()> {
     let output = wallet(
-        &["--pool-blossom", "http://127.0.0.1:3000"],
-        &[(
-            "ANOMA_POOL_RELAYS",
-            "ws://127.0.0.1:7777,ws://127.0.0.1:7778",
-        )],
+        &[],
+        &[
+            (
+                "ANOMA_POOLS",
+                "ws://127.0.0.1:7777,ws://127.0.0.1:7778@http://127.0.0.1:3000 \
+                 ws://127.0.0.1:7779@http://127.0.0.1:3001",
+            ),
+            ("ANOMA_SOLVER", &format!("{} {}", solver(), solver())),
+        ],
     )?;
     ensure!(output.status.code() == Some(0), "{output:?}");
+    let output = wallet(&[], &[("ANOMA_POOLS", "ws://127.0.0.1:7777")])?;
+    ensure!(
+        output.status.code() == Some(2),
+        "a pool without a Blossom server in the environment is a usage error: {output:?}"
+    );
     Ok(())
+}
+
+#[test]
+fn a_command_that_sends_a_submission_with_no_pool_or_no_solver_is_a_usage_error() -> Result<()> {
+    let store = Store::new()?;
+    let issuer = store.json(&["issuer", "new"])?;
+    let to = issuer["identifierString"]
+        .as_str()
+        .context("no identifier string in the JSON")?;
+    let kind = format!("{to}:5");
+    std::fs::write(store.path("other"), OTHER_PHRASE)?;
+    let other_file = store.path("other");
+    let resource = format!("0x{}", "0".repeat(63) + "1");
+    let commands: [&[&str]; 6] = [
+        &[
+            "transfer",
+            "--from",
+            "0",
+            "--to",
+            to,
+            "--kind",
+            to,
+            "--quantity",
+            "1",
+            "--fee",
+            "1",
+        ],
+        &[
+            "mint",
+            "--issuer",
+            "0",
+            "--to",
+            to,
+            "--quantity",
+            "5",
+            "--fee",
+            "1",
+        ],
+        &[
+            "intent", "new", "--from", "0", "--give", &kind, "--want", &kind,
+        ],
+        &["intent", "cancel", "3", "--fee", "1"],
+        &[
+            "rotate",
+            "0",
+            "--reason",
+            "theft",
+            "--phrase-file",
+            &other_file,
+        ],
+        &["move", "send", &resource, "--fee", "1"],
+    ];
+    let pool = ["--pool", "ws://127.0.0.1:7777@http://127.0.0.1:3000"];
+    let solver = solver();
+    let solver = ["--solver", solver.as_str()];
+    for command in commands {
+        for (name, options) in [("no pool", &solver[..]), ("no solver", &pool[..])] {
+            let output = store.run(&[options, command].concat())?;
+            ensure!(
+                output.status.code() == Some(2),
+                "{command:?} with {name}: expected exit code 2, got {output:?}"
+            );
+        }
+        // With a pool and a solver, the command gets past the usage check and fails on the next missing option.
+        let line = error_line(&store.run(&[&pool[..], &solver, command].concat())?)?;
+        ensure!(
+            line.contains("--pool-lifetime"),
+            "{command:?}: the error does not name --pool-lifetime: {line}"
+        );
+    }
+    Ok(())
+}
+
+/// The payload keys of a new solver, as `--solver` takes them: `0x` and the hexadecimal digits of each field element.
+fn solver() -> String {
+    let digits: String = GrumpkinSecretKeys::random()
+        .public_keys()
+        .to_fields()
+        .into_iter()
+        .map(|field| to_hex(field)[2..].to_owned())
+        .collect();
+    format!("0x{digits}")
 }
 
 /// A deployment file of the anvil chain, which is the home chain and the settlement chain.
@@ -392,10 +492,19 @@ fn mint_fails_with_one_line_that_names_the_missing_option() -> Result<()> {
         "--fee",
         "1",
     ];
-    let line = error_line(&store.run(&mint)?)?;
+    let line = error_line(
+        &store.run(
+            &[
+                &["--pool", "ws://127.0.0.1:7777@http://127.0.0.1:3000"][..],
+                &["--solver", solver().as_str()],
+                &mint,
+            ]
+            .concat(),
+        )?,
+    )?;
     ensure!(
-        line.contains("--pool-relay"),
-        "the error does not name --pool-relay: {line}"
+        line.contains("--pool-lifetime"),
+        "the error does not name --pool-lifetime: {line}"
     );
     for (name, arguments) in [
         ("quantity not a number", ["--quantity", "five"]),
@@ -516,56 +625,14 @@ fn an_error_is_one_line_that_names_the_item() -> Result<()> {
     store.json(&["identity", "new"])?;
     std::fs::write(store.path("other"), OTHER_PHRASE)?;
     let other_file = store.path("other");
-    let resource = format!("0x{}", "0".repeat(63) + "1");
-    let cases: [(&[&str], &str); 10] = [
+    let cases: [(&[&str], &str); 5] = [
         (&["identity", "show", "5"], "5"),
         (&["scan"], "--rpc-url"),
         (&["balance", "5"], "5"),
         (
-            &[
-                "transfer",
-                "--from",
-                "0",
-                "--to",
-                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000001",
-                "--kind",
-                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002",
-                "--quantity",
-                "1",
-                "--fee",
-                "1",
-            ],
-            "--pool-relay",
-        ),
-        (
-            &[
-                "intent",
-                "new",
-                "--from",
-                "0",
-                "--give",
-                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002:5",
-                "--want",
-                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000003:3",
-            ],
-            "--pool-relay",
-        ),
-        (
-            &[
-                "rotate",
-                "0",
-                "--reason",
-                "theft",
-                "--phrase-file",
-                &other_file,
-            ],
-            "--pool-relay",
-        ),
-        (
             &["identity", "follow", "0", "--phrase-file", &other_file],
             "identity 0",
         ),
-        (&["move", "send", &resource, "--fee", "1"], "--pool-relay"),
         (
             &[
                 "fee-policy",
@@ -577,7 +644,6 @@ fn an_error_is_one_line_that_names_the_item() -> Result<()> {
             ],
             "--rpc-url",
         ),
-        (&["intent", "cancel", "3", "--fee", "1"], "--pool-relay"),
     ];
     for (command, item) in cases {
         let line = error_line(&store.run(command)?)?;

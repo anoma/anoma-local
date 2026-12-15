@@ -22,7 +22,7 @@ use anoma_wallet::chain::{
 use anoma_wallet::identity::{Identifier, SignedKeyEvent};
 use anoma_wallet::resolver::{KeyStateReader, RpcKeyStateReader};
 use anoma_wallet::store::SqlCipherStore;
-use anoma_wallet::{SharedProver, SolverChoice, Wallet, WalletParts};
+use anoma_wallet::{SharedProver, SolverChoice, SolverRef, Wallet, WalletParts};
 
 use crate::{CliError, GlobalOptions};
 
@@ -142,18 +142,16 @@ pub enum Use {
     SendIfGiven,
 }
 
-/// Fails if an option of a command that sends a partial transaction is missing.
+/// Fails if an option of a command that sends a partial transaction is missing. For a command that always sends, the
+/// usage check of `main` has made sure of `--pool` and `--solver`.
 pub fn require_sending(global: &GlobalOptions) -> Result<(), PartError> {
-    if global.pool_relay.is_empty() {
-        return Err(PartError::Missing("--pool-relay"));
-    }
-    if global.pool_blossom.is_none() {
-        return Err(PartError::Missing("--pool-blossom"));
+    if global.pool.is_empty() {
+        return Err(PartError::Missing("--pool"));
     }
     if global.pool_lifetime.is_none() {
         return Err(PartError::Missing("--pool-lifetime"));
     }
-    if global.solver.is_none() {
+    if global.solver.is_empty() {
         return Err(PartError::Missing("--solver"));
     }
     if global.circuits.is_none() {
@@ -211,24 +209,20 @@ pub async fn wallet_parts(
             },
         },
     };
-    let pools = match (sending, &global.pool_blossom, global.pool_lifetime) {
-        (true, Some(blossom), Some(lifetime)) => {
-            let relays = global
-                .pool_relay
-                .iter()
-                .map(|relay| {
-                    relay
-                        .parse()
-                        .map_err(|error| format!("the relay {relay} is not a URL: {error}"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            vec![
-                NostrIntentPool::connect(&relays, blossom.clone(), Duration::from_secs(lifetime))
-                    .await?,
-            ]
+    let mut pools = Vec::new();
+    if let (true, Some(lifetime)) = (sending, global.pool_lifetime) {
+        for locator in &global.pool {
+            pools.push(
+                NostrIntentPool::connect(
+                    &locator.relays,
+                    locator.blossom_server.clone(),
+                    Duration::from_secs(lifetime),
+                )
+                .await
+                .map_err(|error| format!("cannot connect to the pool {locator}: {error}"))?,
+            );
         }
-        _ => Vec::new(),
-    };
+    }
     let prover: SharedProver = match (&global.circuits, require_sending(global)) {
         // A command that sends only if each option is given proves nothing without them.
         (_, Err(PartError::Missing(option))) if use_ == Use::SendIfGiven => {
@@ -258,13 +252,16 @@ pub async fn wallet_parts(
     })
 }
 
-/// The solvers of `--solver`, which a command that sends a submission needs.
+/// The solvers of `--solver`.
 pub fn solver_choice(global: &GlobalOptions) -> Result<SolverChoice, CliError> {
-    let keys = global
-        .solver
-        .as_deref()
-        .ok_or(PartError::Missing("--solver"))?;
-    Ok(SolverChoice::keys(solver_keys(keys)?))
+    Ok(SolverChoice {
+        solvers: global
+            .solver
+            .iter()
+            .map(|keys| Ok(SolverRef::Keys(solver_keys(keys)?)))
+            .collect::<Result<_, CliError>>()?,
+        open: false,
+    })
 }
 
 /// A provider of the RPC with no signer.

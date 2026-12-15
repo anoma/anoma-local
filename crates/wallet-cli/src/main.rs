@@ -13,6 +13,7 @@ use anoma_arm::Fr;
 use anoma_arm::field::{from_bytes, to_hex};
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, DeploymentFile, Deployments, HomeDeployment};
+use anoma_nostr_intent_pool::PoolLocator;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{ExternalIdentity, IdentifierString, SignedKeyEvent};
 use anoma_wallet::intents::Tokens;
@@ -26,6 +27,7 @@ use anoma_wallet::store::{
 use anoma_wallet::submit::{EthereumKeyEventSubmitter, KeyEventSubmitter};
 use anoma_wallet::transaction::{Fee, Move, SentMove, UnmovedReason, UnmovedResource};
 use anoma_wallet::{Error, TokenKind, Wallet};
+use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -78,36 +80,28 @@ struct GlobalOptions {
     #[arg(long, env = "ANOMA_DEPLOYMENT", value_name = "FILE")]
     deployment: Option<PathBuf>,
 
-    /// A Nostr relay of the intent pool.
+    /// A pool: its relays, separated by commas, then `@` and its Blossom server. Give it once for each pool.
     #[arg(
         long,
-        env = "ANOMA_POOL_RELAYS",
-        value_name = "URL",
-        value_delimiter = ','
+        env = "ANOMA_POOLS",
+        value_name = "RELAYS@BLOSSOM",
+        value_delimiter = ' '
     )]
-    pool_relay: Vec<String>,
+    pool: Vec<PoolLocator>,
 
-    /// The Blossom server of the intent pool.
-    #[arg(
-        long,
-        env = "ANOMA_POOL_BLOSSOM",
-        value_name = "URL",
-        requires = "pool_relay"
-    )]
-    pool_blossom: Option<String>,
-
-    /// How long the pool keeps each submission, in seconds.
+    /// How long each pool keeps each submission, in seconds.
     #[arg(
         long,
         env = "ANOMA_POOL_LIFETIME",
         value_name = "SECONDS",
-        requires = "pool_relay"
+        requires = "pool"
     )]
     pool_lifetime: Option<u64>,
 
-    /// The discovery key and the encryption key of the solver, in the hexadecimal form of `to_fields`.
-    #[arg(long, env = "ANOMA_SOLVER", value_name = "KEYS")]
-    solver: Option<String>,
+    /// The discovery key and the encryption key of a solver, in the hexadecimal form of `to_fields`. Give it once for
+    /// each solver.
+    #[arg(long, env = "ANOMA_SOLVER", value_name = "KEYS", value_delimiter = ' ')]
+    solver: Vec<String>,
 
     /// The directory of the compiled circuits, for the commands that prove.
     #[arg(long, env = "ANOMA_CIRCUITS", value_name = "DIR")]
@@ -285,6 +279,20 @@ impl FromStr for Commitment {
     }
 }
 
+impl Command {
+    /// Whether the command puts a submission in the pools.
+    fn sends_a_submission(&self) -> bool {
+        matches!(
+            self,
+            Self::Transfer { .. }
+                | Self::Mint { .. }
+                | Self::Intent(IntentCommand::New { .. } | IntentCommand::Cancel { .. })
+                | Self::Rotate { .. }
+                | Self::Move(MoveCommand::Send { .. })
+        )
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum IdentityCommand {
     /// Generates a phrase, shows it one time, and creates identity 0 in a new store.
@@ -376,6 +384,9 @@ fn main() -> ExitCode {
             Err(error) => fail(&error),
         };
     };
+    if command.sends_a_submission() {
+        check_sending(&cli.global);
+    }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => return fail(&error),
@@ -391,6 +402,23 @@ fn main() -> ExitCode {
         }
         Err(error) => fail(error.as_ref()),
     }
+}
+
+/// Exits with a usage error if a command that sends a submission has no pool or no solver.
+fn check_sending(global: &GlobalOptions) {
+    let missing = if global.pool.is_empty() {
+        "--pool"
+    } else if global.solver.is_empty() {
+        "--solver"
+    } else {
+        return;
+    };
+    Cli::command()
+        .error(
+            ErrorKind::MissingRequiredArgument,
+            format!("the command sends a submission: it needs {missing}"),
+        )
+        .exit()
 }
 
 /// Prints the error and its sources on one line of standard error, and gives the exit code of an error.
