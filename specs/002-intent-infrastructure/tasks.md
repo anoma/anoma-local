@@ -55,7 +55,7 @@ description: "Task list of the feature Intent Infrastructure"
 
 ### Formats (D3, D4, D11, contracts/formats.md)
 
-- [ ] T005 [P] Add the value `IntentPayload` to the hash domain in `crates/arm/src/hash.rs`, with a test of its value in `crates/arm/tests/vectors.rs`.
+- [X] T005 [P] Add the value `IntentPayload` to the hash domain in `crates/arm/src/hash.rs`, with a test of its value in `crates/arm/tests/vectors.rs`.
 - [ ] T006 [P] Write the tests of the deletion criterion in `crates/discovery/tests/discover.rs`: `Discovery::app_data` with `Immediately` gives blobs with `Immediately`, and with `Never` blobs with `Never`; `discover` reads both.
 - [ ] T007 Change `Discovery::app_data` in `crates/discovery/src/lib.rs` and `crates/discovery/src/grumpkin.rs` to take the deletion criterion (D11), and pass `Never` at each existing caller in `crates/solver/src/lib.rs`, `crates/integration-test/src/fixtures.rs` and `crates/integration-test/benches/execution_gas.rs`, so that the created resources for receivers keep their events.
 - [ ] T008 [P] Write the tests of the intent payload in `crates/intent/tests/payload.rs`, as `contracts/formats.md` (Intent payload, version 1) defines it: the payload round-trips with `data-model.md` Intent payload.fee as `None` and as a kind and a quantity; a tag of another version, a fee quantity of 0 with a nonzero kind, and a quantity at or above 2^128 are rejected; `check` accepts the delta of the offer plus the fee minus the intent, and rejects the delta without the fee and the delta with another fee.
