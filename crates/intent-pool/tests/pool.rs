@@ -72,6 +72,11 @@ async fn withdraw_with_a_receipt_of_another_pool_does_nothing() -> Result<(), Su
 }
 
 #[tokio::test]
+async fn withdraw_with_the_id_from_its_bytes_drops_the_submission() -> Result<(), SuiteError> {
+    testing::withdraw_with_the_id_from_its_bytes_drops_the_submission(&mut pools()).await
+}
+
+#[tokio::test]
 async fn announcements_gives_an_announcement_back() -> Result<(), SuiteError> {
     testing::announcements_gives_an_announcement_back(&mut pools()).await
 }

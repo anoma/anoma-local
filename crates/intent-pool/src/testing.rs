@@ -17,7 +17,7 @@ use anoma_prover::circuit_prover::{Proof, VerificationKey};
 use ark_ec::AffineRepr;
 
 use crate::{
-    ANNOUNCEMENT_VERSION, IntentPool, MinimumFee, SUBMISSION_VERSION, SolverAnnouncement,
+    ANNOUNCEMENT_VERSION, IntentPool, MinimumFee, Receipt, SUBMISSION_VERSION, SolverAnnouncement,
     Submission, SubmissionType,
 };
 
@@ -156,6 +156,26 @@ pub async fn withdraw_drops_the_submission_and_a_second_withdraw_does_nothing<P:
 
     pool.withdraw(&withdrawn).await?;
     assert_eq!(ids(&pool).await?, [kept.id]);
+    Ok(())
+}
+
+pub async fn withdraw_with_the_id_from_its_bytes_drops_the_submission<P: Pools>(
+    pools: &mut P,
+) -> Result<(), SuiteError> {
+    let mut pool = pools.pool(LIFETIME).await?;
+    let receipt = pool.submit(&submission(0)).await?;
+    assert_eq!(
+        P::Pool::id_from_bytes(&[]),
+        None,
+        "no bytes are no id of the pool"
+    );
+
+    let id = P::Pool::id_from_bytes(&P::Pool::id_to_bytes(&receipt.id))
+        .ok_or("the bytes of an id give no id")?;
+    assert_eq!(id, receipt.id);
+    pool.withdraw(&Receipt { id, ..receipt }).await?;
+
+    assert_eq!(ids(&pool).await?, []);
     Ok(())
 }
 

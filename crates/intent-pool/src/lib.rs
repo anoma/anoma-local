@@ -39,6 +39,12 @@ pub trait IntentPool {
     /// How long the pool keeps a submission or an announcement.
     fn lifetime(&self) -> Duration;
 
+    /// The id as bytes, as the wallet store keeps it in a receipt.
+    fn id_to_bytes(id: &Self::SubmissionId) -> Vec<u8>;
+
+    /// The id of the bytes that `id_to_bytes` gives, or `None` if they are no id of this pool.
+    fn id_from_bytes(bytes: &[u8]) -> Option<Self::SubmissionId>;
+
     /// Puts a submission in the pool. The receipt holds the withdrawal token, a secret of the creator.
     fn submit(
         &mut self,

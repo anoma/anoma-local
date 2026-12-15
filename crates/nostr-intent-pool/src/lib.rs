@@ -74,6 +74,14 @@ impl IntentPool for NostrIntentPool {
         self.lifetime
     }
 
+    fn id_to_bytes(id: &EventId) -> Vec<u8> {
+        id.as_bytes().to_vec()
+    }
+
+    fn id_from_bytes(bytes: &[u8]) -> Option<EventId> {
+        EventId::from_slice(bytes).ok()
+    }
+
     /// Stores the blob with a new key, then publishes a submission event of that key that names the blob. The secret key
     /// is the withdrawal token.
     async fn submit(&mut self, submission: &Submission) -> Result<Receipt<EventId>, Error> {

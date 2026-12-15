@@ -633,6 +633,14 @@ impl IntentPool for FailingPool {
         common::POOL_LIFETIME
     }
 
+    fn id_to_bytes(id: &MemorySubmissionId) -> Vec<u8> {
+        MemoryIntentPool::id_to_bytes(id)
+    }
+
+    fn id_from_bytes(bytes: &[u8]) -> Option<MemorySubmissionId> {
+        MemoryIntentPool::id_from_bytes(bytes)
+    }
+
     async fn submit(
         &mut self,
         _: &Submission,

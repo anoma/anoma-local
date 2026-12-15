@@ -115,6 +115,14 @@ impl IntentPool for CliPool {
         }
     }
 
+    fn id_to_bytes(id: &PoolId) -> Vec<u8> {
+        NostrIntentPool::id_to_bytes(id)
+    }
+
+    fn id_from_bytes(bytes: &[u8]) -> Option<PoolId> {
+        NostrIntentPool::id_from_bytes(bytes)
+    }
+
     async fn submit(&mut self, submission: &Submission) -> Result<Receipt<PoolId>, PartError> {
         match self {
             Self::Nostr(pool) => Ok(pool.submit(submission).await?),
