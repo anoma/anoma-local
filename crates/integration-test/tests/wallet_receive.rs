@@ -61,6 +61,7 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
             public_keys: solver_keys.public_keys(),
         },
         secret_keys: solver_keys,
+        earlier_keys: Vec::new(),
         open_keys: None,
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: vec![MinimumFee {

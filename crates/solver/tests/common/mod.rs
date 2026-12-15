@@ -39,6 +39,7 @@ pub fn solver(owner: &Party, owner_keys: &GrumpkinSecretKeys) -> anyhow::Result<
     Ok(Solver {
         discovery: GrumpkinDiscovery,
         secret_keys: GrumpkinSecretKeys::random(),
+        earlier_keys: Vec::new(),
         open_keys: None,
         matcher: CpSatMatcher,
         surplus_owner: SurplusOwner {

@@ -247,6 +247,7 @@ fn solver() -> Solver<GrumpkinDiscovery, CpSatMatcher> {
         },
         secret_keys: solver_keys,
         open_keys: None,
+        earlier_keys: Vec::new(),
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: Vec::new(),
     }

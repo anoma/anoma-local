@@ -41,7 +41,10 @@ pub enum Error {
 /// tokens that it trades, and its minimum fees.
 pub struct Solver<D: Discovery, M> {
     pub discovery: D,
+    /// The secret keys of the current key event of the identity of the solver.
     pub secret_keys: D::SecretKeys,
+    /// The secret keys of the earlier key events of the identity, which the solver also tries (D7).
+    pub earlier_keys: Vec<D::SecretKeys>,
     /// The open keys (D5), which the solver tries next to its own keys; `None` turns them off.
     pub open_keys: Option<D::SecretKeys>,
     pub matcher: M,
@@ -213,8 +216,8 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         Ok(candidate)
     }
 
-    /// The candidate of the actions with the first payload for the keys of the solver or for the open keys that
-    /// describes them: the intent payloads first, then the fee payloads. If no payload describes them, the reason is that
+    /// The candidate of the actions with the first payload for the keys of the solver, of its earlier key events or for
+    /// the open keys that describes them: the intent payloads first, then the fee payloads. If no payload describes them, the reason is that
     /// of the first payload.
     fn candidate(
         &self,
@@ -228,6 +231,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             .filter(|resource| !resource.is_consumed)
             .flat_map(|resource| {
                 std::iter::once(&self.secret_keys)
+                    .chain(&self.earlier_keys)
                     .chain(&self.open_keys)
                     .filter_map(|keys| self.discovery.discover(&resource.app_data, keys))
                     .flatten()
