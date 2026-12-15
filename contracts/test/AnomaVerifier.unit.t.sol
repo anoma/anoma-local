@@ -59,18 +59,19 @@ contract AnomaVerifierTest is Test {
             uint32(0),
             abi.encodePacked(uint32(1), uint8(0), uint32(1), "c")
         );
+        // Both resources have no external calls, so the digest has zero for their logic refs.
         uint256 digest = uint256(
             sha256(
                 abi.encode(
                     bytes32(0),
                     true,
                     action.resources[0].tag,
-                    _CONSUMED_LOGIC_REF,
+                    bytes32(0),
                     _emptyRoot,
                     uint256(sha256(consumedPayloads)) % 2 ** 253,
                     false,
                     created.tag,
-                    _CREATED_LOGIC_REF,
+                    bytes32(0),
                     bytes32(0),
                     uint256(sha256(createdPayloads)) % 2 ** 253
                 )
@@ -200,26 +201,46 @@ contract AnomaVerifierTest is Test {
         _verifier.execute(transaction);
     }
 
-    function test_execute_emits_the_tags_and_logic_refs_of_each_action_in_the_order_of_its_resources() public {
+    function test_execute_emits_the_tags_and_the_public_logic_refs_of_each_action_in_the_order_of_its_resources()
+        public
+    {
         IAnomaVerifier.Action memory action = _action(
             _consumed(_tag("first nullifier")), _created(_tag("commitment")), _consumed(_tag("second nullifier"))
         );
-        action.resources[2].logicRef = _CREATED_LOGIC_REF;
+        _reveal(action.resources[2], _CONSUMED_LOGIC_REF);
         bytes32[] memory nullifiers = new bytes32[](2);
         nullifiers[0] = action.resources[0].tag;
         nullifiers[1] = action.resources[2].tag;
         bytes32[] memory consumedLogicRefs = new bytes32[](2);
-        consumedLogicRefs[0] = _CONSUMED_LOGIC_REF;
-        consumedLogicRefs[1] = _CREATED_LOGIC_REF;
+        consumedLogicRefs[0] = bytes32(0);
+        consumedLogicRefs[1] = _CONSUMED_LOGIC_REF;
 
         vm.expectEmit(address(_verifier));
         emit IAnomaVerifier.ActionExecuted({
             nullifiers: nullifiers,
             consumedLogicRefs: consumedLogicRefs,
             commitments: _words(action.resources[1].tag),
-            createdLogicRefs: _words(_CREATED_LOGIC_REF)
+            createdLogicRefs: _words(bytes32(0))
         });
         _verifier.execute(_prove(_list(action)));
+    }
+
+    function test_execute_reverts_on_a_logic_ref_of_a_resource_without_external_calls() public {
+        IAnomaVerifier.Action memory action = _action(_tag("nullifier"), _tag("commitment"));
+        action.resources[1].logicRef = _CREATED_LOGIC_REF;
+        IAnomaVerifier.Transaction memory transaction = _prove(_list(action));
+
+        vm.expectRevert(abi.encodeWithSelector(AnomaVerifier.LogicRefRevealMismatch.selector, action.resources[1].tag));
+        _verifier.execute(transaction);
+    }
+
+    function test_execute_reverts_on_a_hidden_logic_ref_of_a_resource_with_external_calls() public {
+        IAnomaVerifier.Action memory action = _action(_tag("nullifier"), _tag("commitment"));
+        _reveal(action.resources[0], bytes32(0));
+        IAnomaVerifier.Transaction memory transaction = _prove(_list(action));
+
+        vm.expectRevert(abi.encodeWithSelector(AnomaVerifier.LogicRefRevealMismatch.selector, action.resources[0].tag));
+        _verifier.execute(transaction);
     }
 
     function test_execute_calls_the_forwarder_with_the_logic_ref_of_the_carrier_resource() public {
@@ -227,6 +248,7 @@ contract AnomaVerifierTest is Test {
         bytes memory output = abi.encode(uint256(1));
         IAnomaVerifier.Action memory action = _action(_tag("nullifier"), _tag("commitment"));
         action.resources[1].appData.externalPayload = _call(abi.encode(address(_forwarder), input, output));
+        action.resources[1].logicRef = _CREATED_LOGIC_REF;
 
         vm.expectCall(address(_forwarder), abi.encodeCall(IForwarder.forwardCall, (_CREATED_LOGIC_REF, input)));
         vm.expectEmit(address(_verifier));
@@ -238,6 +260,7 @@ contract AnomaVerifierTest is Test {
         IAnomaVerifier.Action memory action = _action(_tag("nullifier"), _tag("commitment"));
         bytes memory input = abi.encodeCall(IAnomaVerifier.isNullifierContained, (action.resources[0].tag));
         action.resources[0].appData.externalPayload = _call(abi.encode(address(_forwarder), input, abi.encode(true)));
+        action.resources[0].logicRef = _CONSUMED_LOGIC_REF;
 
         _verifier.execute(_prove(_list(action)));
     }
@@ -251,6 +274,7 @@ contract AnomaVerifierTest is Test {
         for (uint256 i = 0; i < inputs.length; ++i) {
             inputs[i] = abi.encodeCall(IAnomaVerifier.isNullifierContained, (_tag(vm.toString(i))));
             carriers[i].appData.externalPayload = _call(abi.encode(address(_forwarder), inputs[i], abi.encode(false)));
+            carriers[i].logicRef = _CREATED_LOGIC_REF;
         }
 
         vm.recordLogs();
@@ -273,6 +297,7 @@ contract AnomaVerifierTest is Test {
         bytes memory input = abi.encodeCall(IAnomaVerifier.isNullifierContained, (_tag("absent")));
         IAnomaVerifier.Action memory action = _action(_tag("nullifier"), _tag("commitment"));
         action.resources[1].appData.externalPayload = _call(abi.encode(address(_forwarder), input, expected));
+        action.resources[1].logicRef = _CREATED_LOGIC_REF;
         IAnomaVerifier.Transaction memory transaction = _prove(_list(action));
 
         vm.expectRevert(abi.encodeWithSelector(AnomaVerifier.ForwarderCallOutputMismatch.selector, expected, actual));
@@ -284,6 +309,7 @@ contract AnomaVerifierTest is Test {
         bytes memory input = abi.encodeCall(IAnomaVerifier.execute, (inner));
         IAnomaVerifier.Action memory action = _action(_tag("nullifier"), _tag("commitment"));
         action.resources[1].appData.externalPayload = _call(abi.encode(address(_forwarder), input, ""));
+        action.resources[1].logicRef = _CREATED_LOGIC_REF;
         IAnomaVerifier.Transaction memory transaction = _prove(_list(action));
 
         vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
@@ -328,12 +354,19 @@ contract AnomaVerifierTest is Test {
         action.resources[1] = _created(commitment);
     }
 
-    /// @dev A consumed resource that shows the root of the empty commitment tree.
+    /// @dev A consumed resource with no external calls, so with a hidden logic ref, that shows the root of the empty
+    /// commitment tree.
     function _consumed(bytes32 nullifier) internal view returns (IAnomaVerifier.Resource memory resource) {
         resource.isConsumed = true;
         resource.tag = nullifier;
-        resource.logicRef = _CONSUMED_LOGIC_REF;
         resource.commitmentTreeRoot = _emptyRoot;
+    }
+
+    /// @dev Gives the resource the logic ref and one forwarder call, which reads a nullifier that no transaction adds.
+    function _reveal(IAnomaVerifier.Resource memory resource, bytes32 logicRef) internal view {
+        bytes memory input = abi.encodeCall(IAnomaVerifier.isNullifierContained, (_tag("absent")));
+        resource.appData.externalPayload = _call(abi.encode(address(_forwarder), input, abi.encode(false)));
+        resource.logicRef = logicRef;
     }
 
     /// @dev Returns a transaction whose proof the mock verifier accepts for its action digest, bound to `_verifier`.
@@ -365,9 +398,9 @@ contract AnomaVerifierTest is Test {
         action.resources[2] = third;
     }
 
+    /// @dev A created resource with no external calls, so with a hidden logic ref.
     function _created(bytes32 commitment) internal pure returns (IAnomaVerifier.Resource memory resource) {
         resource.tag = commitment;
-        resource.logicRef = _CREATED_LOGIC_REF;
     }
 
     /// @dev The action digest, written apart from the contract's library.

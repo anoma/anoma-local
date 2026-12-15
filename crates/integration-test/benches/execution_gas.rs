@@ -12,7 +12,7 @@ use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
-use anoma_integration_test::chain::Chain;
+use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, token};
 use anoma_prover::action::{self, ActionWitness, Membership};
 use anoma_prover::transaction;
@@ -27,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
     let wrapper =
         fixtures::groth16_wrapper(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wrap-keys"))?;
     let work = TempDir::new()?;
-    let chain = Chain::deploy(&wrapper.keys, work.path()).await?;
+    let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let groth16_verifier = chain.verifier.GROTH16_VERIFIER().call().await?;
     let [alice, bob, issuer] = [1u64, 2, 1001].map(Party::new);
     let [alice_keys, bob_keys] = [(); 2].map(|()| GrumpkinSecretKeys::random());
@@ -212,7 +212,7 @@ fn discoverable(
 ) -> anyhow::Result<ActionWitness> {
     for created in witness.created_mut() {
         created.app_data =
-            GrumpkinDiscovery.app_data(&keys.address(), &created.resource.to_fields())?;
+            GrumpkinDiscovery.app_data(&keys.public_keys(), &created.resource.to_fields())?;
     }
     Ok(witness)
 }

@@ -1,8 +1,10 @@
 //! The intent resource: an ephemeral resource whose label is the hash of its terms. Its creator gives up what the
 //! action consumes; the action that consumes the intent must create the resource of its terms.
 
+mod fee_payload;
 mod payload;
 
+pub use fee_payload::{FEE_PAYLOAD_VERSION, FeePayload, FeePayloadError};
 pub use payload::{Mismatch, Offer, Payload};
 
 use std::sync::Arc;

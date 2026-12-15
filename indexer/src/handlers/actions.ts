@@ -57,11 +57,16 @@ indexer.onEvent(
   }
 );
 
-/** The logic ref at `index`; the verifier emits one logic ref for each tag. */
-function logicRef(logicRefs: readonly string[], index: number): string {
+/** The word that the verifier emits for the logic ref of a resource without external calls. */
+const HIDDEN_LOGIC_REF = `0x${"0".repeat(64)}`;
+
+/**
+ * The logic ref at `index`, or `undefined` if the resource hides it; the verifier emits one logic ref for each tag.
+ */
+function logicRef(logicRefs: readonly string[], index: number): string | undefined {
   const ref = logicRefs[index];
   if (ref === undefined) {
     throw new Error(`The ActionExecuted event has no logic ref for tag ${index}`);
   }
-  return ref;
+  return ref.toLowerCase() === HIDDEN_LOGIC_REF ? undefined : ref;
 }

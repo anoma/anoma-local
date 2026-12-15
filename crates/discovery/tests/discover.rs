@@ -1,6 +1,6 @@
 use anoma_arm::Fr;
 use anoma_discovery::{
-    Discovery, GrumpkinAddress, GrumpkinDiscovery, GrumpkinSecretKeys, ReceiverAddress,
+    Discovery, DiscoveryPublicKeys, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys,
 };
 
 fn plaintext() -> Vec<Fr> {
@@ -11,7 +11,7 @@ fn plaintext() -> Vec<Fr> {
 fn discover_gives_the_plaintext_to_the_receiver() -> anyhow::Result<()> {
     let keys = GrumpkinSecretKeys::random();
 
-    let app_data = GrumpkinDiscovery.app_data(&keys.address(), &plaintext())?;
+    let app_data = GrumpkinDiscovery.app_data(&keys.public_keys(), &plaintext())?;
 
     assert_eq!(
         GrumpkinDiscovery.discover(&app_data, &keys),
@@ -23,7 +23,7 @@ fn discover_gives_the_plaintext_to_the_receiver() -> anyhow::Result<()> {
 #[test]
 fn discover_finds_nothing_for_another_receiver() -> anyhow::Result<()> {
     let app_data =
-        GrumpkinDiscovery.app_data(&GrumpkinSecretKeys::random().address(), &plaintext())?;
+        GrumpkinDiscovery.app_data(&GrumpkinSecretKeys::random().public_keys(), &plaintext())?;
 
     assert_eq!(
         GrumpkinDiscovery.discover(&app_data, &GrumpkinSecretKeys::random()),
@@ -36,7 +36,7 @@ fn discover_finds_nothing_for_another_receiver() -> anyhow::Result<()> {
 fn discover_finds_no_plaintext_for_a_receiver_that_has_only_the_discovery_key() -> anyhow::Result<()>
 {
     let keys = GrumpkinSecretKeys::random();
-    let app_data = GrumpkinDiscovery.app_data(&keys.address(), &plaintext())?;
+    let app_data = GrumpkinDiscovery.app_data(&keys.public_keys(), &plaintext())?;
     let other = GrumpkinSecretKeys {
         encryption_key: GrumpkinSecretKeys::random().encryption_key,
         ..keys
@@ -50,24 +50,24 @@ fn discover_finds_no_plaintext_for_a_receiver_that_has_only_the_discovery_key() 
 }
 
 #[test]
-fn from_fields_gives_the_address_that_to_fields_encoded() {
-    let address = GrumpkinSecretKeys::random().address();
+fn from_fields_gives_the_public_keys_that_to_fields_encoded() {
+    let public_keys = GrumpkinSecretKeys::random().public_keys();
 
     assert_eq!(
-        GrumpkinAddress::from_fields(&address.to_fields()),
-        Some(address)
+        GrumpkinPublicKeys::from_fields(&public_keys.to_fields()),
+        Some(public_keys)
     );
 }
 
 #[test]
 fn from_fields_fails_on_an_extra_field() {
-    let mut fields = GrumpkinSecretKeys::random().address().to_fields();
+    let mut fields = GrumpkinSecretKeys::random().public_keys().to_fields();
     assert!(
-        GrumpkinAddress::from_fields(&fields).is_some(),
+        GrumpkinPublicKeys::from_fields(&fields).is_some(),
         "the premise is that the encoding decodes"
     );
 
     fields.push(Fr::from(0u64));
 
-    assert_eq!(GrumpkinAddress::from_fields(&fields), None);
+    assert_eq!(GrumpkinPublicKeys::from_fields(&fields), None);
 }

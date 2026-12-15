@@ -32,7 +32,8 @@ fn resource(resource: &ResourceInstance) -> IAnomaVerifier::Resource {
     IAnomaVerifier::Resource {
         isConsumed: resource.is_consumed,
         tag: word(resource.tag),
-        logicRef: word(resource.logic_ref),
+        // Zero unless the resource has external calls, as the contract requires.
+        logicRef: word(resource.public_logic_ref()),
         commitmentTreeRoot: word(resource.commitment_tree_root),
         appData: IAnomaVerifier::AppData {
             resourcePayload: blobs(&app_data.resource_payload),

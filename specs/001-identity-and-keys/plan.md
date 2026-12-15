@@ -23,10 +23,10 @@ The design in short (each decision is in [research.md](research.md)):
 
 **Primary Dependencies**:
 
-- In the workspace already: `alloy` 2.6.1, `p256` 0.14.0, `ark-ff`, `ark-ec`, `ark-bn254` and `ark-grumpkin` 0.6.0, `sha2`, `hmac`, `zeroize` 1.9.2, `bip39` 2.2.2 (in `Cargo.lock` through `nostr`), `tokio`, `thiserror`, `anyhow`, `serde`.
-- New: `bip0032` 0.2.2 for SLIP-0010 on P-256 (D5), `rusqlite` 0.43.0 with the feature `bundled-sqlcipher-vendored-openssl` (D10), `argon2` 0.6.0 (D10), and `clap` for the command-line wallet. `CARGO_NET_OFFLINE=true` is set in this environment, so the user must allow the first fetch.
+- In the workspace already: `alloy` 2.6.1, `p256` 0.14.0, `ark-ff`, `ark-ec`, `ark-bn254` and `ark-grumpkin` 0.6.0, `sha2`, `hmac`, `zeroize` 1.9.2, `bip39` 2.2.2 (in `Cargo.lock` through `nostr`), `base64` 0.22.1 (in `Cargo.lock`), `tokio`, `thiserror`, `anyhow`, `serde`.
+- New: `bip0032` 0.2.2 for SLIP-0010 on P-256 (D5), `rusqlite` 0.43.0 with the feature `bundled-sqlcipher-vendored-openssl` (D10), `argon2` 0.6.0 (D10), and `clap` 4.6.10 with the features `derive` and `env` and `rpassword` 7.5.5 for the command-line wallet (D16). `CARGO_NET_OFFLINE=true` is set in this environment, so the user must allow the first fetch. Each new crate goes into `[workspace.dependencies]` with the first crate that uses it, because cargo 1.100.1 warns on an unused workspace dependency.
 
-**Storage**: one SQLite file in WAL mode for each wallet, encrypted with SQLCipher (D10). The key state is in the `P256Account` on the home chain (D14).
+**Storage**: one SQLite file in WAL mode for each wallet, encrypted with SQLCipher (D10). The dev profile compiles `argon2` and `blake2` with `opt-level = 3`, so that Argon2id with 64 MiB does not slow the tests that open a store. The key state is in the `P256Account` on the home chain (D14).
 
 **Testing**: `cargo test` for unit and contract tests of each interface; `forge test` for the account and its factory; the end-to-end tests behind `slow-tests` on anvil, with the real prover and the Groth16 wrap. One end-to-end test runs two anvil chains: a home chain and a separate settlement chain (SC-014).
 
@@ -69,7 +69,7 @@ Re-check after Phase 1: the data model and the contracts add no mechanism and no
 ```text
 specs/001-identity-and-keys/
 ├── plan.md              # This file
-├── research.md          # D1 to D15
+├── research.md          # D1 to D16
 ├── data-model.md        # Entities, formats and state transitions
 ├── quickstart.md        # Validation scenarios for each user story
 ├── contracts/

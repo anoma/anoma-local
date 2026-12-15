@@ -102,7 +102,7 @@ The store is one SQLite file in WAL mode, encrypted with SQLCipher. A header fil
 | `intents` | intent ID, terms, the unpublished external identity of the receiver, offered resources, state | |
 | `transactions` | transaction ID, kind (`transfer`, `move`, `mint`), consumed and created resources, fee kind and fee quantity, the block of the settlement chain at which the wallet sent it, the time at which its pool entry expires, state | |
 | `fee_policies` | kind, fee quantity for a move of one resource | The user sets them (FR-013) |
-| `chain` | cursor (block number and log index), the commitments in order, the nullifiers that the wallet saw | For the `ChainReader` on an RPC (D9) |
+| `chain` | cursor (the next block and the hash of the block before it), the commitments in order with their block, the nullifiers that the wallet saw with their block | For the `ChainReader` on an RPC (D9); a reorg removes the events of the blocks that are no longer in the chain |
 
 ## State transitions
 

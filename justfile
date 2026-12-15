@@ -47,6 +47,14 @@ contracts-test *args: belt-ffi-build
 belt-ffi-build:
     cargo build --release -p anoma-belt-ffi
 
+# Write the gas snapshot of the account and its factory; the fuzz tests have no fixed gas
+contracts-gas-snapshot:
+    cd contracts && forge snapshot --match-contract '^P256Account(Factory)?Test$' --no-match-test '^testFuzz_'
+
+# Check the committed gas snapshot of the account and its factory
+contracts-gas-snapshot-check:
+    cd contracts && forge snapshot --check --match-contract '^P256Account(Factory)?Test$' --no-match-test '^testFuzz_'
+
 # Lint contracts: forge lint, then solhint for the rules that forge lint lacks
 contracts-lint:
     cd contracts && forge lint --deny notes
@@ -80,7 +88,7 @@ bindings-check: contracts-gen-bindings
     git diff --exit-code -- crates/bindings/src/generated/
 
 # Run every contract check that CI runs
-contracts-check: contracts-fmt-check contracts-lint contracts-static-analysis contracts-test
+contracts-check: contracts-fmt-check contracts-lint contracts-static-analysis contracts-test contracts-gas-snapshot-check
 
 # --- Circuits ---
 
@@ -226,19 +234,28 @@ circuits-check: circuits-fmt-check circuits-variants-check circuits-keys-check c
 
 # --- Crates ---
 
-# Install the OR-Tools C++ library for arm64 macOS, which the solver links
+# Install the OR-Tools C++ library for arm64 macOS or x86_64 Ubuntu 24.04, which the solver links
 crates-tooling:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -f "$ORTOOLS_PREFIX/include/ortools/sat/cp_model.h" ]; then exit 0; fi
-    if [ "$(uname -sm)" != "Darwin arm64" ]; then
-        echo "no OR-Tools archive for $(uname -sm); install OR-Tools {{ ortools_version }} and set ORTOOLS_PREFIX" >&2
-        exit 1
-    fi
-    archive="or-tools_arm64_macOS-26.2_cpp_v{{ ortools_version }}.tar.gz"
+    case "$(uname -sm)" in
+        "Darwin arm64")
+            archive="or-tools_arm64_macOS-26.2_cpp_v{{ ortools_version }}.tar.gz"
+            sha256="de0400a45939a66ee13cd8360c230e830fc5e03a6ed5a8a8b60f58a39e4a67bc"
+            ;;
+        "Linux x86_64")
+            archive="or-tools_amd64_ubuntu-24.04_cpp_v{{ ortools_version }}.tar.gz"
+            sha256="6f389320672cee00b78aacefb2bde33fef0bb988c3b2735573b9fffd1047fbda"
+            ;;
+        *)
+            echo "no OR-Tools archive for $(uname -sm); install OR-Tools {{ ortools_version }} and set ORTOOLS_PREFIX" >&2
+            exit 1
+            ;;
+    esac
     download=$(mktemp -d)
     curl -fsSL -o "$download/$archive" "https://github.com/google/or-tools/releases/download/v9.15/$archive"
-    echo "de0400a45939a66ee13cd8360c230e830fc5e03a6ed5a8a8b60f58a39e4a67bc  $download/$archive" | shasum -a 256 -c -
+    echo "$sha256  $download/$archive" | shasum -a 256 -c -
     mkdir -p "$ORTOOLS_PREFIX"
     tar -xzf "$download/$archive" -C "$ORTOOLS_PREFIX" --strip-components 1
 

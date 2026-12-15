@@ -4,14 +4,14 @@ use anoma_arm::delta::{ResourceDelta, unit_delta};
 use anoma_arm::kind::Kind;
 use anoma_arm::resource::NullifierKey;
 use anoma_arm::{Fr, Scalar};
-use anoma_discovery::{GrumpkinAddress, GrumpkinSecretKeys};
+use anoma_discovery::{GrumpkinPublicKeys, GrumpkinSecretKeys};
 use anoma_intent::{Mismatch, Offer, Payload, Terms};
 use anoma_prover::action::{LogicProof, ProvedAction};
 use anoma_prover::circuit_prover::Proof;
 
 const INTENT_LOGIC_REF: u64 = 9;
 
-fn payload() -> Payload<GrumpkinAddress> {
+fn payload() -> Payload<GrumpkinPublicKeys> {
     let terms = Terms {
         want_logic_ref: Fr::from(1u64),
         want_label_ref: Fr::from(2u64),
@@ -33,12 +33,12 @@ fn payload() -> Payload<GrumpkinAddress> {
         },
         // The largest rcv sum has a nonzero high limb.
         rcv_total: -Scalar::from(1u64),
-        receiver: GrumpkinSecretKeys::random().address(),
+        receiver: GrumpkinSecretKeys::random().public_keys(),
     }
 }
 
 /// The action that gives up `quantity` of the offered kind and creates the intent, with empty proofs.
-fn giving_action(payload: &Payload<GrumpkinAddress>, quantity: u128) -> ProvedAction {
+fn giving_action(payload: &Payload<GrumpkinPublicKeys>, quantity: u128) -> ProvedAction {
     let intent = payload.intent(Fr::from(INTENT_LOGIC_REF));
     let resource = |is_consumed, tag, logic_ref| ResourceInstance {
         is_consumed,
@@ -87,13 +87,13 @@ fn from_fields_gives_the_payload_that_to_fields_encoded() {
 fn from_fields_fails_on_an_extra_field() {
     let mut fields = payload().to_fields();
     assert!(
-        Payload::<GrumpkinAddress>::from_fields(&fields).is_some(),
+        Payload::<GrumpkinPublicKeys>::from_fields(&fields).is_some(),
         "the premise is that the encoding decodes"
     );
 
     fields.push(Fr::from(0u64));
 
-    assert_eq!(Payload::<GrumpkinAddress>::from_fields(&fields), None);
+    assert_eq!(Payload::<GrumpkinPublicKeys>::from_fields(&fields), None);
 }
 
 #[test]

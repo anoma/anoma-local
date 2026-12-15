@@ -16,12 +16,16 @@ Reads the key events of an identifier on the home chain.
 pub trait KeyStateReader {
     type Error: std::error::Error + Send + Sync + 'static;
 
+    /// The chain ID of the chain that the reader reads, which `Wallet::create` and `Wallet::open` compare with the
+    /// home deployment.
+    async fn chain_id(&self) -> Result<u64, Self::Error>;
+
     /// The key events of the account at `identifier` on the home chain, in order; empty if the account has no code.
     async fn key_events(&self, identifier: Identifier) -> Result<Vec<SignedKeyEvent>, Self::Error>;
 }
 ```
 
-- Implementations: `RpcKeyStateReader` (any RPC of the home chain: `eth_getLogs` of `KeyStateSet` with the account address, from the deployment block of the factory), `MemoryKeyStateReader` for unit tests.
+- Implementations: `RpcKeyStateReader::new(provider, from_block, block_range)` (any RPC of the home chain: `eth_getLogs` of `KeyStateSet` with the account address, from `from_block`, the deployment block of the factory, in ranges of at most `block_range` blocks; it reads no event of an address with no code), `MemoryKeyStateReader` for unit tests. The deployment file has no deployment block of the factory, so the command-line wallet reads from block 0.
 - Errors: `WrongChain` if the chain ID of the RPC is not the home chain; transport errors. On an error, the resolver does not use the inception of the identifier string.
 - Guarantee: it returns the key events as the chain has them. It does not check them; the resolver does (data-model, Key state).
 - Contract tests: an address with no code gives no key event; a created account gives its inception; a rotated account gives each key event in order; a key event with a changed field fails the check of the resolver.
@@ -52,8 +56,23 @@ Gives the events of the AnomaVerifier that the wallet needs to find its resource
 pub trait ChainReader {
     type Error: std::error::Error + Send + Sync + 'static;
 
+    /// The chain ID of the chain that the reader reads, which `Wallet::create` and `Wallet::open` compare with the
+    /// settlement deployment.
+    async fn chain_id(&self) -> Result<u64, Self::Error>;
+
     /// The events after `cursor`, in chain order, and the cursor after them.
-    async fn read(&self, cursor: ChainCursor) -> Result<ChainUpdate, Self::Error>;
+    async fn read(&self, cursor: ChainCursor) -> Result<ChainUpdate, ReadError<Self::Error>>;
+}
+
+/// The next block to read, and the hash of the block before it; `None` before the first read.
+pub struct ChainCursor {
+    pub next_block: u64,
+    pub last_block_hash: Option<B256>,
+}
+
+pub enum ReadError<E> {
+    Reorged,
+    Reader(E),
 }
 
 pub struct ChainUpdate {
@@ -65,9 +84,9 @@ pub struct ChainUpdate {
 }
 ```
 
-- Implementations: `RpcChainReader` (`eth_getLogs` of `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` over block ranges, from the deployment block, on the settlement chain); `MemoryChainReader` for unit tests. A later feature on sync adds an implementation that does not need every event.
+- Implementations: `RpcChainReader::new(provider, verifier, block_range)` (`eth_getLogs` of `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` in ranges of at most `block_range` blocks, from the deployment block, on the settlement chain; if the hash of the last block of a range changes during the request, it gives no events and keeps the cursor); `MemoryChainReader` for unit tests. A later feature on sync adds an implementation that does not need every event.
 - Guarantees: the events come in chain order, with no gap and no repeat between two reads; the wallet keeps the commitment tree with `anoma_arm::belt::Belt` and asks no single path or nullifier, so the provider learns no resource of the user (constitution III).
-- Reorgs: the cursor holds the hash of its block. If that block is no longer in the chain, `read` returns `Reorged`, and the wallet reads again from the last block that it saw as final.
+- Reorgs: the cursor holds the hash of the block before it. If that block is no longer in the chain, `read` returns `ReadError::Reorged`, and the wallet removes the chain events from its store and reads again from the deployment block (research D9).
 - Contract tests: two reads with the cursor of the first give the events of one read; a reorg gives `Reorged`.
 
 ## WalletStore
@@ -77,12 +96,20 @@ Keeps the data of the wallet on the device (data-model, Wallet store).
 ```rust
 pub trait WalletStore {
     type Error: std::error::Error + Send + Sync + 'static;
+    type Tx<'a>: StoreTx<Error = Self::Error> where Self: 'a;
 
-    /// Runs `change` on the store, and keeps all of its writes or none.
-    fn transaction<T>(&mut self, change: impl FnOnce(&mut Self::Tx<'_>) -> Result<T, Self::Error>)
-        -> Result<T, Self::Error>;
-    // Reads and writes of identities, key events, unpublished identities, resources, intents,
-    // transactions, fee policies and the chain state, as data-model lists them.
+    /// Runs `change` on the store, and keeps all of its writes or none: none if it returns an error. The error of
+    /// `change` can be an error of the caller that holds the store error.
+    fn transaction<T, E: From<Self::Error>>(&mut self, change: impl FnOnce(&mut Self::Tx<'_>) -> Result<T, E>)
+        -> Result<T, E>;
+}
+
+/// The reads and writes of a transaction. Each `put` inserts a record or replaces the record with the same key.
+pub trait StoreTx {
+    // settings, set_settings; identities, put_identity; key_events, put_key_event; unpublished_identities,
+    // put_unpublished_identity; resources, put_resource; intents, put_intent; transactions, put_transaction;
+    // fee_policies, put_fee_policy; chain_cursor, set_chain_cursor, commitments, nullifiers, add_chain_events and
+    // revert_chain_events, for the tables of data-model.
 }
 ```
 

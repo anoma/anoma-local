@@ -6,7 +6,7 @@ use anoma_arm::Fr;
 use anoma_arm::app_data::{AppData, Blob, DeletionCriterion};
 
 use crate::encryption::{self, Ciphertext, PublicKey, SecretKey};
-use crate::{Discovery, ReceiverAddress};
+use crate::{Discovery, DiscoveryPublicKeys};
 
 /// The discovery with ECIES on Grumpkin. The app data has two blobs: a discovery payload, an empty message whose tag
 /// only the discovery key of the receiver checks, and the plaintext, encrypted to its encryption key. A receiver finds
@@ -16,7 +16,7 @@ pub struct GrumpkinDiscovery;
 
 /// The public keys of a receiver: one finds its resources, the other reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GrumpkinAddress {
+pub struct GrumpkinPublicKeys {
     pub discovery_key: PublicKey,
     pub encryption_key: PublicKey,
 }
@@ -29,22 +29,26 @@ pub struct GrumpkinSecretKeys {
 }
 
 impl Discovery for GrumpkinDiscovery {
-    type Address = GrumpkinAddress;
+    type PublicKeys = GrumpkinPublicKeys;
     type SecretKeys = GrumpkinSecretKeys;
     type Error = Infallible;
 
-    fn address(&self, secret_keys: &GrumpkinSecretKeys) -> GrumpkinAddress {
-        secret_keys.address()
+    fn public_keys(&self, secret_keys: &GrumpkinSecretKeys) -> GrumpkinPublicKeys {
+        secret_keys.public_keys()
     }
 
-    fn app_data(&self, address: &GrumpkinAddress, plaintext: &[Fr]) -> Result<AppData, Infallible> {
+    fn app_data(
+        &self,
+        public_keys: &GrumpkinPublicKeys,
+        plaintext: &[Fr],
+    ) -> Result<AppData, Infallible> {
         let blob = |message: &[Fr], receiver: &PublicKey| Blob {
             deletion_criterion: DeletionCriterion::Never,
             bytes: encryption::encrypt(message, receiver, &SecretKey::random()).to_bytes(),
         };
         Ok(AppData {
-            resource_payload: vec![blob(plaintext, &address.encryption_key)],
-            discovery_payload: vec![blob(&[], &address.discovery_key)],
+            resource_payload: vec![blob(plaintext, &public_keys.encryption_key)],
+            discovery_payload: vec![blob(&[], &public_keys.discovery_key)],
             ..AppData::default()
         })
     }
@@ -67,7 +71,7 @@ impl Discovery for GrumpkinDiscovery {
     }
 }
 
-impl ReceiverAddress for GrumpkinAddress {
+impl DiscoveryPublicKeys for GrumpkinPublicKeys {
     /// The coordinates of the discovery key, then the coordinates of the encryption key.
     fn to_fields(&self) -> Vec<Fr> {
         [
@@ -96,8 +100,8 @@ impl GrumpkinSecretKeys {
         }
     }
 
-    pub fn address(&self) -> GrumpkinAddress {
-        GrumpkinAddress {
+    pub fn public_keys(&self) -> GrumpkinPublicKeys {
+        GrumpkinPublicKeys {
             discovery_key: self.discovery_key.public_key(),
             encryption_key: self.encryption_key.public_key(),
         }

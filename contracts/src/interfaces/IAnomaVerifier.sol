@@ -31,7 +31,8 @@ interface IAnomaVerifier {
     /// @notice The public data of one resource of an action.
     /// @param isConsumed Whether the action consumes or creates the resource.
     /// @param tag The nullifier of a consumed resource or the commitment of a created resource.
-    /// @param logicRef The hash of the verifying key of the resource logic.
+    /// @param logicRef The hash of the verifying key of the resource logic if the resource has external calls, else
+    /// zero. So the chain sees only the logics that make forwarder calls.
     /// @param commitmentTreeRoot The historical commitment tree root that the membership proof of a consumed resource
     /// uses, or zero for a created resource.
     /// @param appData The application data of the resource.
@@ -70,9 +71,11 @@ interface IAnomaVerifier {
 
     /// @notice Emitted when an action is executed.
     /// @param nullifiers The nullifiers of the consumed resources, in the order of the action.
-    /// @param consumedLogicRefs The logic references of the consumed resources, in the same order.
+    /// @param consumedLogicRefs The logic references of the consumed resources, in the same order; zero for a resource
+    /// without external calls.
     /// @param commitments The commitments of the created resources, in the order of the action.
-    /// @param createdLogicRefs The logic references of the created resources, in the same order.
+    /// @param createdLogicRefs The logic references of the created resources, in the same order; zero for a resource
+    /// without external calls.
     event ActionExecuted(
         bytes32[] nullifiers, bytes32[] consumedLogicRefs, bytes32[] commitments, bytes32[] createdLogicRefs
     );

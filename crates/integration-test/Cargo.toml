@@ -30,6 +30,11 @@ toml = { workspace = true }
 
 [dev-dependencies]
 anoma-account = { workspace = true }
+anoma-intent-pool = { workspace = true }
+anoma-solver = { workspace = true }
+anoma-wallet = { workspace = true, features = ["testing"] }
+ark-ff = { workspace = true }
+rand_core = { workspace = true }
 tokio = { workspace = true }
 
 [[bench]]

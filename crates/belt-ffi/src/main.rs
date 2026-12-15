@@ -1,7 +1,7 @@
-//! Runs the `Belt` of `anoma-arm` for the differential contract tests: `anoma-belt-ffi <command> <input>`.
+//! Runs the `Belt` of `anoma-arm` for the differential contract tests: `anoma-belt-ffi <command> <input>...`.
 //!
 //! The input and the output are ABI encodings in hexadecimal with a `0x` prefix, as `vm.toString` writes them and
-//! `vm.ffi` reads them:
+//! `vm.ffi` reads them. The input can come in parts, which this joins, because Linux limits one argument to 128 KiB:
 //! - `roots (bytes32[] leaves, uint256[] appendSizes)` gives `bytes32[]`, the root after each append.
 //! - `path (bytes32[] leaves, uint256 index)` gives `(bytes32[] siblings, bool[] isLeft)`, from the leaf up.
 
@@ -14,9 +14,10 @@ use anyhow::{Context, bail, ensure};
 
 fn main() -> anyhow::Result<()> {
     let mut arguments = std::env::args().skip(1);
-    let (Some(command), Some(input), None) = (arguments.next(), arguments.next(), arguments.next())
-    else {
-        bail!("usage: anoma-belt-ffi <roots|path> <hex input>");
+    let command = arguments.next();
+    let input: String = arguments.collect();
+    let (Some(command), false) = (command, input.is_empty()) else {
+        bail!("usage: anoma-belt-ffi <roots|path> <hex input>...");
     };
     let input = hex::decode(&input).context("the input is not hexadecimal")?;
     let output = match command.as_str() {

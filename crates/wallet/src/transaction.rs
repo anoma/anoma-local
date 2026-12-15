@@ -1,0 +1,527 @@
+//! The transfers and moves of the wallet, as partial transactions that leave a fee (D8). The device makes only the leaf
+//! proofs of each action: the compliance proof and the logic proofs. The solver makes the step, root and wrap proofs
+//! (constitution IV).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use alloy::primitives::U256;
+use anoma_arm::action::MAX_RESOURCES;
+use anoma_arm::belt::{Belt, MembershipPath};
+use anoma_arm::resource::Resource;
+use anoma_arm::{Fr, Scalar};
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
+use anoma_intent::FeePayload;
+use anoma_intent_pool::IntentPool;
+use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
+use anoma_prover::circuit_prover::{
+    CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
+};
+use anoma_prover::resource_logic::ResourceLogic;
+use anoma_token::TokenLogic;
+use ark_ff::UniformRand;
+use rand_core::OsRng;
+
+use crate::chain::{ChainCursor, ChainReader};
+use crate::identity::{ExternalIdentity, IdentifierString, InternalIdentity};
+use crate::resolver::KeyStateReader;
+use crate::store::{
+    KeyEventState, ResourceRecord, ResourceState, StoreTx, TransactionKind, TransactionRecord,
+    TransactionState, WalletStore,
+};
+use crate::{Error, Stop, TokenKind, Wallet, transact};
+
+/// A token of the wallet that a partial transaction consumes, and what opens it.
+#[derive(Clone, Debug)]
+pub struct Spend {
+    pub resource: Resource,
+    /// The keys of the external identity that owns the token: its owner key signs the action, and its nullifier key
+    /// opens the token.
+    pub owner: InternalIdentity,
+    /// The path of the commitment of the token in the commitment tree.
+    pub path: MembershipPath,
+}
+
+/// A token that a partial transaction creates, and the public keys with which its receiver finds it.
+#[derive(Clone, Copy, Debug)]
+pub struct Output {
+    pub resource: Resource,
+    pub receiver: GrumpkinPublicKeys,
+}
+
+/// The kind and the quantity of the fee that a partial transaction leaves for the solver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fee {
+    pub kind: TokenKind,
+    pub quantity: u128,
+}
+
+/// A partial transaction that the device proved, and that leaves a fee.
+#[derive(Clone, Debug)]
+pub struct PartialWithFee {
+    /// The actions with their leaf proofs, as the pool gets them.
+    pub actions: Vec<ProvedAction>,
+    /// The fee payload that the first created resource carries for the solver.
+    pub fee: FeePayload,
+    /// The created resources with the nonces of the action, in the order of the outputs.
+    pub created: Vec<Resource>,
+    /// The nullifiers of the consumed resources, in the order of the spends.
+    pub nullifiers: Vec<Fr>,
+}
+
+/// The quantities of a kind, apart for each state of its resources (data-model, Resource).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Balance {
+    pub unspent: u128,
+    /// An open intent, a move or a transfer consumes them.
+    pub reserved: u128,
+    pub spent: u128,
+    /// Another transaction put their nullifiers on chain.
+    pub spent_by_other: u128,
+}
+
+/// A transfer that the wallet put in the intent pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentTransfer<I> {
+    /// The ID of the transaction in the wallet store.
+    pub transaction: u64,
+    /// The ID of the partial transaction in the intent pool.
+    pub pool_id: I,
+    /// The commitments of the created resources: the token for the receiver, then the change.
+    pub created: Vec<Fr>,
+}
+
+/// Proves on the device one action that consumes the spends and creates the outputs, in this order. The quantity of
+/// each kind that the spends consume must be the quantity that the outputs create, plus the fee for the kind of the
+/// fee. Each created resource carries a discovery payload for its receiver, and the first also carries the fee payload
+/// for `solver`.
+pub fn prove_with_fee(
+    prover: &(dyn CircuitProver + Send + Sync),
+    spends: &[Spend],
+    outputs: &[Output],
+    fee: Fee,
+    solver: &GrumpkinPublicKeys,
+) -> Result<PartialWithFee, Error> {
+    check_balance(spends, outputs, fee)?;
+    if outputs.is_empty() {
+        return Err(Error::NoCreatedResource);
+    }
+    let rcv = Scalar::rand(&mut OsRng);
+    let created_logic: Arc<dyn ResourceLogic> = Arc::new(TokenLogic::default());
+    let resources =
+        spends
+            .iter()
+            .map(|spend| {
+                let logic: Arc<dyn ResourceLogic> = Arc::new(TokenLogic {
+                    signer: Some(Arc::new(spend.owner.owner_signing_key().clone())),
+                });
+                ResourceWitness::consumed(
+                    spend.resource,
+                    logic,
+                    spend.owner.nullifier_key(),
+                    Membership::Persistent(spend.path.clone()),
+                )
+            })
+            .chain(outputs.iter().map(|output| {
+                ResourceWitness::created(output.resource, Arc::clone(&created_logic))
+            }))
+            .collect();
+    let mut witness = ActionWitness::new(resources, rcv).map_err(Error::prover)?;
+    let payload = FeePayload {
+        logic_ref: fee.kind.logic_ref,
+        label_ref: fee.kind.label_ref,
+        quantity: fee.quantity,
+        rcv_total: rcv,
+    };
+    for (index, (created, output)) in witness.created_mut().zip(outputs).enumerate() {
+        created.app_data = GrumpkinDiscovery
+            .app_data(&output.receiver, &created.resource.to_fields())
+            .map_err(Error::discovery)?;
+        if index == 0 {
+            payload
+                .add_to(&mut created.app_data, &GrumpkinDiscovery, solver)
+                .map_err(Error::discovery)?;
+        }
+    }
+    let nullifiers = witness
+        .resources
+        .iter()
+        .filter(|resource| resource.is_consumed())
+        .map(|resource| resource.tag())
+        .collect::<Result<_, _>>()
+        .map_err(Error::prover)?;
+    let partial = action::prove(&Forward(prover), &witness).map_err(Error::prover)?;
+    Ok(PartialWithFee {
+        actions: partial.actions,
+        fee: payload,
+        created: witness.created().map(|created| created.resource).collect(),
+        nullifiers,
+    })
+}
+
+impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
+    /// Proves the partial transaction on the device with the prover of the wallet, with the fee payload for the solver
+    /// of the wallet, and puts its actions in the intent pool. Returns the ID in the pool and the partial transaction.
+    pub async fn send_with_fee(
+        &mut self,
+        spends: &[Spend],
+        outputs: &[Output],
+        fee: Fee,
+    ) -> Result<(P::IntentId, PartialWithFee), Error> {
+        let partial = prove_with_fee(
+            self.parts.prover.as_ref(),
+            spends,
+            outputs,
+            fee,
+            &self.parts.solver,
+        )?;
+        let id = self
+            .parts
+            .pool
+            .submit(partial.actions.clone())
+            .await
+            .map_err(Error::pool)?;
+        Ok((id, partial))
+    }
+}
+
+impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
+    /// The kind of the tokens that the issuer of the identifier string issues: the token logic, and the hash of the
+    /// owner key of the issuer as the label ref (contracts/cli.md, `<ISSUER>`).
+    pub async fn token_kind(&self, issuer: &IdentifierString) -> Result<TokenKind, Error> {
+        let key_state = self.resolve(issuer).await?;
+        let logic_ref = self
+            .parts
+            .prover
+            .verification_key(anoma_token::CIRCUIT)
+            .map_err(Error::prover)?
+            .hash;
+        Ok(TokenKind {
+            logic_ref,
+            label_ref: key_state.external_identity.owner_key_hash(),
+        })
+    }
+
+    /// The quantity of each kind, apart for each state, of the resources of `identity`, or of all identities if it is
+    /// `None`. A sum that needs more than 128 bits is `u128::MAX`. An identity that the wallet does not have gives
+    /// `UnknownIdentity`.
+    pub fn balances(
+        &mut self,
+        identity: Option<u32>,
+    ) -> Result<BTreeMap<TokenKind, Balance>, Error> {
+        let resources = transact(&mut self.store, |tx| {
+            if let Some(identity) = identity
+                && !tx
+                    .identities()?
+                    .iter()
+                    .any(|record| record.index == identity)
+            {
+                return Err(Stop::Wallet(Error::UnknownIdentity { identity }));
+            }
+            Ok(tx.resources()?)
+        })?;
+        let mut balances: BTreeMap<TokenKind, Balance> = BTreeMap::new();
+        for record in resources {
+            if identity.is_some_and(|identity| identity != record.owner.identity) {
+                continue;
+            }
+            let balance = balances.entry(kind_of(&record.resource)).or_default();
+            let sum = match record.state {
+                ResourceState::Unspent => &mut balance.unspent,
+                ResourceState::Reserved => &mut balance.reserved,
+                ResourceState::Spent => &mut balance.spent,
+                ResourceState::SpentByOther => &mut balance.spent_by_other,
+            };
+            *sum = sum.saturating_add(record.resource.quantity);
+        }
+        Ok(balances)
+    }
+
+    /// Sends `quantity` of `kind` from the identity `from` to the identifier string `to`, with the fee for the solver
+    /// (FR-007, FR-008, FR-013). The wallet resolves `to`, consumes the unspent resources of the published external
+    /// identities of `from` with the largest quantities first, creates the token for the current external identity of
+    /// `to` and the change for the latest external identity of `from`, and puts the partial transaction in the pool. The
+    /// consumed resources are reserved until the transaction settles or fails.
+    pub async fn transfer(
+        &mut self,
+        from: u32,
+        to: &IdentifierString,
+        kind: TokenKind,
+        quantity: u128,
+        fee: Fee,
+    ) -> Result<SentTransfer<P::IntentId>, Error> {
+        let receiver = self.resolve(to).await?.external_identity;
+        let start = ChainCursor::start(self.parts.deployment.deployment_block);
+        let plan = transact(&mut self.store, |tx| {
+            plan_transfer(tx, from, kind, quantity, fee)
+        })?;
+        let mut outputs = vec![Output {
+            resource: token(kind, quantity, &receiver),
+            receiver: receiver.grumpkin_public_keys(),
+        }];
+        let change_owner = plan.change_owner.external_identity();
+        for (kind, change) in &plan.change {
+            outputs.push(Output {
+                resource: token(*kind, *change, &change_owner),
+                receiver: change_owner.grumpkin_public_keys(),
+            });
+        }
+        let needed = plan.spends.len() + outputs.len();
+        if needed > MAX_RESOURCES {
+            return Err(Error::TooManyResources {
+                needed,
+                max: MAX_RESOURCES,
+            });
+        }
+        let partial = prove_with_fee(
+            self.parts.prover.as_ref(),
+            &plan.spends,
+            &outputs,
+            fee,
+            &self.parts.solver,
+        )?;
+        let consumed: Vec<Fr> = plan
+            .spends
+            .iter()
+            .map(|spend| spend.resource.commitment())
+            .collect();
+        let created: Vec<Fr> = partial.created.iter().map(Resource::commitment).collect();
+        let mut record = transact(&mut self.store, |tx| {
+            let record = TransactionRecord {
+                id: tx
+                    .transactions()?
+                    .iter()
+                    .map(|transaction| transaction.id.saturating_add(1))
+                    .max()
+                    .unwrap_or(0),
+                kind: TransactionKind::Transfer,
+                consumed: consumed.clone(),
+                created: created.clone(),
+                fee_kind: fee.kind,
+                fee_quantity: fee.quantity,
+                sent_at_block: tx.chain_cursor()?.unwrap_or(start).next_block,
+                // The intent pool of spec 002 states the lifetime of its entries; this pool keeps each entry.
+                expires_at: u64::MAX,
+                state: TransactionState::Proved,
+            };
+            tx.put_transaction(&record)?;
+            set_states(tx, &consumed, ResourceState::Reserved)?;
+            Ok(record)
+        })?;
+        let submitted = self.parts.pool.submit(partial.actions).await;
+        record.state = match submitted {
+            Ok(_) => TransactionState::InPool,
+            Err(_) => TransactionState::Failed,
+        };
+        transact(&mut self.store, |tx| {
+            tx.put_transaction(&record)?;
+            if record.state == TransactionState::Failed {
+                set_states(tx, &consumed, ResourceState::Unspent)?;
+            }
+            Ok(())
+        })?;
+        Ok(SentTransfer {
+            transaction: record.id,
+            pool_id: submitted.map_err(Error::pool)?,
+            created,
+        })
+    }
+}
+
+/// The resources that a transfer consumes, the change of each kind, and the keys of the change.
+struct TransferPlan {
+    spends: Vec<Spend>,
+    change: BTreeMap<TokenKind, u128>,
+    change_owner: InternalIdentity,
+}
+
+/// Selects for each kind that the transfer needs the unspent resources of the published external identities of `from`,
+/// with the largest quantities first, until they cover the need.
+fn plan_transfer<T: StoreTx>(
+    tx: &mut T,
+    from: u32,
+    kind: TokenKind,
+    quantity: u128,
+    fee: Fee,
+) -> Result<TransferPlan, Stop<T::Error>> {
+    if !tx
+        .identities()?
+        .iter()
+        .any(|identity| identity.index == from)
+    {
+        return Err(Stop::Wallet(Error::UnknownIdentity { identity: from }));
+    }
+    let key_events = tx.key_events(from)?;
+    let Some(change_owner) = key_events
+        .iter()
+        .filter(|record| record.state != KeyEventState::Superseded)
+        .max_by_key(|record| record.key_event.sequence_number)
+        .map(|record| record.internal_identity.clone())
+    else {
+        return Err(Stop::Wallet(Error::UnknownIdentity { identity: from }));
+    };
+    // The sums of many quantities of 128 bits can need more bits.
+    let mut needs: BTreeMap<TokenKind, U256> = BTreeMap::new();
+    *needs.entry(kind).or_default() += U256::from(quantity);
+    *needs.entry(fee.kind).or_default() += U256::from(fee.quantity);
+    let mut candidates: Vec<ResourceRecord> = tx
+        .resources()?
+        .into_iter()
+        .filter(|record| {
+            record.owner.identity == from
+                && record.owner.unpublished.is_none()
+                && record.state == ResourceState::Unspent
+        })
+        .collect();
+    candidates.sort_by_key(|record| std::cmp::Reverse(record.resource.quantity));
+    let saturated = |sum: U256| u128::try_from(sum).unwrap_or(u128::MAX);
+    let mut selected = Vec::new();
+    let mut change = BTreeMap::new();
+    for (&kind, &need) in &needs {
+        let mut sum = U256::ZERO;
+        for record in candidates
+            .iter()
+            .filter(|record| kind_of(&record.resource) == kind)
+        {
+            if sum >= need {
+                break;
+            }
+            sum += U256::from(record.resource.quantity);
+            selected.push(record);
+        }
+        if sum < need {
+            return Err(Stop::Wallet(Error::InsufficientFunds {
+                kind,
+                needed: saturated(need),
+                available: saturated(sum),
+            }));
+        }
+        if sum > need {
+            // The change is less than the quantity of the last selected resource, so it fits in 128 bits.
+            change.insert(kind, saturated(sum - need));
+        }
+    }
+    let commitments = tx.commitments()?;
+    let mut belt = Belt::default();
+    belt.append(&commitments);
+    let mut spends = Vec::with_capacity(selected.len());
+    for record in selected {
+        let owner = key_events
+            .iter()
+            .find(|key_event| key_event.key_event.sequence_number == record.owner.sequence_number)
+            .ok_or(Stop::Wallet(Error::UnknownIdentity { identity: from }))?;
+        let index = commitments
+            .iter()
+            .position(|commitment| *commitment == record.commitment)
+            .ok_or(Stop::Wallet(Error::NotOnChain {
+                commitment: record.commitment,
+            }))?;
+        spends.push(Spend {
+            resource: record.resource,
+            owner: owner.internal_identity.clone(),
+            path: belt
+                .path(index)
+                .map_err(|error| Stop::Wallet(Error::prover(error)))?,
+        });
+    }
+    Ok(TransferPlan {
+        spends,
+        change,
+        change_owner,
+    })
+}
+
+/// Sets the state of the resources with the commitments.
+fn set_states<T: StoreTx>(
+    tx: &mut T,
+    commitments: &[Fr],
+    state: ResourceState,
+) -> Result<(), Stop<T::Error>> {
+    for record in tx.resources()? {
+        if commitments.contains(&record.commitment) {
+            tx.put_resource(&ResourceRecord { state, ..record })?;
+        }
+    }
+    Ok(())
+}
+
+/// A token of `quantity` of `kind` that `owner` can find and spend, with a random seed. The action sets its nonce.
+fn token(kind: TokenKind, quantity: u128, owner: &ExternalIdentity) -> Resource {
+    Resource {
+        logic_ref: kind.logic_ref,
+        label_ref: kind.label_ref,
+        value_ref: owner.owner_key_hash(),
+        quantity,
+        nonce: Fr::from(0u64),
+        nullifier_key_commitment: owner.nullifier_key_commitment,
+        is_ephemeral: false,
+        rand_seed: Fr::rand(&mut OsRng),
+    }
+}
+
+fn kind_of(resource: &Resource) -> TokenKind {
+    TokenKind {
+        logic_ref: resource.logic_ref,
+        label_ref: resource.label_ref,
+    }
+}
+
+/// Checks that the spends consume of each kind what the outputs create, plus the fee for the kind of the fee.
+fn check_balance(spends: &[Spend], outputs: &[Output], fee: Fee) -> Result<(), Error> {
+    // The sums of many quantities of 128 bits can need more bits.
+    let mut kinds: BTreeMap<TokenKind, (U256, U256)> = BTreeMap::new();
+    for spend in spends {
+        kinds.entry(kind_of(&spend.resource)).or_default().0 += U256::from(spend.resource.quantity);
+    }
+    for output in outputs {
+        kinds.entry(kind_of(&output.resource)).or_default().1 +=
+            U256::from(output.resource.quantity);
+    }
+    kinds.entry(fee.kind).or_default().1 += U256::from(fee.quantity);
+    let saturated = |sum: U256| u128::try_from(sum).unwrap_or(u128::MAX);
+    for (kind, (consumed, needed)) in kinds {
+        if needed > consumed {
+            return Err(Error::InsufficientFunds {
+                kind,
+                needed: saturated(needed),
+                available: saturated(consumed),
+            });
+        }
+        if consumed > needed {
+            return Err(Error::Surplus {
+                kind,
+                quantity: saturated(consumed - needed),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Forwards to the shared prover of the wallet, because `action::prove` takes a prover of a known size.
+struct Forward<'a>(&'a (dyn CircuitProver + Send + Sync));
+
+impl CircuitProver for Forward<'_> {
+    fn verification_key(&self, circuit: &str) -> Result<VerificationKey, CircuitError> {
+        self.0.verification_key(circuit)
+    }
+
+    fn prove(
+        &self,
+        circuit: &str,
+        inputs: &CircuitInputs,
+        target: Target,
+    ) -> Result<Proof, CircuitError> {
+        self.0.prove(circuit, inputs, target)
+    }
+
+    fn verify(
+        &self,
+        circuit: &str,
+        key: &VerificationKey,
+        proof: &[Fr],
+        public_inputs: &[Fr],
+        target: Target,
+    ) -> Result<(), CircuitError> {
+        self.0.verify(circuit, key, proof, public_inputs, target)
+    }
+}

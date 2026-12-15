@@ -184,6 +184,7 @@ Each decision states its rationale, its costs and the options that were rejected
 - Each unpublished external identity adds a discovery key that the wallet tries on each discovery blob, so the scan time grows with the number of intents (D1). The plan measures the scan time against the number of keys on the reference device (D13).
 - A thief of the store derives the unpublished external identities of each stolen key event (spec, accepted risks).
 - Two wallets of the same identity can take the same `j` for two intents. A solver can then link those two intents to each other, but not to the identifier.
+- `bip0032` makes no node from a stored node key and chain code. So the wallet has its own hardened SLIP-0010 step for the children of a derivation secret, with the retry of SLIP-0010 for an invalid key. Tests compare it with the SLIP-0010 test vectors and with `bip0032`.
 
 **Alternatives considered**:
 
@@ -246,7 +247,7 @@ Spec 002 owns this decision now ([002 research.md](../002-intent-infrastructure/
 - Sync at scale is a later feature (spec, Assumptions). The `ChainReader` interface lets it add an implementation (contracts/interfaces.md).
 - The cursor holds the hash of its block, so the reader detects a reorg.
 
-**Costs**: The wallet reads every commitment and nullifier, and the time of the first scan grows with the history of the chain (Complexity Tracking in plan.md).
+**Costs**: The wallet reads every commitment and nullifier, and the time of the first scan grows with the history of the chain (Complexity Tracking in plan.md). After a reorg, the wallet reads again from the deployment block, because it keeps no checkpoint of final blocks. The feature on sync can add checkpoints.
 
 **Alternatives considered**:
 
@@ -357,3 +358,20 @@ Spec 002 owns this decision now ([002 research.md](../002-intent-infrastructure/
 - **A copy of each suite in each crate**: rejected. The copies drift, and then the implementations no longer pass the same tests.
 - **A separate crate `anoma-wallet-testing`**: rejected. It adds a crate for one module.
 - **All contract tests in `crates/integration-test`**: rejected. The memory implementations and `SqlCipherStore` would then need `slow-tests` and anvil for their unit tests.
+
+## D16: `clap` and `rpassword` for the command-line wallet
+
+**Decision**: The command `anoma-wallet` parses its arguments with `clap` 4.6.10 and its features `derive` and `env`. It reads the store secret and the recovery phrase from the terminal with `rpassword` 7.5.5, which turns off the echo. Both versions are the latest on crates.io on 2026-12-01 (`cargo search`).
+
+**Rationale**:
+
+- `clap` gives each global option of contracts/cli.md its environment variable (`env`), checks the options that need other options (`requires`), writes the help, and exits with the code 2 on a usage error, as contracts/cli.md states.
+- `rpassword` does one thing: it reads a line from the terminal with no echo, on Unix, macOS and Windows ([crates.io](https://crates.io/crates/rpassword)). FR-021 needs this for each secret that does not come from a file.
+
+**Costs**: `clap` with `derive` adds a procedural macro to the build of the command. The library does not depend on either crate.
+
+**Alternatives considered**:
+
+- **A smaller argument parser, such as `lexopt`**: rejected. The command would need its own code for the environment variables, the help and the exit codes.
+- **`dialoguer` for the prompt**: rejected. It also has confirmation and selection prompts, which the wallet does not use; the user chose `rpassword` on 2026-12-01.
+- **A prompt with the terminal settings of the operating system in the wallet code**: rejected. It needs code for each platform.

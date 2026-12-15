@@ -47,7 +47,7 @@ Each implementation must keep these constraints:
 - A root proof wrapper needs its own verifier contract, which the AnomaVerifier gets at its deployment.
 - A resource logic is a Noir circuit whose public inputs are the tag, `is_consumed`, the action tree root and the app data hash. A new logic is a new circuit with its own logic ref.
 - A signer signs with ECDSA over SHA-256, as keriox and the secure element of a device do. The token logic accepts only the low s, so `TokenLogic` normalizes the signature.
-- A discovery scheme encrypts BN254 field elements, as the plaintext of a resource and the intent payload are field elements. Its address is in the intent payload, so a new scheme also changes the payloads.
+- A discovery scheme encrypts BN254 field elements, as the plaintext of a resource and the intent payload are field elements. Its public keys are in the intent payload, so a new scheme also changes the payloads.
 - The methods of an intent pool are async, so that a pool on a network can wait for its answers. The pool checks no proof; the solver does.
 
 The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of the end-to-end tests are its client.
@@ -56,7 +56,7 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 
 1. For each action, its party proves the compliance circuit for the size of the action and the logic of each of its resources. These leaf proofs are ZK UltraHonk proofs.
 2. A partial transaction is a list of proved actions and the sum of their rcv values. Partial transactions compose.
-3. `first_step_k` verifies the leaf proofs of the first action, of k resources. Each `next_step_k` verifies the previous step proof and the leaf proofs of one more action of k resources. Each step adds the action to the action digest and its delta to the sum of the deltas.
+3. `first_step_k` verifies the leaf proofs of the first action, of k resources. Each `next_step_k` verifies the previous step proof and the leaf proofs of one more action of k resources. Each step adds the action to the action digest, with the public logic ref of each resource (CONTEXT.md), and its delta to the sum of the deltas.
 4. `root` verifies the last step proof, checks that the transaction is balanced, and binds the action digest to the chain ID and the address of the AnomaVerifier.
 5. The gnark circuit wraps the root proof into a Groth16 proof. The contract checks it against the bound action digest of the transaction.
 
@@ -66,7 +66,7 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 - Foundry 1.9 or later, and Bun for solhint.
 - nargo 1.0.0 and bb 6.1.0. Set `NARGO` and `BB` if they are not on the `PATH`.
 - Node.js 22.15 or later and pnpm 9.15.9 for the indexer. See [indexer/README.md](indexer/README.md).
-- OR-Tools 9.15 for the solver. `just crates-tooling` installs it on arm64 macOS into `~/.ortools`. On other systems, install it and set `ORTOOLS_PREFIX`.
+- OR-Tools 9.15 for the solver. `just crates-tooling` installs it on arm64 macOS and x86_64 Ubuntu 24.04 into `~/.ortools`. On other systems, install it and set `ORTOOLS_PREFIX`.
 
 ## Checks
 

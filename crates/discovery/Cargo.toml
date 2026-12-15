@@ -12,6 +12,7 @@ anoma-arm = { workspace = true }
 ark-ec = { workspace = true }
 ark-ff = { workspace = true }
 rand_core = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

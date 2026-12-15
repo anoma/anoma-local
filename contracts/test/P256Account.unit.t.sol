@@ -22,8 +22,24 @@ import {P256AccountFactory} from "../src/P256AccountFactory.sol";
 import {CallTargetMock} from "./mocks/CallTargetMock.m.sol";
 
 contract P256AccountTest is Test {
-    bytes32 internal constant _ROTATION_TYPEHASH =
-        keccak256("Rotation(address account,uint256 sequenceNumber,bytes32 nextKeyDigest)");
+    bytes32 internal constant _ROTATION_TYPEHASH = keccak256(
+        "Rotation(address account,uint256 sequenceNumber,ExternalIdentity externalIdentity,bytes32 nextKeyDigest)"
+        "ExternalIdentity(PublicKey ownerKey,bytes32 nullifierKeyCommitment,GrumpkinPoint discoveryKey,"
+        "GrumpkinPoint encryptionKey)GrumpkinPoint(uint256 x,uint256 y)PublicKey(bytes32 x,bytes32 y)"
+    );
+    bytes32 internal constant _EXTERNAL_IDENTITY_TYPEHASH = keccak256(
+        "ExternalIdentity(PublicKey ownerKey,bytes32 nullifierKeyCommitment,GrumpkinPoint discoveryKey,"
+        "GrumpkinPoint encryptionKey)GrumpkinPoint(uint256 x,uint256 y)PublicKey(bytes32 x,bytes32 y)"
+    );
+    bytes32 internal constant _GRUMPKIN_POINT_TYPEHASH = keccak256("GrumpkinPoint(uint256 x,uint256 y)");
+    bytes32 internal constant _PUBLIC_KEY_TYPEHASH = keccak256("PublicKey(bytes32 x,bytes32 y)");
+
+    /// @notice The modulus of the BN254 scalar field, which holds the nullifier key commitment and the coordinates of a
+    /// Grumpkin point.
+    uint256 internal constant _FIELD_MODULUS =
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+    /// @notice The y coordinate of the Grumpkin generator `(1, y)`.
+    uint256 internal constant _GRUMPKIN_GENERATOR_Y = 0x2cf135e7506a45d632d270d45f1181294833fc48d823f272c;
 
     uint256 internal _key;
     uint256 internal _nextKey;
@@ -44,29 +60,36 @@ contract P256AccountTest is Test {
         _target = new CallTargetMock();
     }
 
-    function test_initialize_emits_the_first_key_state() public {
-        IP256Account.PublicKey memory key = _publicKey(_nextKey);
+    function test_initialize_emits_the_first_key_state_with_an_empty_signature() public {
+        IP256Account.ExternalIdentity memory externalIdentity = _externalIdentity(_nextKey);
         bytes32 nextKeyDigest = _keyDigest(_nextNextKey);
-        vm.expectEmit(_factory.getAddress({key: key, nextKeyDigest: nextKeyDigest}));
-        emit IP256Account.KeyStateSet({sequenceNumber: 0, key: key, nextKeyDigest: nextKeyDigest});
-        _factory.createAccount({key: key, nextKeyDigest: nextKeyDigest});
+        vm.expectEmit(_factory.getAddress({externalIdentity: externalIdentity, nextKeyDigest: nextKeyDigest}));
+        emit IP256Account.KeyStateSet({
+            sequenceNumber: 0, externalIdentity: externalIdentity, nextKeyDigest: nextKeyDigest, signature: ""
+        });
+        _factory.createAccount({externalIdentity: externalIdentity, nextKeyDigest: nextKeyDigest});
     }
 
     function test_initialize_reverts_on_an_initialized_account() public {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        _account.initialize({key: _publicKey(_nextKey), nextKeyDigest: _keyDigest(_nextNextKey)});
+        _account.initialize({externalIdentity: _externalIdentity(_nextKey), nextKeyDigest: _keyDigest(_nextNextKey)});
     }
 
     function test_initialize_reverts_on_the_implementation() public {
         P256Account implementation = P256Account(payable(_factory.IMPLEMENTATION()));
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        implementation.initialize({key: _publicKey(_key), nextKeyDigest: _keyDigest(_nextKey)});
+        implementation.initialize({externalIdentity: _externalIdentity(_key), nextKeyDigest: _keyDigest(_nextKey)});
     }
 
-    function test_initialize_reverts_on_a_key_off_the_curve() public {
-        IP256Account.PublicKey memory key = IP256Account.PublicKey({x: bytes32(uint256(1)), y: bytes32(uint256(1))});
-        vm.expectRevert(abi.encodeWithSelector(P256Account.InvalidPublicKey.selector, key.x, key.y));
-        _factory.createAccount({key: key, nextKeyDigest: _keyDigest(_nextKey)});
+    function test_initialize_reverts_on_an_owner_key_off_the_curve() public {
+        IP256Account.ExternalIdentity memory externalIdentity = _externalIdentity(_key);
+        externalIdentity.ownerKey = _keyOffTheCurve();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                P256Account.InvalidPublicKey.selector, externalIdentity.ownerKey.x, externalIdentity.ownerKey.y
+            )
+        );
+        _factory.createAccount({externalIdentity: externalIdentity, nextKeyDigest: _keyDigest(_nextKey)});
     }
 
     function test_validateUserOp_returns_success_on_a_signature_by_the_key() public {
@@ -157,7 +180,8 @@ contract P256AccountTest is Test {
             target: address(_account),
             value: 0,
             callData: abi.encodeCall(
-                IP256Account.initialize, (_publicKey(_privateKey("thief key")), _keyDigest(_privateKey("thief key")))
+                IP256Account.initialize,
+                (_externalIdentity(_privateKey("thief key")), _keyDigest(_privateKey("thief key")))
             )
         });
 
@@ -171,16 +195,57 @@ contract P256AccountTest is Test {
         _assertKeyState({key: _nextKey, nextKey: _nextNextKey, sequenceNumber: 1});
     }
 
-    function test_rotate_emits_the_next_key_state() public {
+    function test_rotate_emits_the_next_key_state_with_its_signature() public {
         bytes memory signature = _signRotation({
             signingKey: _nextKey, account: address(_account), sequenceNumber: 1, newNextKey: _nextNextKey
         });
         vm.expectEmit(address(_account));
         emit IP256Account.KeyStateSet({
-            sequenceNumber: 1, key: _publicKey(_nextKey), nextKeyDigest: _keyDigest(_nextNextKey)
+            sequenceNumber: 1,
+            externalIdentity: _externalIdentity(_nextKey),
+            nextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
         });
         _account.rotate({
-            newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
+        });
+    }
+
+    function test_rotate_reverts_on_each_field_changed_after_the_signature() public {
+        bytes memory signature = _signRotation({
+            signingKey: _nextKey, account: address(_account), sequenceNumber: 1, newNextKey: _nextNextKey
+        });
+        for (uint256 field = 0; field < 6; ++field) {
+            IP256Account.ExternalIdentity memory externalIdentity = _externalIdentity(_nextKey);
+            bytes32 nextKeyDigest = _keyDigest(_nextNextKey);
+            if (field == 0) externalIdentity.nullifierKeyCommitment = bytes32(uint256(1));
+            if (field == 1) externalIdentity.discoveryKey.x = 2;
+            if (field == 2) externalIdentity.discoveryKey.y = 3;
+            if (field == 3) externalIdentity.encryptionKey.x = 4;
+            if (field == 4) externalIdentity.encryptionKey.y = 5;
+            if (field == 5) nextKeyDigest = _keyDigest(_privateKey("thief key"));
+
+            vm.expectRevert(P256Account.InvalidRotationSignature.selector);
+            _account.rotate({
+                newExternalIdentity: externalIdentity, newNextKeyDigest: nextKeyDigest, signature: signature
+            });
+        }
+    }
+
+    function test_rotate_reverts_on_an_owner_key_off_the_curve() public {
+        IP256Account.PublicKey memory keyOffTheCurve = _keyOffTheCurve();
+        P256Account account = _createAccountWithDigest({
+            key: _key, nextKeyDigest: sha256(abi.encode(keyOffTheCurve.x, keyOffTheCurve.y))
+        });
+        IP256Account.ExternalIdentity memory externalIdentity = _externalIdentity(_nextKey);
+        externalIdentity.ownerKey = keyOffTheCurve;
+        vm.expectRevert(
+            abi.encodeWithSelector(P256Account.InvalidPublicKey.selector, keyOffTheCurve.x, keyOffTheCurve.y)
+        );
+        account.rotate({
+            newExternalIdentity: externalIdentity, newNextKeyDigest: _keyDigest(_nextNextKey), signature: new bytes(64)
         });
     }
 
@@ -200,7 +265,9 @@ contract P256AccountTest is Test {
             abi.encodeWithSelector(P256Account.NextKeyMismatch.selector, _keyDigest(_nextKey), _keyDigest(_key))
         );
         _account.rotate({
-            newKey: _publicKey(_key), newNextKeyDigest: _keyDigest(_privateKey("thief key")), signature: signature
+            newExternalIdentity: _externalIdentity(_key),
+            newNextKeyDigest: _keyDigest(_privateKey("thief key")),
+            signature: signature
         });
     }
 
@@ -209,7 +276,9 @@ contract P256AccountTest is Test {
             _signRotation({signingKey: _key, account: address(_account), sequenceNumber: 1, newNextKey: _nextNextKey});
         vm.expectRevert(P256Account.InvalidRotationSignature.selector);
         _account.rotate({
-            newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
         });
     }
 
@@ -219,7 +288,9 @@ contract P256AccountTest is Test {
             abi.encodeWithSelector(P256Account.NextKeyMismatch.selector, _keyDigest(_nextNextKey), _keyDigest(_nextKey))
         );
         _account.rotate({
-            newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
         });
     }
 
@@ -232,7 +303,9 @@ contract P256AccountTest is Test {
             abi.encodeWithSelector(P256Account.NextKeyMismatch.selector, _keyDigest(_nextKey), _keyDigest(_nextNextKey))
         );
         _account.rotate({
-            newKey: _publicKey(_nextNextKey), newNextKeyDigest: _keyDigest(thirdKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextNextKey),
+            newNextKeyDigest: _keyDigest(thirdKey),
+            signature: signature
         });
     }
 
@@ -242,7 +315,9 @@ contract P256AccountTest is Test {
         });
         vm.expectRevert(P256Account.InvalidRotationSignature.selector);
         _account.rotate({
-            newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
         });
     }
 
@@ -253,7 +328,9 @@ contract P256AccountTest is Test {
         });
         vm.expectRevert(P256Account.InvalidRotationSignature.selector);
         _account.rotate({
-            newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
         });
     }
 
@@ -263,14 +340,18 @@ contract P256AccountTest is Test {
         });
         uint256 beforeRotation = vm.snapshotState();
         _account.rotate({
-            newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
         });
         _assertKeyState({key: _nextKey, nextKey: _nextNextKey, sequenceNumber: 1});
 
         assertTrue(vm.revertToState(beforeRotation));
         vm.chainId(block.chainid + 1);
         _account.rotate({
-            newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
         });
         _assertKeyState({key: _nextKey, nextKey: _nextNextKey, sequenceNumber: 1});
     }
@@ -281,7 +362,11 @@ contract P256AccountTest is Test {
             signingKey: _nextKey, account: address(account), sequenceNumber: 1, newNextKey: _nextNextKey
         });
         vm.expectRevert(abi.encodeWithSelector(P256Account.NextKeyMismatch.selector, bytes32(0), _keyDigest(_nextKey)));
-        account.rotate({newKey: _publicKey(_nextKey), newNextKeyDigest: _keyDigest(_nextNextKey), signature: signature});
+        account.rotate({
+            newExternalIdentity: _externalIdentity(_nextKey),
+            newNextKeyDigest: _keyDigest(_nextNextKey),
+            signature: signature
+        });
     }
 
     function testFuzz_validateUserOp_returns_success_only_on_the_signed_hash(
@@ -317,6 +402,10 @@ contract P256AccountTest is Test {
         }
     }
 
+    function test_VERSION_is_2_0_0() public view {
+        assertEq(_account.VERSION(), "2.0.0");
+    }
+
     function test_initialize_sets_the_first_key_state() public view {
         _assertKeyState({key: _key, nextKey: _nextKey, sequenceNumber: 0});
     }
@@ -347,7 +436,9 @@ contract P256AccountTest is Test {
     }
 
     function _createAccountWithDigest(uint256 key, bytes32 nextKeyDigest) internal returns (P256Account account) {
-        account = P256Account(payable(_factory.createAccount({key: _publicKey(key), nextKeyDigest: nextKeyDigest})));
+        account = P256Account(
+            payable(_factory.createAccount({externalIdentity: _externalIdentity(key), nextKeyDigest: nextKeyDigest}))
+        );
     }
 
     /// @notice Rotates `_account` to `nextKey` and returns the signature of the rotation.
@@ -358,7 +449,11 @@ contract P256AccountTest is Test {
         signature = _signRotation({
             signingKey: nextKey, account: address(_account), sequenceNumber: sequenceNumber, newNextKey: newNextKey
         });
-        _account.rotate({newKey: _publicKey(nextKey), newNextKeyDigest: _keyDigest(newNextKey), signature: signature});
+        _account.rotate({
+            newExternalIdentity: _externalIdentity(nextKey),
+            newNextKeyDigest: _keyDigest(newNextKey),
+            signature: signature
+        });
     }
 
     function _validateUserOp(bytes32 userOpHash, bytes memory signature) internal returns (uint256 validationData) {
@@ -369,9 +464,7 @@ contract P256AccountTest is Test {
 
     function _assertKeyState(uint256 key, uint256 nextKey, uint256 sequenceNumber) internal view {
         IP256Account.KeyState memory keyState = _account.getKeyState();
-        IP256Account.PublicKey memory publicKey = _publicKey(key);
-        assertEq(keyState.key.x, publicKey.x);
-        assertEq(keyState.key.y, publicKey.y);
+        assertEq(abi.encode(keyState.externalIdentity), abi.encode(_externalIdentity(key)));
         assertEq(keyState.nextKeyDigest, _keyDigest(nextKey));
         assertEq(keyState.sequenceNumber, sequenceNumber);
     }
@@ -402,12 +495,58 @@ contract P256AccountTest is Test {
         });
     }
 
+    /// @notice Signs the rotation of `account` to the external identity of `signingKey`.
     function _signRotation(uint256 signingKey, address account, uint256 sequenceNumber, uint256 newNextKey)
         internal
         pure
         returns (bytes memory signature)
     {
-        signature = _sign(signingKey, abi.encode(_ROTATION_TYPEHASH, account, sequenceNumber, _keyDigest(newNextKey)));
+        signature = _sign(
+            signingKey,
+            abi.encode(
+                _ROTATION_TYPEHASH,
+                account,
+                sequenceNumber,
+                _hashExternalIdentity(_externalIdentity(signingKey)),
+                _keyDigest(newNextKey)
+            )
+        );
+    }
+
+    /// @notice The EIP-712 hash of an external identity, written apart from the account.
+    function _hashExternalIdentity(IP256Account.ExternalIdentity memory externalIdentity)
+        internal
+        pure
+        returns (bytes32 hash)
+    {
+        hash = keccak256(
+            abi.encode(
+                _EXTERNAL_IDENTITY_TYPEHASH,
+                keccak256(abi.encode(_PUBLIC_KEY_TYPEHASH, externalIdentity.ownerKey)),
+                externalIdentity.nullifierKeyCommitment,
+                keccak256(abi.encode(_GRUMPKIN_POINT_TYPEHASH, externalIdentity.discoveryKey)),
+                keccak256(abi.encode(_GRUMPKIN_POINT_TYPEHASH, externalIdentity.encryptionKey))
+            )
+        );
+    }
+
+    /// @notice An external identity of an owner key: a nullifier key commitment in the field, the Grumpkin generator
+    /// as the discovery key and its negation as the encryption key (data-model.md, External identity).
+    function _externalIdentity(uint256 ownerKey)
+        internal
+        pure
+        returns (IP256Account.ExternalIdentity memory externalIdentity)
+    {
+        externalIdentity = IP256Account.ExternalIdentity({
+            ownerKey: _publicKey(ownerKey),
+            nullifierKeyCommitment: bytes32(uint256(keccak256(abi.encode("nullifier key", ownerKey))) % _FIELD_MODULUS),
+            discoveryKey: IP256Account.GrumpkinPoint({x: 1, y: _GRUMPKIN_GENERATOR_Y}),
+            encryptionKey: IP256Account.GrumpkinPoint({x: 1, y: _FIELD_MODULUS - _GRUMPKIN_GENERATOR_Y})
+        });
+    }
+
+    function _keyOffTheCurve() internal pure returns (IP256Account.PublicKey memory key) {
+        key = IP256Account.PublicKey({x: bytes32(uint256(1)), y: bytes32(uint256(1))});
     }
 
     /// @notice Signs the 32 bytes of a hash, as the account checks user operations and ERC-1271 hashes.

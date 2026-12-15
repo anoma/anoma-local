@@ -5,7 +5,7 @@ use anoma_arm::field::{scalar_from_limbs, scalar_limbs, to_u128};
 use anoma_arm::kind::Kind;
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
-use anoma_discovery::ReceiverAddress;
+use anoma_discovery::DiscoveryPublicKeys;
 use anoma_prover::PartialTransaction;
 use anoma_prover::action::ProvedAction;
 
@@ -20,7 +20,7 @@ pub struct Offer {
 }
 
 /// The fields of the intent that its terms do not fix, what the actions give up, the rcv sum that opens their delta,
-/// and the address of the receiver of the resource that fills the terms.
+/// and the discovery public keys of the receiver of the resource that fills the terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Payload<A> {
     pub nonce: Fr,
@@ -32,7 +32,7 @@ pub struct Payload<A> {
     pub receiver: A,
 }
 
-/// The number of field elements of an encoded payload without the address of the receiver, which comes last.
+/// The number of field elements of an encoded payload without the public keys of the receiver, which come last.
 const FIXED_FIELDS: usize = 14;
 
 /// Why a payload does not describe the actions of its intent.
@@ -42,10 +42,13 @@ pub enum Mismatch {
     NotCreated,
     #[error("the delta of the actions is not the offer minus the intent")]
     Delta,
+    #[error("the delta of the actions is not the fee of the fee payload")]
+    FeeDelta,
 }
 
-impl<A: ReceiverAddress> Payload<A> {
-    /// The fields in the order of the struct, the rcv sum as its low and high 128 bits, and the address last.
+impl<A: DiscoveryPublicKeys> Payload<A> {
+    /// The fields in the order of the struct, the rcv sum as its low and high 128 bits, and the public keys of the
+    /// receiver last.
     pub fn to_fields(&self) -> Vec<Fr> {
         let (rcv_low, rcv_high) = scalar_limbs(self.rcv_total);
         let mut fields = vec![
