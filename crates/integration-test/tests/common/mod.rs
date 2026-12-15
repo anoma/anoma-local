@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod service;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +29,7 @@ use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
 use anoma_prover::cli_prover::CliProver;
-use anoma_prover::{PartialTransaction, Transaction, transaction};
+use anoma_prover::{PartialTransaction, Transaction, action, transaction};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::{Solver, SurplusOwner};
 use anoma_token::TokenLogic;
@@ -237,6 +239,33 @@ pub fn mint(
         )?;
     }
     Ok(mint)
+}
+
+/// The token kind of an issuer.
+pub fn kind(issuer: &Party) -> anyhow::Result<TokenKind> {
+    Ok(TokenKind {
+        logic_ref: fixtures::token_logic_ref()?,
+        label_ref: issuer.key_hash(),
+    })
+}
+
+/// One transaction that mints `quantity` tokens of each issuer for its owner, with the discovery payload of the owner.
+pub async fn mint_each(
+    chain: &Chain,
+    wrapper: &Groth16Wrapper,
+    mints: &[(&Party, &ExternalIdentity)],
+    quantity: u128,
+) -> anyhow::Result<()> {
+    let mut partial = PartialTransaction {
+        actions: Vec::new(),
+        rcv_total: anoma_arm::Scalar::from(0u64),
+    };
+    for (rcv, (issuer, owner)) in (21u64..).zip(mints) {
+        let witness = mint(issuer, token(kind(issuer)?, quantity, owner), owner, rcv)?;
+        partial = partial.compose(action::prove(fixtures::circuit_prover(), &witness)?);
+    }
+    settle(chain, wrapper, &partial).await?;
+    Ok(())
 }
 
 /// The prover of the fixtures, which the wallet shares.

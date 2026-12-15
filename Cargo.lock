@@ -1060,6 +1060,7 @@ dependencies = [
  "anoma-groth16-wrap",
  "anoma-intent",
  "anoma-intent-pool",
+ "anoma-nostr-intent-pool",
  "anoma-prover",
  "anoma-solver",
  "anoma-solver-service",

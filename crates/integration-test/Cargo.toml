@@ -35,6 +35,7 @@ toml = { workspace = true }
 [dev-dependencies]
 anoma-account = { workspace = true }
 anoma-intent-pool = { workspace = true }
+anoma-nostr-intent-pool = { workspace = true }
 anoma-solver = { workspace = true }
 anoma-solver-service = { workspace = true, features = ["testing"] }
 anoma-wallet = { workspace = true, features = ["testing"] }
