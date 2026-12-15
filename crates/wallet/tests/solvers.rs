@@ -21,7 +21,7 @@ use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{Identifier, IdentifierString, SignedKeyEvent};
 use anoma_wallet::intents::Tokens;
 use anoma_wallet::resolver::{KeyStateReader, MemoryKeyStateReader};
-use anoma_wallet::solvers::AnnouncementCheckError;
+use anoma_wallet::solvers::{AnnouncementCheckError, FeeWarning};
 use anoma_wallet::store::MemoryStore;
 use anoma_wallet::submit::{KeyEventSubmitter, MemoryKeyEventSubmitter};
 use anoma_wallet::testing::{SuiteError, TestSolver};
@@ -391,6 +391,63 @@ async fn create_intent_encrypts_the_payload_to_a_solver_chosen_by_its_identifier
 }
 
 #[tokio::test]
+async fn fee_warnings_names_each_chosen_solver_whose_minimum_fee_is_above_the_fee_or_that_has_none()
+-> Result<(), SuiteError> {
+    let ten = solver_with(vec![fee_minimum(10)])?;
+    let five = solver_with(vec![fee_minimum(5)])?;
+    let none = solver_with(Vec::new())?;
+    let mut pool = pool();
+    for solver in [&ten, &five, &none] {
+        pool.announce(&solver.announcement(&DEPLOYMENT, 0, 1)?)
+            .await?;
+    }
+    let wallet = wallet(vec![pool]).await?;
+    let mut solvers = Vec::new();
+    for solver in [&ten, &five, &none] {
+        solvers.push(SolverRef::Identifier(solver.identifier_string()?));
+    }
+    solvers.push(SolverRef::Keys(GrumpkinSecretKeys::random().public_keys()));
+    let choice = SolverChoice {
+        solvers,
+        open: false,
+    };
+    let warning = |solver: &TestSolver, minimum| -> Result<FeeWarning, SuiteError> {
+        Ok(FeeWarning {
+            solver: solver.identifier_string()?,
+            minimum,
+        })
+    };
+
+    let cases = [
+        (
+            SubmissionType::Fee,
+            7,
+            vec![warning(&ten, Some(10))?, warning(&none, None)?],
+        ),
+        (SubmissionType::Fee, 10, vec![warning(&none, None)?]),
+        (
+            SubmissionType::Intent,
+            10,
+            vec![
+                warning(&ten, None)?,
+                warning(&five, None)?,
+                warning(&none, None)?,
+            ],
+        ),
+    ];
+    for (submission_type, quantity, expected) in cases {
+        assert_eq!(
+            wallet
+                .fee_warnings(&choice, submission_type, apples(quantity))
+                .await?,
+            expected,
+            "{submission_type:?} with a fee of {quantity}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn next_announcement_sequence_number_grows_for_each_identity_apart() -> Result<(), SuiteError>
 {
     let mut wallet = wallet(Vec::new()).await?;
@@ -503,18 +560,27 @@ async fn wallet(pools: Vec<MemoryIntentPool>) -> Result<TestWallet, SuiteError> 
     .await?)
 }
 
-/// A solver with the logics of the tests and a minimum fee for fees of one kind.
+/// A solver with the logics of the tests and a minimum fee of 10 apples for a fee payload.
 fn solver() -> Result<TestSolver, SuiteError> {
+    solver_with(vec![fee_minimum(10)])
+}
+
+fn solver_with(minimum_fees: Vec<MinimumFee>) -> Result<TestSolver, SuiteError> {
     TestSolver::new(
         &HOME,
         vec![common::token_logic_ref(), common::intent_logic_ref()],
-        vec![MinimumFee {
-            submission_type: SubmissionType::Fee,
-            logic_ref: common::token_logic_ref(),
-            label_ref: common::token_logic_ref(),
-            quantity: 10,
-        }],
+        minimum_fees,
     )
+}
+
+/// A minimum fee in apples for a fee payload.
+fn fee_minimum(quantity: u128) -> MinimumFee {
+    MinimumFee {
+        submission_type: SubmissionType::Fee,
+        logic_ref: apples(0).kind.logic_ref,
+        label_ref: apples(0).kind.label_ref,
+        quantity,
+    }
 }
 
 fn pool() -> MemoryIntentPool {

@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 
 use alloy::primitives::{Address, Signature};
 use anoma_discovery::GrumpkinPublicKeys;
-use anoma_intent_pool::{ANNOUNCEMENT_VERSION, IntentPool, SolverAnnouncement};
+use anoma_intent_pool::{ANNOUNCEMENT_VERSION, IntentPool, SolverAnnouncement, SubmissionType};
 
 use crate::chain::ChainReader;
 use crate::identity::{Identifier, IdentifierString};
+use crate::intents::Tokens;
 use crate::resolver::KeyStateReader;
 use crate::store::{StoreTx, WalletStore};
 use crate::{Error, SolverChoice, SolverRef, Wallet, transact};
@@ -35,16 +36,25 @@ pub enum AnnouncementCheckError {
     InvalidOwnerSignature,
 }
 
+/// A solver that the user chose by its identifier string and that does not take the fee: its latest valid announcement
+/// names no minimum fee for the type of the submission and the kind of the fee, or a higher one (FR-021, FR-028).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeeWarning {
+    pub solver: IdentifierString,
+    /// The minimum fee of the solver for the type and the kind; none if the solver does not take the kind.
+    pub minimum: Option<u128>,
+}
+
 /// The latest announcement of each identifier: the valid one with the highest sequence number, or the reason of the
 /// announcement with the highest sequence number if none is valid.
 type Announced = BTreeMap<Identifier, Result<SolverAnnouncement, AnnouncementCheckError>>;
 
-/// The payload keys of the latest valid announcement of the identifier string on the home chain.
-fn announced_keys(
-    announced: &Announced,
+/// The latest valid announcement of the identifier string on the home chain.
+fn announcement<'a>(
+    announced: &'a Announced,
     identifier_string: &IdentifierString,
     home_chain_id: u64,
-) -> Result<GrumpkinPublicKeys, Error> {
+) -> Result<&'a SolverAnnouncement, Error> {
     if identifier_string.home_chain_id != home_chain_id {
         return Err(Error::WrongHomeChain {
             expected: home_chain_id,
@@ -52,7 +62,7 @@ fn announced_keys(
         });
     }
     match announced.get(&identifier_string.identifier) {
-        Some(Ok(announcement)) => Ok(announcement.payload_keys),
+        Some(Ok(announcement)) => Ok(announcement),
         Some(Err(reason)) => Err(Error::InvalidAnnouncement {
             identifier: identifier_string.to_string(),
             reason: reason.clone(),
@@ -101,12 +111,57 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             keys.push(match solver {
                 SolverRef::Keys(solver_keys) => *solver_keys,
                 SolverRef::Identifier(identifier_string) => {
-                    announced_keys(&announced, identifier_string, self.parts.home.chain_id)?
+                    announcement(&announced, identifier_string, self.parts.home.chain_id)?
+                        .payload_keys
                 }
             });
         }
         keys.extend(choice.open.then(GrumpkinPublicKeys::open));
         Ok(keys)
+    }
+
+    /// A warning for each solver that the user chose by its identifier string and whose latest valid announcement does
+    /// not take `fee` for a submission of the type, in the order of the choice. A solver that the user chose by its
+    /// payload keys has no announcement to compare.
+    pub async fn fee_warnings(
+        &self,
+        choice: &SolverChoice,
+        submission_type: SubmissionType,
+        fee: Tokens,
+    ) -> Result<Vec<FeeWarning>, Error> {
+        let named: Vec<&IdentifierString> = choice
+            .solvers
+            .iter()
+            .filter_map(|solver| match solver {
+                SolverRef::Identifier(identifier_string) => Some(identifier_string),
+                SolverRef::Keys(_) => None,
+            })
+            .collect();
+        if named.is_empty() {
+            return Ok(Vec::new());
+        }
+        let announced = self.announced().await?;
+        let mut warnings = Vec::new();
+        for identifier_string in named {
+            let announcement =
+                announcement(&announced, identifier_string, self.parts.home.chain_id)?;
+            let minimum = announcement
+                .minimum_fees
+                .iter()
+                .find(|minimum| {
+                    minimum.submission_type == submission_type
+                        && minimum.logic_ref == fee.kind.logic_ref
+                        && minimum.label_ref == fee.kind.label_ref
+                })
+                .map(|minimum| minimum.quantity);
+            if minimum.is_none_or(|minimum| fee.quantity < minimum) {
+                warnings.push(FeeWarning {
+                    solver: identifier_string.clone(),
+                    minimum,
+                });
+            }
+        }
+        Ok(warnings)
     }
 
     /// Checks an announcement with the four checks of research D8: the version and the deployment, the submitter
