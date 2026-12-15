@@ -8,10 +8,11 @@ use alloy::primitives::{Address, B256, Bytes};
 use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
+use anoma_discovery::GrumpkinSecretKeys;
+use anoma_intent_pool::{Receipt, SubmissionType, WithdrawalToken};
 use ark_ff::UniformRand;
 use rand_core::OsRng;
 
-use crate::TokenKind;
 use crate::chain::{
     ChainCursor, ChainReader, ChainUpdate, ExecutedAction, MemoryChainReader, PayloadBlob,
     PayloadKind, ReadError,
@@ -20,11 +21,13 @@ use crate::derivation::RecoveryPhrase;
 use crate::identity::{Identifier, InternalIdentity, KeyEvent, SignedKeyEvent};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    FeePolicy, IdentityKind, IdentityRecord, IntentRecord, IntentState, KeyEventRecord,
-    KeyEventState, ResourceOwner, ResourceRecord, ResourceState, Settings, StoreTx,
-    TransactionKind, TransactionRecord, TransactionState, UnpublishedIdentityRecord, WalletStore,
+    Carried, FeePolicy, IdentityKind, IdentityRecord, IntentRecord, IntentState, KeyEventRecord,
+    KeyEventState, ResourceOwner, ResourceRecord, ResourceState, Settings, Settlement, StoreTx,
+    SubmissionRecord, SubmissionState, TransactionKind, TransactionRecord, TransactionState,
+    UnpublishedIdentityRecord, WalletStore,
 };
 use crate::submit::{KeyEventSubmitter, SubmitError};
+use crate::{SolverRef, TokenKind};
 
 /// The error of a suite: an error of the implementation under test.
 pub type SuiteError = Box<dyn std::error::Error + Send + Sync>;
@@ -369,6 +372,8 @@ pub struct StoreRecords {
     pub intent: IntentRecord,
     pub transaction: TransactionRecord,
     pub fee_policy: FeePolicy,
+    /// A settled submission with two solvers and two receipts.
+    pub submission: SubmissionRecord,
 }
 
 impl StoreRecords {
@@ -485,6 +490,30 @@ impl StoreRecords {
                 state: TransactionState::InPool,
             },
             fee_policy: FeePolicy { kind, quantity: 2 },
+            submission: SubmissionRecord {
+                blob_hash: [41; 32],
+                blob: vec![42; 100],
+                submission_type: SubmissionType::Fee,
+                is_open: true,
+                solvers: [GrumpkinSecretKeys::random(), GrumpkinSecretKeys::random()]
+                    .map(|keys| SolverRef::Keys(keys.public_keys()))
+                    .into(),
+                receipts: [("first", 43), ("second", 44)]
+                    .map(|(pool, byte)| Receipt {
+                        pool: pool.to_owned(),
+                        id: vec![byte; 8],
+                        expires_at: 1_800_000_000 + u64::from(byte),
+                        withdrawal_token: WithdrawalToken::from_bytes([byte; 32]),
+                    })
+                    .into(),
+                state: SubmissionState::Settled,
+                created_at: 1_700_000_000,
+                settlement: Some(Settlement {
+                    block: 45,
+                    seen_at: 1_700_000_046,
+                }),
+                carries: Carried::Transaction(4),
+            },
             key_events,
         })
     }
@@ -499,9 +528,10 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
             tx.identities()?.len(),
             tx.resources()?.len(),
             tx.chain_cursor()?,
+            tx.submissions()?.len(),
         ))
     })?;
-    assert_eq!(empty, (None, 0, 0, None), "a new store is empty");
+    assert_eq!(empty, (None, 0, 0, None, 0), "a new store is empty");
 
     write_records(store, &records)?;
     check_records(store, &records)?;
@@ -534,6 +564,21 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
         "a stopped transaction writes nothing"
     );
     assert_eq!(store.transaction(|tx| tx.identities())?, [changed]);
+
+    let open = SubmissionRecord {
+        solvers: records.submission.solvers[..1].to_vec(),
+        receipts: records.submission.receipts[1..].to_vec(),
+        state: SubmissionState::Open,
+        settlement: None,
+        carries: Carried::Intent(3),
+        ..records.submission.clone()
+    };
+    store.transaction(|tx| tx.put_submission(&open))?;
+    assert_eq!(
+        store.transaction(|tx| tx.submissions())?,
+        [open],
+        "a put replaces the solvers and the receipts of the record"
+    );
 
     store.transaction(|tx| -> Result<(), S::Error> {
         tx.remove_resource(records.resource.commitment)?;
@@ -592,7 +637,8 @@ pub fn write_records<S: WalletStore>(
         tx.put_resource(&records.resource)?;
         tx.put_intent(&records.intent)?;
         tx.put_transaction(&records.transaction)?;
-        tx.put_fee_policy(&records.fee_policy)
+        tx.put_fee_policy(&records.fee_policy)?;
+        tx.put_submission(&records.submission)
     })
 }
 
@@ -618,6 +664,7 @@ pub fn check_records<S: WalletStore>(
             std::slice::from_ref(&records.transaction)
         );
         assert_eq!(tx.fee_policies()?, [records.fee_policy]);
+        assert_eq!(tx.submissions()?, std::slice::from_ref(&records.submission));
         Ok(())
     })
 }

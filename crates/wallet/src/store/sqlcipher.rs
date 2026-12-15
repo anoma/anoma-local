@@ -1,7 +1,7 @@
 //! The wallet store in one SQLite file in WAL mode, encrypted with SQLCipher, and its header file (D10,
 //! contracts/formats.md, Wallet store header, version 1).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,9 @@ use anoma_arm::{Fr, Scalar};
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_bindings::generated::p256_account::IP256Account as account;
 use anoma_discovery::encryption::SecretKey;
+use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys};
 use anoma_intent::Terms;
+use anoma_intent_pool::{Receipt, SubmissionType, WithdrawalToken};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -26,21 +28,22 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    FeePolicy, IdentityKind, IdentityRecord, IntentRecord, IntentState, KeyEventRecord,
-    KeyEventState, ResourceOwner, ResourceRecord, ResourceState, Settings, StoreTx,
-    TransactionKind, TransactionRecord, TransactionState, UnpublishedIdentityRecord, WalletStore,
+    Carried, FeePolicy, IdentityKind, IdentityRecord, IntentRecord, IntentState, KeyEventRecord,
+    KeyEventState, ResourceOwner, ResourceRecord, ResourceState, Settings, Settlement, StoreTx,
+    SubmissionRecord, SubmissionState, TransactionKind, TransactionRecord, TransactionState,
+    UnpublishedIdentityRecord, WalletStore,
 };
-use crate::TokenKind;
 use crate::chain::ChainCursor;
 use crate::derivation::DerivationSecret;
 use crate::identity::{ExternalIdentity, Identifier, InternalIdentity, KeyEvent};
+use crate::{SolverRef, TokenKind};
 
 /// The version of the store header that this wallet writes and reads.
 pub const STORE_HEADER_VERSION: u64 = 1;
 
 /// The schema of each version: the migration at index `i` changes schema version `i` to `i + 1`. Version 0 is the
 /// empty database.
-const MIGRATIONS: &[&str] = &[SCHEMA_1];
+const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2];
 
 /// The schema version of the database that this wallet writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -137,6 +140,40 @@ CREATE TABLE commitments (
 CREATE TABLE nullifiers (
     nullifier BLOB PRIMARY KEY,
     block BLOB NOT NULL
+) STRICT;
+";
+
+/// The submission records of spec 002 (data-model, Submission record). A record carries exactly one intent or one
+/// transaction, and each chosen solver has its payload keys: 128 bytes, the four field elements of `to_fields`.
+const SCHEMA_2: &str = "
+CREATE TABLE submissions (
+    blob_hash BLOB PRIMARY KEY,
+    blob BLOB NOT NULL,
+    type TEXT NOT NULL,
+    is_open INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    created_at BLOB NOT NULL,
+    settled_block BLOB,
+    settled_at BLOB,
+    intent BLOB,
+    carried_transaction BLOB,
+    CHECK ((intent IS NULL) != (carried_transaction IS NULL)),
+    CHECK ((settled_block IS NULL) = (settled_at IS NULL))
+) STRICT;
+CREATE TABLE submission_solvers (
+    blob_hash BLOB NOT NULL,
+    position INTEGER NOT NULL,
+    payload_keys BLOB NOT NULL,
+    PRIMARY KEY (blob_hash, position)
+) STRICT;
+CREATE TABLE submission_receipts (
+    blob_hash BLOB NOT NULL,
+    position INTEGER NOT NULL,
+    pool TEXT NOT NULL,
+    id BLOB NOT NULL,
+    expires_at BLOB NOT NULL,
+    withdrawal_token BLOB NOT NULL,
+    PRIMARY KEY (blob_hash, position)
 ) STRICT;
 ";
 
@@ -950,6 +987,162 @@ impl StoreTx for SqlTx<'_> {
             "DELETE FROM nullifiers WHERE block >= ?1",
             [block.to_be_bytes()],
         )
+    }
+
+    fn submissions(&self) -> Result<Vec<SubmissionRecord>, SqlCipherStoreError> {
+        let mut solvers: BTreeMap<[u8; 32], Vec<SolverRef>> = BTreeMap::new();
+        for (blob_hash, solver) in self.rows(
+            "submission_solvers",
+            "SELECT blob_hash, payload_keys FROM submission_solvers ORDER BY blob_hash, position",
+            [],
+            |row| {
+                let (words, rest) = row.get_ref(1)?.as_blob()?.as_chunks::<32>();
+                let fields: Vec<Fr> = words
+                    .iter()
+                    .map(|&word| from_bytes(word).map_err(|_| Undecodable))
+                    .collect::<Decoded<_>>()?;
+                let keys = rest
+                    .is_empty()
+                    .then(|| GrumpkinPublicKeys::from_fields(&fields))
+                    .flatten()
+                    .ok_or(Undecodable)?;
+                Ok((row.get(0)?, SolverRef::Keys(keys)))
+            },
+        )? {
+            solvers.entry(blob_hash).or_default().push(solver);
+        }
+        let mut receipts: BTreeMap<[u8; 32], Vec<Receipt<Vec<u8>>>> = BTreeMap::new();
+        for (blob_hash, receipt) in self.rows(
+            "submission_receipts",
+            "SELECT blob_hash, pool, id, expires_at, withdrawal_token
+             FROM submission_receipts ORDER BY blob_hash, position",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    Receipt {
+                        pool: row.get(1)?,
+                        id: row.get(2)?,
+                        expires_at: number(row, 3)?,
+                        withdrawal_token: WithdrawalToken::from_bytes(row.get(4)?),
+                    },
+                ))
+            },
+        )? {
+            receipts.entry(blob_hash).or_default().push(receipt);
+        }
+        self.rows(
+            "submissions",
+            "SELECT blob_hash, blob, type, is_open, state, created_at, settled_block, settled_at, intent,
+                    carried_transaction
+             FROM submissions ORDER BY blob_hash",
+            [],
+            |row| {
+                let blob_hash: [u8; 32] = row.get(0)?;
+                let settled_block: Option<[u8; 8]> = row.get(6)?;
+                let settled_at: Option<[u8; 8]> = row.get(7)?;
+                let intent: Option<[u8; 8]> = row.get(8)?;
+                let transaction: Option<[u8; 8]> = row.get(9)?;
+                Ok(SubmissionRecord {
+                    blob_hash,
+                    blob: row.get(1)?,
+                    submission_type: match row.get_ref(2)?.as_str()? {
+                        "intent" => SubmissionType::Intent,
+                        "fee" => SubmissionType::Fee,
+                        _ => return Err(Undecodable),
+                    },
+                    is_open: row.get(3)?,
+                    solvers: solvers.get(&blob_hash).cloned().unwrap_or_default(),
+                    receipts: receipts.get(&blob_hash).cloned().unwrap_or_default(),
+                    state: match row.get_ref(4)?.as_str()? {
+                        "open" => SubmissionState::Open,
+                        "settled" => SubmissionState::Settled,
+                        "void" => SubmissionState::Void,
+                        _ => return Err(Undecodable),
+                    },
+                    created_at: number(row, 5)?,
+                    settlement: match (settled_block, settled_at) {
+                        (Some(block), Some(seen_at)) => Some(Settlement {
+                            block: u64::from_be_bytes(block),
+                            seen_at: u64::from_be_bytes(seen_at),
+                        }),
+                        (None, None) => None,
+                        _ => return Err(Undecodable),
+                    },
+                    carries: match (intent, transaction) {
+                        (Some(id), None) => Carried::Intent(u64::from_be_bytes(id)),
+                        (None, Some(id)) => Carried::Transaction(u64::from_be_bytes(id)),
+                        _ => return Err(Undecodable),
+                    },
+                })
+            },
+        )
+    }
+
+    fn put_submission(&mut self, record: &SubmissionRecord) -> Result<(), SqlCipherStoreError> {
+        let (intent, transaction) = match record.carries {
+            Carried::Intent(id) => (Some(id.to_be_bytes()), None),
+            Carried::Transaction(id) => (None, Some(id.to_be_bytes())),
+        };
+        self.execute(
+            "INSERT OR REPLACE INTO submissions
+             (blob_hash, blob, type, is_open, state, created_at, settled_block, settled_at, intent,
+              carried_transaction)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                record.blob_hash,
+                record.blob,
+                match record.submission_type {
+                    SubmissionType::Intent => "intent",
+                    SubmissionType::Fee => "fee",
+                },
+                record.is_open,
+                match record.state {
+                    SubmissionState::Open => "open",
+                    SubmissionState::Settled => "settled",
+                    SubmissionState::Void => "void",
+                },
+                record.created_at.to_be_bytes(),
+                record
+                    .settlement
+                    .map(|settlement| settlement.block.to_be_bytes()),
+                record
+                    .settlement
+                    .map(|settlement| settlement.seen_at.to_be_bytes()),
+                intent,
+                transaction,
+            ],
+        )?;
+        self.execute(
+            "DELETE FROM submission_solvers WHERE blob_hash = ?1",
+            [record.blob_hash],
+        )?;
+        for (position, solver) in (0u32..).zip(&record.solvers) {
+            let SolverRef::Keys(keys) = solver;
+            self.execute(
+                "INSERT INTO submission_solvers (blob_hash, position, payload_keys) VALUES (?1, ?2, ?3)",
+                params![record.blob_hash, position, fields_to_bytes(&keys.to_fields())],
+            )?;
+        }
+        self.execute(
+            "DELETE FROM submission_receipts WHERE blob_hash = ?1",
+            [record.blob_hash],
+        )?;
+        for (position, receipt) in (0u32..).zip(&record.receipts) {
+            self.execute(
+                "INSERT INTO submission_receipts (blob_hash, position, pool, id, expires_at, withdrawal_token)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    record.blob_hash,
+                    position,
+                    receipt.pool,
+                    receipt.id,
+                    receipt.expires_at.to_be_bytes(),
+                    receipt.withdrawal_token.as_bytes(),
+                ],
+            )?;
+        }
+        Ok(())
     }
 }
 

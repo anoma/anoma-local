@@ -9,11 +9,12 @@ use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_intent::Terms;
+use anoma_intent_pool::{Receipt, SubmissionType};
 
-use crate::TokenKind;
 use crate::chain::ChainCursor;
 use crate::derivation::DerivationSecret;
 use crate::identity::{ExternalIdentity, Identifier, InternalIdentity, KeyEvent};
+use crate::{SolverRef, TokenKind};
 
 mod sqlcipher;
 
@@ -105,6 +106,11 @@ pub trait StoreTx {
     ) -> Result<(), Self::Error>;
     /// Removes the commitments and the nullifiers of the blocks from `block`, after a reorg.
     fn revert_chain_events(&mut self, block: u64) -> Result<(), Self::Error>;
+
+    /// The submissions, by blob hash.
+    fn submissions(&self) -> Result<Vec<SubmissionRecord>, Self::Error>;
+    /// Keyed by the blob hash.
+    fn put_submission(&mut self, submission: &SubmissionRecord) -> Result<(), Self::Error>;
 }
 
 /// The chains of the wallet, set at its creation.
@@ -259,6 +265,52 @@ pub struct FeePolicy {
     pub quantity: u128,
 }
 
+/// A submission that the wallet put in its pools (data-model, Submission record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmissionRecord {
+    /// The SHA-256 hash of the blob: the key of the record.
+    pub blob_hash: [u8; 32],
+    /// The blob that the pools got, so that the wallet can send the same submission again.
+    pub blob: Vec<u8>,
+    pub submission_type: SubmissionType,
+    pub is_open: bool,
+    /// The chosen solvers. Empty only if the submission is open.
+    pub solvers: Vec<SolverRef>,
+    /// One for each pool that took the submission, with the id as `IntentPool::id_to_bytes` gives it.
+    pub receipts: Vec<Receipt<Vec<u8>>>,
+    pub state: SubmissionState,
+    /// The Unix time in seconds at which the wallet sent it.
+    pub created_at: u64,
+    /// Set in the state `Settled`.
+    pub settlement: Option<Settlement>,
+    /// The record of the wallet that the submission carries.
+    pub carries: Carried,
+}
+
+/// The state of a submission (data-model, Submission record, State transitions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubmissionState {
+    Open,
+    /// The commitments of its actions are on chain.
+    Settled,
+    /// A nullifier of its actions is on chain without its commitments.
+    Void,
+}
+
+/// The block in which a submission settled, and the Unix time in seconds of the scan that saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settlement {
+    pub block: u64,
+    pub seen_at: u64,
+}
+
+/// The intent or the transaction that a submission carries, by its ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carried {
+    Intent(u64),
+    Transaction(u64),
+}
+
 /// A wallet store in memory, for unit tests. A transaction changes a copy of the tables, and keeps it only on success.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
@@ -280,6 +332,7 @@ pub struct MemoryTables {
     /// Each commitment with its block, in order.
     commitments: Vec<(u64, Fr)>,
     nullifiers: BTreeMap<Fr, u64>,
+    submissions: BTreeMap<[u8; 32], SubmissionRecord>,
 }
 
 impl WalletStore for MemoryStore {
@@ -435,6 +488,16 @@ impl StoreTx for MemoryTables {
     fn revert_chain_events(&mut self, block: u64) -> Result<(), Infallible> {
         self.commitments.retain(|&(added, _)| added < block);
         self.nullifiers.retain(|_, added| *added < block);
+        Ok(())
+    }
+
+    fn submissions(&self) -> Result<Vec<SubmissionRecord>, Infallible> {
+        Ok(self.submissions.values().cloned().collect())
+    }
+
+    fn put_submission(&mut self, submission: &SubmissionRecord) -> Result<(), Infallible> {
+        self.submissions
+            .insert(submission.blob_hash, submission.clone());
         Ok(())
     }
 }

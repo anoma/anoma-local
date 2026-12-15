@@ -51,6 +51,13 @@ pub struct WalletParts<K, C, P> {
     pub solver: GrumpkinPublicKeys,
 }
 
+/// A solver that the user chose: it gets the payloads of a submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolverRef {
+    /// The payload keys of the solver.
+    Keys(GrumpkinPublicKeys),
+}
+
 /// The wallet of a user: its store and its parts (contracts/library.md).
 pub struct Wallet<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> {
     pub(crate) store: S,
