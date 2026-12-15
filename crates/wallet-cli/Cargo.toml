@@ -12,7 +12,7 @@ name = "anoma-wallet"
 path = "src/main.rs"
 
 [dependencies]
-alloy = { workspace = true }
+alloy = { workspace = true, features = ["signer-keystore"] }
 anoma-arm = { workspace = true }
 anoma-bindings = { workspace = true }
 anoma-discovery = { workspace = true }

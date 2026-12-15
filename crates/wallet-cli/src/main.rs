@@ -7,19 +7,26 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 
-use anoma_arm::field::to_hex;
+use alloy::providers::{Provider, ProviderBuilder};
+use alloy::signers::local::PrivateKeySigner;
+use anoma_arm::Fr;
+use anoma_arm::field::{from_bytes, to_hex};
+use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, DeploymentFile, Deployments, HomeDeployment};
 use anoma_wallet::derivation::RecoveryPhrase;
-use anoma_wallet::identity::{ExternalIdentity, IdentifierString};
+use anoma_wallet::identity::{ExternalIdentity, IdentifierString, SignedKeyEvent};
 use anoma_wallet::intents::Tokens;
 use anoma_wallet::restore::{GAP_LIMIT, RestoreReport};
-use anoma_wallet::scan::ScanReport;
+use anoma_wallet::rotation::RotationReason;
+use anoma_wallet::scan::{KeyEventId, ScanReport};
 use anoma_wallet::store::{
-    IdentityKind, IntentState, ResourceState, SqlCipherStore, StoreHeader, StoreTx, WalletStore,
+    IdentityKind, IntentState, ResourceRecord, ResourceState, SqlCipherStore, StoreHeader, StoreTx,
+    TransactionKind, TransactionState, WalletStore,
 };
-use anoma_wallet::transaction::Fee;
+use anoma_wallet::submit::{EthereumKeyEventSubmitter, KeyEventSubmitter};
+use anoma_wallet::transaction::{Fee, Move, SentMove, UnmovedReason, UnmovedResource};
 use anoma_wallet::{Error, TokenKind, Wallet};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -124,7 +131,8 @@ enum Command {
         #[arg(value_name = "IDENTIFIER-STRING")]
         identifier_string: IdentifierString,
     },
-    /// Reads the settlement chain and prints what changed.
+    /// Reads the settlement chain and the key events on the home chain, prints what changed, and sends the moves of the
+    /// late resources of earlier keys if each option of a command that sends is given.
     Scan,
     /// The quantities of each kind.
     Balance {
@@ -171,6 +179,110 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         phrase_file: Option<PathBuf>,
     },
+    /// Asks for the phrase, signs the rotation of the keys of an identity, and sends the moves of its resources.
+    Rotate {
+        identity: u32,
+        /// Why the keys rotate: `theft` also moves the resources of the open intents and voids the intents.
+        #[arg(long, value_enum)]
+        reason: Reason,
+        /// The file for the signed key event [default: the output].
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// The file that holds the recovery phrase [default: a prompt on the terminal, with no echo].
+        #[arg(long, value_name = "FILE")]
+        phrase_file: Option<PathBuf>,
+    },
+    /// The signed key events of rotations.
+    #[command(subcommand)]
+    KeyEvent(KeyEventCommand),
+    /// The moves of the resources of earlier keys.
+    #[command(subcommand)]
+    Move(MoveCommand),
+    /// The fees of the moves that the rotation and the scan send.
+    #[command(subcommand)]
+    FeePolicy(FeePolicyCommand),
+}
+
+/// Why the keys of an identity rotate.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Reason {
+    /// A key may be in the hands of someone else.
+    Theft,
+    /// The open intents stay open.
+    Planned,
+}
+
+#[derive(Debug, Subcommand)]
+enum KeyEventCommand {
+    /// Submits a signed key event to its home chain through --home-rpc-url, and pays its gas with any funded account
+    /// there. It needs no wallet store.
+    Submit {
+        /// The file of the signed key event.
+        file: PathBuf,
+        #[command(flatten)]
+        signer: SignerOptions,
+    },
+}
+
+/// The account that pays the gas of a submission.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+struct SignerOptions {
+    /// An encrypted JSON keystore; a prompt with no echo asks for its password.
+    #[arg(long, value_name = "FILE")]
+    keystore: Option<PathBuf>,
+    /// The file that holds the private key, in hexadecimal.
+    #[arg(long, value_name = "FILE")]
+    private_key_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum MoveCommand {
+    /// The open moves, the resources that an earlier key can still spend, and those that someone else spent first.
+    List,
+    /// Moves the resources to the current keys of their identity, in one move. The fee is of the kind of the first
+    /// resource.
+    Send {
+        /// The commitments of the resources, each as 0x and 64 hexadecimal digits.
+        #[arg(required = true, value_name = "RESOURCE")]
+        resources: Vec<Commitment>,
+        /// The tokens of the kind of the first resource that the solver keeps.
+        #[arg(long, value_name = "N")]
+        fee: u128,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum FeePolicyCommand {
+    /// Sets the fee of a move of one resource of a kind.
+    Set {
+        /// The identifier string of the issuer of the tokens.
+        #[arg(long, value_name = "ISSUER")]
+        kind: IdentifierString,
+        /// The tokens of the same kind that the solver keeps.
+        #[arg(long, value_name = "N")]
+        fee: u128,
+    },
+}
+
+/// The commitment of a resource, as 0x and 64 hexadecimal digits.
+#[derive(Clone, Copy, Debug)]
+struct Commitment(Fr);
+
+impl FromStr for Commitment {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let invalid = || {
+            format!("the resource {text} is not 0x and 64 hexadecimal digits of a field element")
+        };
+        let digits = text.strip_prefix("0x").ok_or_else(invalid)?;
+        let bytes: [u8; 32] = alloy::hex::decode(digits)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(invalid)?;
+        Ok(Self(from_bytes(bytes).map_err(|_| invalid())?))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -187,6 +299,14 @@ enum IdentityCommand {
     List,
     /// The identifier string and the key state of an identity.
     Show { identity: u32 },
+    /// Asks for the phrase, keeps the key events that another wallet of the identity made, and sends the moves of the
+    /// resources of the earlier keys if each option of a command that sends is given.
+    Follow {
+        identity: u32,
+        /// The file that holds the recovery phrase [default: a prompt on the terminal, with no echo].
+        #[arg(long, value_name = "FILE")]
+        phrase_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -214,6 +334,14 @@ enum IntentCommand {
     },
     /// The intents, with their states.
     List,
+    /// Moves the offered resources of an open intent to the current keys. The intent is cancelled when the move
+    /// settles.
+    Cancel {
+        intent: u64,
+        /// The tokens of the offered kind that the solver keeps.
+        #[arg(long, value_name = "N")]
+        fee: u128,
+    },
 }
 
 /// A quantity of the tokens of an issuer, as `<ISSUER>:<N>`.
@@ -372,9 +500,72 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             })
         }
         Command::Scan => {
-            let mut wallet = open(global, Use::Local).await?;
+            let mut wallet = open(global, Use::SendIfGiven).await?;
             let report = wallet.scan().await?;
             Ok(scan_output(&report))
+        }
+        Command::Identity(IdentityCommand::Follow {
+            identity,
+            phrase_file,
+        }) => identity_follow(global, identity, phrase_file.as_deref()).await,
+        Command::Rotate {
+            identity,
+            reason,
+            out,
+            phrase_file,
+        } => {
+            rotate(
+                global,
+                identity,
+                reason,
+                out.as_deref(),
+                phrase_file.as_deref(),
+            )
+            .await
+        }
+        Command::KeyEvent(KeyEventCommand::Submit { file, signer }) => {
+            key_event_submit(global, &file, &signer).await
+        }
+        Command::Move(MoveCommand::List) => move_list(global).await,
+        Command::Move(MoveCommand::Send { resources, fee }) => {
+            let mut wallet = open(global, Use::Send).await?;
+            let consumed: Vec<Fr> = resources.iter().map(|resource| resource.0).collect();
+            let first = consumed[0];
+            let kind = wallet
+                .resources()?
+                .iter()
+                .find(|record| record.commitment == first)
+                .map(|record| kind_of(&record.resource))
+                .ok_or(Error::UnknownResource { commitment: first })?;
+            let sent = wallet
+                .send_moves(&[Move {
+                    consumed,
+                    fee: Fee {
+                        kind,
+                        quantity: fee,
+                    },
+                }])
+                .await?;
+            Ok(sent_moves_output(&sent))
+        }
+        Command::FeePolicy(FeePolicyCommand::Set { kind, fee }) => {
+            let mut wallet = open(global, Use::Local).await?;
+            let kind = wallet.token_kind(&kind).await?;
+            wallet.set_fee_policy(kind, fee)?;
+            Ok(Output {
+                text: format!("the fee of a move of one resource of {kind} is {fee}\n"),
+                json: json!({ "kind": kind.to_string(), "fee": fee.to_string() }),
+            })
+        }
+        Command::Intent(IntentCommand::Cancel { intent, fee }) => {
+            let mut wallet = open(global, Use::Send).await?;
+            let sent = wallet.cancel_intent(intent, fee).await?;
+            let mut output = sent_moves_output(std::slice::from_ref(&sent));
+            output.text.push_str(&format!(
+                "intent {intent} is cancelled when move {} settles\n",
+                sent.transaction
+            ));
+            Ok(output)
         }
         Command::Balance { identity } => {
             let mut wallet = open(global, Use::Local).await?;
@@ -687,6 +878,371 @@ async fn create(global: &GlobalOptions) -> Result<CliWallet, CliError> {
     Ok(Wallet::create(store, parts).await?)
 }
 
+/// Signs the rotation, writes its key event, and sends its moves. If the moves fail, the key event is still in the
+/// output or in the file, so that the user can submit it.
+async fn rotate(
+    global: &GlobalOptions,
+    identity: u32,
+    reason: Reason,
+    out: Option<&Path>,
+    phrase_file: Option<&Path>,
+) -> Result<Output, CliError> {
+    let phrase = read_phrase(phrase_file)?;
+    let mut wallet = open(global, Use::Send).await?;
+    let reason = match reason {
+        Reason::Theft => RotationReason::Theft,
+        Reason::Planned => RotationReason::Planned,
+    };
+    let rotation = wallet.rotate(identity, &phrase, reason)?;
+    let sequence_number = rotation.signed.key_event.sequence_number;
+    let document = rotation.signed.to_json();
+    if let Some(path) = out {
+        fs::write(path, &document).map_err(|error| {
+            format!(
+                "cannot write key event {sequence_number} of identity {identity} to {}: {error}",
+                path.display()
+            )
+        })?;
+    }
+    let sent = match wallet.send_moves(&rotation.moves).await {
+        Ok(sent) => sent,
+        Err(error) => {
+            if out.is_none() {
+                println!("{document}");
+            }
+            return Err(format!(
+                "the wallet keeps key event {sequence_number} of identity {identity}, but its moves are not sent: \
+                 {error}"
+            )
+            .into());
+        }
+    };
+    let mut output = sent_moves_output(&sent);
+    let mut text = match out {
+        Some(path) => format!(
+            "key event {sequence_number} of identity {identity} is in {}\n",
+            path.display()
+        ),
+        None => format!("key event {sequence_number} of identity {identity}:\n{document}\n"),
+    };
+    text.push_str(&output.text);
+    for intent in &rotation.voided_intents {
+        text.push_str(&format!("intent {intent} void\n"));
+    }
+    text.push_str(&unmoved_text(&rotation.unmoved));
+    text.push_str("Submit the key event with `key-event submit`.\n");
+    output.text = text;
+    output.json = json!({
+        "identity": identity,
+        "sequenceNumber": sequence_number,
+        "signedKeyEvent": match out {
+            Some(_) => Value::Null,
+            None => serde_json::from_str(&document)?,
+        },
+        "out": out.map(|path| path.display().to_string()),
+        "moves": output.json,
+        "voidedIntents": rotation.voided_intents,
+        "unmoved": unmoved_json(&rotation.unmoved),
+    });
+    Ok(output)
+}
+
+/// Keeps the key events of the home chain that another wallet made, and sends the moves if each option of a command
+/// that sends is given.
+async fn identity_follow(
+    global: &GlobalOptions,
+    identity: u32,
+    phrase_file: Option<&Path>,
+) -> Result<Output, CliError> {
+    let phrase = read_phrase(phrase_file)?;
+    let mut wallet = open(global, Use::SendIfGiven).await?;
+    let followed = wallet.follow_rotation(identity, &phrase).await?;
+    let mut text = String::new();
+    for sequence_number in &followed.sequence_numbers {
+        text.push_str(&format!(
+            "key event {sequence_number} of identity {identity} kept\n"
+        ));
+    }
+    let (sent, not_sent) = match parts::require_sending(global) {
+        Ok(()) if !followed.moves.is_empty() => {
+            let sent = wallet.send_moves(&followed.moves).await.map_err(|error| {
+                format!(
+                    "the wallet keeps the key events of identity {identity}, but the moves are not sent: {error}"
+                )
+            })?;
+            (sent, None)
+        }
+        Ok(()) => (Vec::new(), None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
+    let moves = sent_moves_output(&sent);
+    text.push_str(&moves.text);
+    if let Some(error) = &not_sent
+        && !followed.moves.is_empty()
+    {
+        text.push_str(&format!(
+            "{} moves not sent, because {error}: send them with `move send`\n",
+            followed.moves.len()
+        ));
+    }
+    text.push_str(&unmoved_text(&followed.unmoved));
+    Ok(Output {
+        text,
+        json: json!({
+            "identity": identity,
+            "sequenceNumbers": followed.sequence_numbers,
+            "moves": moves.json,
+            "notSent": not_sent.filter(|_| !followed.moves.is_empty()),
+            "unmoved": unmoved_json(&followed.unmoved),
+        }),
+    })
+}
+
+/// Submits a signed key event to its home chain. The RPC of the home chain is --home-rpc-url, else --rpc-url.
+async fn key_event_submit(
+    global: &GlobalOptions,
+    file: &Path,
+    signer: &SignerOptions,
+) -> Result<Output, CliError> {
+    let document = fs::read_to_string(file).map_err(|error| {
+        format!(
+            "cannot read the signed key event file {}: {error}",
+            file.display()
+        )
+    })?;
+    let signed = SignedKeyEvent::from_json(&document)
+        .map_err(|error| format!("the signed key event file {}: {error}", file.display()))?;
+    let url = global
+        .home_rpc_url
+        .as_deref()
+        .or(global.rpc_url.as_deref())
+        .ok_or("the command needs --home-rpc-url")?;
+    let gas_signer = gas_signer(signer)?;
+    let home = match &global.deployment {
+        Some(path) => DeploymentFile::read(path)?.home,
+        None => Deployments::known()
+            .home(signed.home_chain_id)
+            .ok_or_else(|| {
+                format!(
+                    "no known deployment of the home chain eip155:{}: give --deployment",
+                    signed.home_chain_id
+                )
+            })?,
+    };
+    let provider = ProviderBuilder::new()
+        .wallet(gas_signer)
+        .connect(url)
+        .await
+        .map_err(|error| format!("cannot connect to the RPC {url}: {error}"))?
+        .erased();
+    let submission = EthereumKeyEventSubmitter::new(provider, home)
+        .submit(&signed)
+        .await?;
+    let sequence_number = signed.key_event.sequence_number;
+    let mut text = String::new();
+    if submission.account_created {
+        text.push_str(&format!("account {} created\n", signed.identifier));
+    }
+    text.push_str(&format!(
+        "key event {sequence_number} of the account {} on chain\n",
+        signed.identifier
+    ));
+    Ok(Output {
+        text,
+        json: json!({
+            "identifier": signed.identifier.to_string(),
+            "sequenceNumber": sequence_number,
+            "accountCreated": submission.account_created,
+            "transactions": submission.transactions.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// The signer of the account that pays the gas: from the keystore with the password of a prompt, or from the file of
+/// the private key.
+fn gas_signer(signer: &SignerOptions) -> Result<PrivateKeySigner, CliError> {
+    match (&signer.keystore, &signer.private_key_file) {
+        (Some(path), _) => {
+            let password = Zeroizing::new(
+                rpassword::prompt_password("Keystore password: ")
+                    .map_err(|error| format!("cannot read the keystore password: {error}"))?,
+            );
+            Ok(
+                PrivateKeySigner::decrypt_keystore(path, password.as_bytes()).map_err(|error| {
+                    format!("cannot decrypt the keystore {}: {error}", path.display())
+                })?,
+            )
+        }
+        (None, Some(path)) => {
+            let key = read_secret_file(path, "private key")?;
+            Ok(PrivateKeySigner::from_str(key.trim()).map_err(|_| {
+                format!(
+                    "the private key file {} does not hold a private key in hexadecimal",
+                    path.display()
+                )
+            })?)
+        }
+        (None, None) => Err("the command needs --keystore or --private-key-file".into()),
+    }
+}
+
+/// The open moves, the exposed resources and the resources that someone else spent first.
+async fn move_list(global: &GlobalOptions) -> Result<Output, CliError> {
+    let mut wallet = open(global, Use::Local).await?;
+    let mut text = String::new();
+    let mut moves = Vec::new();
+    for record in wallet.transactions()? {
+        let state = match (record.kind, record.state) {
+            (TransactionKind::Move, TransactionState::Proved) => "proved",
+            (TransactionKind::Move, TransactionState::InPool) => "in the pool",
+            _ => continue,
+        };
+        text.push_str(&format!(
+            "move {} {state}: {} resources, fee {} of {}, pool entry expires at {}\n",
+            record.id,
+            record.consumed.len(),
+            record.fee_quantity,
+            record.fee_kind,
+            record.expires_at
+        ));
+        moves.push(json!({
+            "transaction": record.id,
+            "state": state,
+            "consumed": record.consumed.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
+            "feeKind": record.fee_kind.to_string(),
+            "fee": record.fee_quantity.to_string(),
+            "sentAtBlock": record.sent_at_block,
+            "expiresAt": record.expires_at,
+        }));
+    }
+    let exposure = wallet.exposed_resources()?;
+    for record in &exposure.exposed {
+        text.push_str(&format!(
+            "exposed {}: {}\n",
+            to_hex(record.commitment),
+            resource_text(record)
+        ));
+    }
+    for record in &exposure.spent_by_other {
+        text.push_str(&format!(
+            "spent by someone else {}: {}\n",
+            to_hex(record.commitment),
+            resource_text(record)
+        ));
+    }
+    Ok(Output {
+        text,
+        json: json!({
+            "moves": moves,
+            "exposed": exposure.exposed.iter().map(resource_json).collect::<Vec<_>>(),
+            "spentByOther": exposure.spent_by_other.iter().map(resource_json).collect::<Vec<_>>(),
+        }),
+    })
+}
+
+fn kind_of(resource: &Resource) -> TokenKind {
+    TokenKind {
+        logic_ref: resource.logic_ref,
+        label_ref: resource.label_ref,
+    }
+}
+
+fn resource_text(record: &ResourceRecord) -> String {
+    format!(
+        "{} of {} of identity {} key event {}",
+        record.resource.quantity,
+        kind_of(&record.resource),
+        record.owner.identity,
+        record.owner.sequence_number
+    )
+}
+
+fn resource_json(record: &ResourceRecord) -> Value {
+    json!({
+        "commitment": to_hex(record.commitment),
+        "identity": record.owner.identity,
+        "sequenceNumber": record.owner.sequence_number,
+        "kind": kind_of(&record.resource).to_string(),
+        "quantity": record.resource.quantity.to_string(),
+    })
+}
+
+fn sent_moves_output<I: std::fmt::Display>(sent: &[SentMove<I>]) -> Output {
+    let mut text = String::new();
+    for sent_move in sent {
+        text.push_str(&format!(
+            "move {} in the pool as {}: {} resources\n",
+            sent_move.transaction,
+            sent_move.pool_id,
+            sent_move.consumed.len()
+        ));
+    }
+    Output {
+        text,
+        json: Value::Array(
+            sent.iter()
+                .map(|sent_move| {
+                    json!({
+                        "transaction": sent_move.transaction,
+                        "poolId": sent_move.pool_id.to_string(),
+                        "consumed": sent_move.consumed.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
+                        "created": sent_move.created.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn unmoved_reason(reason: &UnmovedReason) -> String {
+    match reason {
+        UnmovedReason::NoFeePolicy => {
+            "its kind has no fee policy: set one with `fee-policy set`".to_owned()
+        }
+        UnmovedReason::FeeNotBelowQuantity { fee } => {
+            format!("the fee policy {fee} of its kind is not below its quantity")
+        }
+        UnmovedReason::NotSent { error } => format!("its move is not sent: {error}"),
+    }
+}
+
+fn unmoved_text(unmoved: &[UnmovedResource]) -> String {
+    unmoved
+        .iter()
+        .map(|resource| {
+            format!(
+                "not moved {} of {}: {}\n",
+                to_hex(resource.commitment),
+                resource.kind,
+                unmoved_reason(&resource.reason)
+            )
+        })
+        .collect()
+}
+
+fn unmoved_json(unmoved: &[UnmovedResource]) -> Value {
+    Value::Array(
+        unmoved
+            .iter()
+            .map(|resource| {
+                json!({
+                    "commitment": to_hex(resource.commitment),
+                    "kind": resource.kind.to_string(),
+                    "reason": unmoved_reason(&resource.reason),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn key_event_ids_json(ids: &[KeyEventId]) -> Value {
+    Value::Array(
+        ids.iter()
+            .map(|id| json!({ "identity": id.identity, "sequenceNumber": id.sequence_number }))
+            .collect(),
+    )
+}
+
 /// Opens the store and the wallet on the deployments in the store.
 async fn open(global: &GlobalOptions, use_: Use) -> Result<CliWallet, CliError> {
     let directory = store_directory(global)?;
@@ -845,6 +1401,33 @@ fn scan_output(report: &ScanReport) -> Output {
             "intent {id} void: another transaction spent an offered resource first\n"
         ));
     }
+    for id in &report.cancelled_intents {
+        text.push_str(&format!("intent {id} cancelled: its move settled\n"));
+    }
+    for id in &report.superseded {
+        text.push_str(&format!(
+            "key event {} of identity {} superseded: the home chain has another key event with its sequence number\n",
+            id.sequence_number, id.identity
+        ));
+    }
+    for id in &report.reverted_key_events {
+        text.push_str(&format!(
+            "key event {} of identity {} left the home chain: submit it again\n",
+            id.sequence_number, id.identity
+        ));
+    }
+    for id in &report.other_key_events {
+        text.push_str(&format!(
+            "key event {} of identity {} is on the home chain from another wallet: take it with `identity follow`\n",
+            id.sequence_number, id.identity
+        ));
+    }
+    for id in &report.moves {
+        text.push_str(&format!(
+            "move {id} sent for a late resource of an earlier key\n"
+        ));
+    }
+    text.push_str(&unmoved_text(&report.unmoved));
     for pending in &report.pending {
         text.push_str(&format!(
             "transaction {} in the pool for {} blocks{}\n",
@@ -891,6 +1474,12 @@ fn scan_output(report: &ScanReport) -> Output {
                 "age": pending.age,
                 "expired": pending.expired,
             })).collect::<Vec<_>>(),
+            "cancelledIntents": report.cancelled_intents,
+            "superseded": key_event_ids_json(&report.superseded),
+            "revertedKeyEvents": key_event_ids_json(&report.reverted_key_events),
+            "otherKeyEvents": key_event_ids_json(&report.other_key_events),
+            "moves": report.moves,
+            "unmoved": unmoved_json(&report.unmoved),
             "reorged": report.reorged,
             "nextBlock": next_block,
         }),
