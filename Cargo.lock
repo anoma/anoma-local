@@ -1178,6 +1178,7 @@ dependencies = [
  "anoma-wallet",
  "anyhow",
  "clap",
+ "nostr",
  "rand_core 0.6.4",
  "serde_json",
  "tempfile",

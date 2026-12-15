@@ -36,6 +36,14 @@ where
     /// Builds the announcement of the current key event of the identity, signs it with the owner key and the gas key,
     /// and puts it in each pool. An error of one pool does not stop the others.
     pub async fn announce(&mut self) -> Result<AnnouncementReport, Error> {
+        let created_at = unix_now();
+        // Also after an error, so that a run does not repeat a failed announcement at once.
+        self.next_announcement = self
+            .pools
+            .iter()
+            .map(|pool| pool.lifetime().as_secs())
+            .min()
+            .map(|lifetime| created_at + (lifetime / 2).max(1));
         let (current, _) = self.key_events()?;
         let logic_refs = self
             .solver()?
@@ -51,7 +59,6 @@ where
         let sequence_number = self
             .wallet
             .next_announcement_sequence_number(self.identity)?;
-        let created_at = unix_now();
         let mut announcement = SolverAnnouncement {
             version: ANNOUNCEMENT_VERSION,
             identifier,
@@ -88,17 +95,11 @@ where
                 report.pool_errors.push((index, error.to_string()));
             }
         }
-        self.next_announcement = self
-            .pools
-            .iter()
-            .map(|pool| pool.lifetime().as_secs())
-            .min()
-            .map(|lifetime| created_at + lifetime / 2);
         Ok(report)
     }
 
-    /// The time of the next announcement, in Unix seconds: half of the shortest pool lifetime after the last one. It is
-    /// none before the first announcement, and with no pool.
+    /// The time of the next announcement, in Unix seconds: half of the shortest pool lifetime, and at least one second,
+    /// after the start of the last one. It is none before the first announcement, and with no pool.
     pub fn next_announcement(&self) -> Option<u64> {
         self.next_announcement
     }

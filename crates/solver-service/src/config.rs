@@ -1,6 +1,7 @@
-//! The options of `anoma-solver run` (contracts/cli.md, The solver), and the service that they give. Secrets come only
-//! from files that an option names (FR-021 of spec 001).
+//! The options of `anoma-solver run` and `anoma-solver announce` (contracts/cli.md, The solver), and the service that
+//! they give. Secrets come only from files that an option names (FR-021 of spec 001).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use anoma_wallet::resolver::RpcKeyStateReader;
 use anoma_wallet::store::{Settings, SqlCipherStore, SqlCipherStoreError, StoreTx, WalletStore};
 use anoma_wallet::{SolverChoice, Wallet, WalletParts};
 use clap::ArgGroup;
+use nostr::key::Keys;
 use zeroize::Zeroizing;
 
 use crate::round::{RoundOptions, SolverService};
@@ -29,13 +31,16 @@ use crate::submitter::{
 /// The name of the SQLite file of the wallet store in the store directory, as `anoma-wallet` names it.
 const STORE_FILE: &str = "wallet.db";
 
+/// The default `--nostr-key-file` in the store directory.
+const NOSTR_KEY_FILE: &str = "nostr.key";
+
 /// The default of `--max-submission-bytes`.
 pub const MAX_SUBMISSION_BYTES: usize = 1 << 20;
 
 /// The default of `--max-submissions`.
 pub const MAX_SUBMISSIONS: usize = 1_000;
 
-/// The service of `anoma-solver run`.
+/// The service of `anoma-solver run` and `anoma-solver announce`.
 pub type RpcSolverService = SolverService<
     SqlCipherStore,
     RpcKeyStateReader,
@@ -46,7 +51,7 @@ pub type RpcSolverService = SolverService<
     AlloySubmitter,
 >;
 
-/// The options of `anoma-solver run`.
+/// The options of `anoma-solver run` and `anoma-solver announce`.
 #[derive(Debug, clap::Args)]
 #[command(group(ArgGroup::new("gas_key").required(true).args(["keystore", "private_key_file"])))]
 pub struct RunOptions {
@@ -121,6 +126,11 @@ pub struct RunOptions {
     #[arg(long, env = "ANOMA_SOLVER_GAS_KEY_FILE", value_name = "FILE")]
     pub private_key_file: Option<PathBuf>,
 
+    /// The file that holds the Nostr key that signs the announcement events. The first run makes it with a new key if it
+    /// does not exist [default: nostr.key in the store directory].
+    #[arg(long, env = "ANOMA_SOLVER_NOSTR_KEY_FILE", value_name = "FILE")]
+    pub nostr_key_file: Option<PathBuf>,
+
     /// The smallest fee for a type of submission, `intent` or `fee`, and the tokens of an issuer. The solver skips a
     /// kind with no entry.
     #[arg(long, value_name = "TYPE:ISSUER:N")]
@@ -193,7 +203,7 @@ impl FromStr for MinimumFeeOption {
     }
 }
 
-/// An error at the start of `anoma-solver run`. Its message names the option or the file.
+/// An error at the start of `anoma-solver run` or `anoma-solver announce`. Its message names the option or the file.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
     #[error("give --keystore with --keystore-password-file, or --private-key-file")]
@@ -223,6 +233,13 @@ pub enum StartError {
     },
     #[error("the solver store has no identity")]
     NoIdentity,
+    #[error("the nostr key file {} holds no Nostr secret key", path.display())]
+    NoNostrKey { path: PathBuf },
+    #[error("cannot make the nostr key file {}: {source}", path.display())]
+    NewNostrKey {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error(transparent)]
     Deployment(#[from] DeploymentFileError),
     #[error("cannot connect to the RPC {url}: {reason}")]
@@ -249,7 +266,7 @@ impl From<anoma_wallet::Error> for StartError {
     }
 }
 
-/// What `anoma-solver run` starts with.
+/// What `anoma-solver run` and `anoma-solver announce` start with.
 pub struct Started {
     pub service: RpcSolverService,
     /// The provider of the settlement chain, for its new blocks.
@@ -274,6 +291,12 @@ impl RunOptions {
         }
         let directory = self.store_directory()?;
         let (store, settings) = self.open_store(&directory)?;
+        let nostr_keys = nostr_keys(
+            &self
+                .nostr_key_file
+                .clone()
+                .unwrap_or_else(|| directory.join(NOSTR_KEY_FILE)),
+        )?;
         let (home, deployment) = match &self.deployment {
             Some(path) => {
                 let file = DeploymentFile::read(path)?;
@@ -340,7 +363,8 @@ impl RunOptions {
                     .map_err(|source| StartError::Pool {
                         locator: locator.to_string(),
                         source: Box::new(source),
-                    })?,
+                    })?
+                    .with_announcement_keys(nostr_keys.clone()),
             );
         }
         let options = RoundOptions {
@@ -404,6 +428,39 @@ impl RunOptions {
             .ok_or(anoma_wallet::Error::NoWallet)?;
         Ok((store, settings))
     }
+}
+
+/// The Nostr key of the file. If the file does not exist, it makes the file with a new key.
+fn nostr_keys(path: &Path) -> Result<Keys, StartError> {
+    match read_secret_file(path, "nostr key") {
+        Ok(contents) => Keys::parse(&contents).map_err(|_| StartError::NoNostrKey {
+            path: path.to_path_buf(),
+        }),
+        Err(StartError::SecretFile { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            new_nostr_key_file(path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A new Nostr key, in a new file that only the owner can read.
+fn new_nostr_key_file(path: &Path) -> Result<Keys, StartError> {
+    let keys = Keys::generate();
+    let contents = Zeroizing::new(format!("{}\n", keys.secret_key().to_secret_hex()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .and_then(|mut file| file.write_all(contents.as_bytes()))
+        .map_err(|source| StartError::NewNostrKey {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    Ok(keys)
 }
 
 /// The contents of a secret file, without the line ends at its end.
