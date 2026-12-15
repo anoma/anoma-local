@@ -5,37 +5,27 @@
 
 #![cfg(feature = "slow-tests")]
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use alloy::providers::Provider;
 use anoma_arm::Fr;
 use anoma_arm::field::from_bytes;
-use anoma_bindings::deployments::Deployment;
-use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, received};
-use anoma_intent_pool::{IntentPool, MemoryIntentPool};
-use anoma_prover::circuit_prover::{
-    CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
-};
-use anoma_prover::cli_prover::CliProver;
+use anoma_intent_pool::IntentPool;
 use anoma_prover::{action, transaction};
 use anoma_solver::Solver;
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_token::TokenLogic;
-use anoma_wallet::chain::RpcChainReader;
+use anoma_wallet::TokenKind;
 use anoma_wallet::derivation::RecoveryPhrase;
-use anoma_wallet::identity::ExternalIdentity;
-use anoma_wallet::resolver::RpcKeyStateReader;
-use anoma_wallet::store::MemoryStore;
 use anoma_wallet::transaction::{Balance, Fee};
-use anoma_wallet::{TokenKind, Wallet, WalletParts};
 use anyhow::Context;
 use tempfile::TempDir;
-
-/// The block range of the readers.
-const BLOCK_RANGE: u64 = 1_000;
 
 /// The tokens that the mint gives to the sender.
 const MINTED: u128 = 10;
@@ -45,8 +35,6 @@ const TRANSFERRED: u128 = 6;
 
 /// The tokens that the sender leaves for the solver.
 const FEE: u128 = 1;
-
-type RpcWallet = Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -> anyhow::Result<()>
@@ -67,8 +55,8 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         token_logic: Arc::new(TokenLogic::default()),
     };
     let (receiver_phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
-    let mut receiver = wallet(&chain, &solver).await?;
-    let mut sender = wallet(&chain, &solver).await?;
+    let mut receiver = common::wallet(&chain, &solver).await?;
+    let mut sender = common::wallet(&chain, &solver).await?;
     let identity = receiver.create_identity(&receiver_phrase)?;
     sender.create_identity(&sender_phrase)?;
 
@@ -78,13 +66,12 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         logic_ref: fixtures::token_logic_ref()?,
         label_ref: apple.key_hash(),
     };
-    let mut mint = fixtures::mint(&apple, token(kind, MINTED, &sender_identity), 21)?;
-    for created in mint.created_mut() {
-        created.app_data = GrumpkinDiscovery.app_data(
-            &sender_identity.grumpkin_public_keys(),
-            &created.resource.to_fields(),
-        )?;
-    }
+    let mint = common::mint(
+        &apple,
+        common::token(kind, MINTED, &sender_identity),
+        &sender_identity,
+        21,
+    )?;
     chain
         .execute(&transaction::prove(
             prover,
@@ -194,71 +181,4 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         "the identities have no key in common"
     );
     Ok(())
-}
-
-/// A wallet with a store in memory on the anvil chain, and a pool in memory for the solver.
-async fn wallet(
-    chain: &Chain,
-    solver: &Solver<GrumpkinDiscovery, CpSatMatcher>,
-) -> anyhow::Result<RpcWallet> {
-    let parts = WalletParts {
-        key_states: RpcKeyStateReader::new(chain.provider(), 0, BLOCK_RANGE),
-        chain: RpcChainReader::new(chain.provider(), *chain.verifier.address(), BLOCK_RANGE),
-        pool: MemoryIntentPool::default(),
-        prover: Arc::new(SharedCliProver(fixtures::circuit_prover())),
-        home: chain.home,
-        deployment: Deployment {
-            verifier: chain.deployment,
-            deployment_block: 0,
-        },
-        solver: solver.secret_keys.public_keys(),
-    };
-    Ok(Wallet::create(MemoryStore::default(), parts).await?)
-}
-
-/// A token of `quantity` of `kind` for the external identity. The action that creates it sets its nonce.
-fn token(
-    kind: TokenKind,
-    quantity: u128,
-    owner: &ExternalIdentity,
-) -> anoma_arm::resource::Resource {
-    anoma_arm::resource::Resource {
-        logic_ref: kind.logic_ref,
-        label_ref: kind.label_ref,
-        value_ref: owner.owner_key_hash(),
-        quantity,
-        nonce: Fr::from(0u64),
-        nullifier_key_commitment: owner.nullifier_key_commitment,
-        is_ephemeral: false,
-        rand_seed: Fr::from(31u64),
-    }
-}
-
-/// The prover of the fixtures, which the wallet shares.
-struct SharedCliProver(&'static CliProver);
-
-impl CircuitProver for SharedCliProver {
-    fn verification_key(&self, circuit: &str) -> Result<VerificationKey, CircuitError> {
-        self.0.verification_key(circuit)
-    }
-
-    fn prove(
-        &self,
-        circuit: &str,
-        inputs: &CircuitInputs,
-        target: Target,
-    ) -> Result<Proof, CircuitError> {
-        self.0.prove(circuit, inputs, target)
-    }
-
-    fn verify(
-        &self,
-        circuit: &str,
-        key: &VerificationKey,
-        proof: &[Fr],
-        public_inputs: &[Fr],
-        target: Target,
-    ) -> Result<(), CircuitError> {
-        self.0.verify(circuit, key, proof, public_inputs, target)
-    }
 }

@@ -26,8 +26,8 @@ use crate::chain::{ChainCursor, ChainReader};
 use crate::identity::{ExternalIdentity, IdentifierString, InternalIdentity};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    KeyEventState, ResourceRecord, ResourceState, StoreTx, TransactionKind, TransactionRecord,
-    TransactionState, WalletStore,
+    KeyEventRecord, KeyEventState, ResourceRecord, ResourceState, StoreTx, TransactionKind,
+    TransactionRecord, TransactionState, WalletStore,
 };
 use crate::{Error, Stop, TokenKind, Wallet, transact};
 
@@ -40,6 +40,21 @@ pub struct Spend {
     pub owner: InternalIdentity,
     /// The path of the commitment of the token in the commitment tree.
     pub path: MembershipPath,
+}
+
+impl Spend {
+    /// The witness of the consumed token, whose logic signs with the owner key.
+    pub(crate) fn witness(&self) -> ResourceWitness {
+        let logic: Arc<dyn ResourceLogic> = Arc::new(TokenLogic {
+            signer: Some(Arc::new(self.owner.owner_signing_key().clone())),
+        });
+        ResourceWitness::consumed(
+            self.resource,
+            logic,
+            self.owner.nullifier_key(),
+            Membership::Persistent(self.path.clone()),
+        )
+    }
 }
 
 /// A token that a partial transaction creates, and the public keys with which its receiver finds it.
@@ -111,17 +126,7 @@ pub fn prove_with_fee(
     let resources =
         spends
             .iter()
-            .map(|spend| {
-                let logic: Arc<dyn ResourceLogic> = Arc::new(TokenLogic {
-                    signer: Some(Arc::new(spend.owner.owner_signing_key().clone())),
-                });
-                ResourceWitness::consumed(
-                    spend.resource,
-                    logic,
-                    spend.owner.nullifier_key(),
-                    Membership::Persistent(spend.path.clone()),
-                )
-            })
+            .map(Spend::witness)
             .chain(outputs.iter().map(|output| {
                 ResourceWitness::created(output.resource, Arc::clone(&created_logic))
             }))
@@ -238,10 +243,10 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
     }
 
     /// Sends `quantity` of `kind` from the identity `from` to the identifier string `to`, with the fee for the solver
-    /// (FR-007, FR-008, FR-013). The wallet resolves `to`, consumes the unspent resources of the published external
-    /// identities of `from` with the largest quantities first, creates the token for the current external identity of
-    /// `to` and the change for the latest external identity of `from`, and puts the partial transaction in the pool. The
-    /// consumed resources are reserved until the transaction settles or fails.
+    /// (FR-007, FR-008, FR-013). The wallet resolves `to`, consumes the unspent resources of the published and the
+    /// unpublished external identities of `from` with the largest quantities first, creates the token for the current
+    /// external identity of `to` and the change for the latest external identity of `from`, and puts the partial
+    /// transaction in the pool. The consumed resources are reserved until the transaction settles or fails.
     pub async fn transfer(
         &mut self,
         from: u32,
@@ -335,8 +340,7 @@ struct TransferPlan {
     change_owner: InternalIdentity,
 }
 
-/// Selects for each kind that the transfer needs the unspent resources of the published external identities of `from`,
-/// with the largest quantities first, until they cover the need.
+/// Selects for each kind that the transfer needs the unspent resources of `from`.
 fn plan_transfer<T: StoreTx>(
     tx: &mut T,
     from: u32,
@@ -344,6 +348,32 @@ fn plan_transfer<T: StoreTx>(
     quantity: u128,
     fee: Fee,
 ) -> Result<TransferPlan, Stop<T::Error>> {
+    let key_events = key_events(tx, from)?;
+    let change_owner = current_key_event(&key_events, from)?
+        .internal_identity
+        .clone();
+    // The sums of many quantities of 128 bits can need more bits.
+    let mut needs: BTreeMap<TokenKind, U256> = BTreeMap::new();
+    *needs.entry(kind).or_default() += U256::from(quantity);
+    *needs.entry(fee.kind).or_default() += U256::from(fee.quantity);
+    let candidates = tx
+        .resources()?
+        .into_iter()
+        .filter(|record| record.owner.identity == from && record.state == ResourceState::Unspent)
+        .collect();
+    let (selected, change) = select(candidates, &needs).map_err(Stop::Wallet)?;
+    Ok(TransferPlan {
+        spends: spends(tx, &key_events, &selected)?,
+        change,
+        change_owner,
+    })
+}
+
+/// The key events of identity `from`, or `UnknownIdentity` if the wallet has no such identity.
+pub(crate) fn key_events<T: StoreTx>(
+    tx: &T,
+    from: u32,
+) -> Result<Vec<KeyEventRecord>, Stop<T::Error>> {
     if !tx
         .identities()?
         .iter()
@@ -351,33 +381,32 @@ fn plan_transfer<T: StoreTx>(
     {
         return Err(Stop::Wallet(Error::UnknownIdentity { identity: from }));
     }
-    let key_events = tx.key_events(from)?;
-    let Some(change_owner) = key_events
+    Ok(tx.key_events(from)?)
+}
+
+/// The current key event of identity `from`: the latest one that is not superseded.
+pub(crate) fn current_key_event<E>(
+    key_events: &[KeyEventRecord],
+    from: u32,
+) -> Result<&KeyEventRecord, Stop<E>> {
+    key_events
         .iter()
         .filter(|record| record.state != KeyEventState::Superseded)
         .max_by_key(|record| record.key_event.sequence_number)
-        .map(|record| record.internal_identity.clone())
-    else {
-        return Err(Stop::Wallet(Error::UnknownIdentity { identity: from }));
-    };
-    // The sums of many quantities of 128 bits can need more bits.
-    let mut needs: BTreeMap<TokenKind, U256> = BTreeMap::new();
-    *needs.entry(kind).or_default() += U256::from(quantity);
-    *needs.entry(fee.kind).or_default() += U256::from(fee.quantity);
-    let mut candidates: Vec<ResourceRecord> = tx
-        .resources()?
-        .into_iter()
-        .filter(|record| {
-            record.owner.identity == from
-                && record.owner.unpublished.is_none()
-                && record.state == ResourceState::Unspent
-        })
-        .collect();
+        .ok_or(Stop::Wallet(Error::UnknownIdentity { identity: from }))
+}
+
+/// Selects from `candidates`, for each kind of `needs`, the resources with the largest quantities first until they
+/// cover the need. Returns the selected resources and the change of each kind whose resources exceed the need.
+pub(crate) fn select(
+    mut candidates: Vec<ResourceRecord>,
+    needs: &BTreeMap<TokenKind, U256>,
+) -> Result<(Vec<ResourceRecord>, BTreeMap<TokenKind, u128>), Error> {
     candidates.sort_by_key(|record| std::cmp::Reverse(record.resource.quantity));
     let saturated = |sum: U256| u128::try_from(sum).unwrap_or(u128::MAX);
     let mut selected = Vec::new();
     let mut change = BTreeMap::new();
-    for (&kind, &need) in &needs {
+    for (&kind, &need) in needs {
         let mut sum = U256::ZERO;
         for record in candidates
             .iter()
@@ -387,30 +416,49 @@ fn plan_transfer<T: StoreTx>(
                 break;
             }
             sum += U256::from(record.resource.quantity);
-            selected.push(record);
+            selected.push(record.clone());
         }
         if sum < need {
-            return Err(Stop::Wallet(Error::InsufficientFunds {
+            return Err(Error::InsufficientFunds {
                 kind,
                 needed: saturated(need),
                 available: saturated(sum),
-            }));
+            });
         }
         if sum > need {
             // The change is less than the quantity of the last selected resource, so it fits in 128 bits.
             change.insert(kind, saturated(sum - need));
         }
     }
+    Ok((selected, change))
+}
+
+/// The spends of the resources: the keys of the external identity that owns each, published or unpublished, and its
+/// path in the commitment tree that the store holds.
+pub(crate) fn spends<T: StoreTx>(
+    tx: &T,
+    key_events: &[KeyEventRecord],
+    records: &[ResourceRecord],
+) -> Result<Vec<Spend>, Stop<T::Error>> {
     let commitments = tx.commitments()?;
     let mut belt = Belt::default();
     belt.append(&commitments)
         .map_err(|error| Stop::Wallet(Error::prover(error)))?;
-    let mut spends = Vec::with_capacity(selected.len());
-    for record in selected {
-        let owner = key_events
+    let mut spends = Vec::with_capacity(records.len());
+    for record in records {
+        let key_event = key_events
             .iter()
             .find(|key_event| key_event.key_event.sequence_number == record.owner.sequence_number)
-            .ok_or(Stop::Wallet(Error::UnknownIdentity { identity: from }))?;
+            .ok_or(Stop::Wallet(Error::UnknownIdentity {
+                identity: record.owner.identity,
+            }))?;
+        let owner = match record.owner.unpublished {
+            None => key_event.internal_identity.clone(),
+            Some(index) => key_event
+                .derivation_secret
+                .unpublished_identity(index)
+                .map_err(|error| Stop::Wallet(error.into()))?,
+        };
         let index = commitments
             .iter()
             .position(|commitment| *commitment == record.commitment)
@@ -419,21 +467,17 @@ fn plan_transfer<T: StoreTx>(
             }))?;
         spends.push(Spend {
             resource: record.resource,
-            owner: owner.internal_identity.clone(),
+            owner,
             path: belt
                 .path(index)
                 .map_err(|error| Stop::Wallet(Error::prover(error)))?,
         });
     }
-    Ok(TransferPlan {
-        spends,
-        change,
-        change_owner,
-    })
+    Ok(spends)
 }
 
 /// Sets the state of the resources with the commitments.
-fn set_states<T: StoreTx>(
+pub(crate) fn set_states<T: StoreTx>(
     tx: &mut T,
     commitments: &[Fr],
     state: ResourceState,
@@ -447,7 +491,7 @@ fn set_states<T: StoreTx>(
 }
 
 /// A token of `quantity` of `kind` that `owner` can find and spend, with a random seed. The action sets its nonce.
-fn token(kind: TokenKind, quantity: u128, owner: &ExternalIdentity) -> Resource {
+pub(crate) fn token(kind: TokenKind, quantity: u128, owner: &ExternalIdentity) -> Resource {
     Resource {
         logic_ref: kind.logic_ref,
         label_ref: kind.label_ref,
@@ -460,7 +504,7 @@ fn token(kind: TokenKind, quantity: u128, owner: &ExternalIdentity) -> Resource 
     }
 }
 
-fn kind_of(resource: &Resource) -> TokenKind {
+pub(crate) fn kind_of(resource: &Resource) -> TokenKind {
     TokenKind {
         logic_ref: resource.logic_ref,
         label_ref: resource.label_ref,
@@ -499,7 +543,7 @@ fn check_balance(spends: &[Spend], outputs: &[Output], fee: Fee) -> Result<(), E
 }
 
 /// Forwards to the shared prover of the wallet, because `action::prove` takes a prover of a known size.
-struct Forward<'a>(&'a (dyn CircuitProver + Send + Sync));
+pub(crate) struct Forward<'a>(pub(crate) &'a (dyn CircuitProver + Send + Sync));
 
 impl CircuitProver for Forward<'_> {
     fn verification_key(&self, circuit: &str) -> Result<VerificationKey, CircuitError> {
