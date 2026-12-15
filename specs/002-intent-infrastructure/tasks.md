@@ -78,8 +78,8 @@ description: "Task list of the feature Intent Infrastructure"
 
 ### The submitter (D6, contracts/interfaces.md)
 
-- [ ] T019 Write the contract test suite of `TransactionSubmitter` in `crates/solver-service/src/testing.rs`, behind the feature `testing`, as `contracts/interfaces.md` lists the contract tests.
-- [ ] T020 Implement the trait `TransactionSubmitter`, `SentStatus` and `MemorySubmitter` in `crates/solver-service/src/submitter.rs`, and run the suite of T019 for `MemorySubmitter` in `crates/solver-service/tests/submitter.rs`.
+- [X] T019 Write the contract test suite of `TransactionSubmitter` in `crates/solver-service/src/testing.rs`, behind the feature `testing`, as `contracts/interfaces.md` lists the contract tests.
+- [X] T020 Implement the trait `TransactionSubmitter`, `SentStatus` and `MemorySubmitter` in `crates/solver-service/src/submitter.rs`, and run the suite of T019 for `MemorySubmitter` in `crates/solver-service/tests/submitter.rs`.
 - [ ] T021 Implement `AlloySubmitter` in `crates/solver-service/src/submitter.rs`: an alloy provider of the settlement chain, a local signer from a keystore or a private-key file, the errors of `contracts/interfaces.md` with the reverts decoded by `anoma-bindings`, and `sign_announcement` as EIP-712 signs. Run the suite of T019 for it on anvil in `crates/integration-test/tests/alloy_submitter.rs` (`slow-tests`).
 
 ### The wallet records and parts (D9, D10, contracts/library.md)

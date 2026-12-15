@@ -1158,6 +1158,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "anoma-solver-service"
+version = "0.1.0"
+dependencies = [
+ "alloy",
+ "anoma-arm",
+ "anoma-bindings",
+ "anoma-prover",
+ "anoma-wallet",
+ "anyhow",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "anoma-token"
 version = "0.1.0"
 dependencies = [

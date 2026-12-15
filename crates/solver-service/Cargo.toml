@@ -1,0 +1,30 @@
+[package]
+name = "anoma-solver-service"
+description = "The solver service of anoma-local: it reads the intent pools, fills the submissions with the solver, proves the transaction, sends it to the AnomaVerifier and pays its gas"
+version = { workspace = true }
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+
+[features]
+# The contract test suite of the transaction submitter, for the crates that implement it.
+testing = []
+# Runs the tests that prove transactions and execute them on anvil, which take minutes and many gigabytes of memory.
+slow-tests = []
+
+[dependencies]
+alloy = { workspace = true }
+anoma-arm = { workspace = true }
+anoma-bindings = { workspace = true }
+anoma-prover = { workspace = true }
+anoma-wallet = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+
+[[test]]
+name = "submitter"
+required-features = ["testing"]
