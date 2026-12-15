@@ -52,7 +52,7 @@ async fn a_rotation_after_a_theft_moves_the_tokens_and_the_copy_of_the_store_spe
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple] = [4u64, 1001].map(Party::new);
-    let solver = common::solver(&sally);
+    let mut solver = common::solver(&sally);
     let (phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
     let mut wallet = common::wallet(&chain, &solver).await?;
     let mut sender = common::wallet(&chain, &solver).await?;
@@ -108,6 +108,7 @@ async fn a_rotation_after_a_theft_moves_the_tokens_and_the_copy_of_the_store_spe
 
     // The user rotates for a theft, and a party with no link to the identity submits the key event.
     wallet.set_fee_policy(kind, FEE)?;
+    solver.minimum_fees = vec![common::fee_minimum(kind, FEE)];
     let rotation = wallet.rotate(0, &phrase, RotationReason::Theft)?;
     assert_eq!(
         rotation.moves.len(),

@@ -19,7 +19,9 @@ use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::Chain;
 use anoma_integration_test::fixtures::{self, Party};
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission};
+use anoma_intent_pool::{
+    IntentPool, MemoryIntentPool, MemorySubmissionId, MinimumFee, PooledSubmission, SubmissionType,
+};
 use anoma_prover::action::ActionWitness;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
@@ -87,6 +89,16 @@ pub fn solver(surplus_owner: &Party) -> TestSolver {
         secret_keys,
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: Vec::new(),
+    }
+}
+
+/// The minimum fee of `quantity` of `kind` for the partial transactions that leave a fee.
+pub fn fee_minimum(kind: TokenKind, quantity: u128) -> MinimumFee {
+    MinimumFee {
+        submission_type: SubmissionType::Fee,
+        logic_ref: kind.logic_ref,
+        label_ref: kind.label_ref,
+        quantity,
     }
 }
 

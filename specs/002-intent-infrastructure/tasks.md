@@ -127,11 +127,11 @@ description: "Task list of the feature Intent Infrastructure"
 ### Tests for User Story 2
 
 - [ ] T035 [P] [US2] Write the end-to-end test `crates/integration-test/tests/intent_infrastructure_fee.rs` (`slow-tests`), as the row of quickstart.md and the US2 scenarios 1 to 4 describe it: 8 intents that balance and 8 transfers that leave a fee, one submission with a changed proof and one whose resource is already spent; the 16 valid ones settle (SC-003); a transfer below the minimum fee stays open and the wallet shows it as not settled; no sent transaction holds a nullifier that was on chain at the second scan (SC-004).
-- [ ] T036 [P] [US2] Extend `crates/solver/tests/minimum_fee.rs`: a partial transaction that leaves a fee below the minimum for that type and kind is skipped, and one at the minimum is filled; the minimums for intents and for fees of one kind are separate.
+- [X] T036 [P] [US2] Extend `crates/solver/tests/minimum_fee.rs`: a partial transaction that leaves a fee below the minimum for that type and kind is skipped, and one at the minimum is filled; the minimums for intents and for fees of one kind are separate.
 
 ### Implementation for User Story 2
 
-- [ ] T037 [US2] Apply the minimum fees of type `fee` to the fee payloads in `crates/solver/src/lib.rs`, with the entry of `data-model.md` Solver announcement.minimumFees.
+- [X] T037 [US2] Apply the minimum fees of type `fee` to the fee payloads in `crates/solver/src/lib.rs`, with the entry of `data-model.md` Solver announcement.minimumFees.
 - [ ] T038 [US2] Change `Wallet::transfer`, `Wallet::send_moves` and `Wallet::mint` in `crates/wallet/src/transaction.rs` and `crates/wallet/src/issuer.rs` to send through `crates/wallet/src/submissions.rs` with a `SolverChoice`, with the fee payload and the deletion criterion `Immediately` (`contracts/formats.md`, Payload blobs).
 
 **Checkpoint**: Transfers and intents compose in one transaction. US1 still passes.

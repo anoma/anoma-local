@@ -52,7 +52,7 @@ async fn an_issuer_mints_tokens_of_one_kind_at_two_times_and_its_account_cannot_
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let sally = Party::new(4);
     let solver_keys = GrumpkinSecretKeys::random();
-    let solver = Solver {
+    let mut solver = Solver {
         discovery: GrumpkinDiscovery,
         matcher: CpSatMatcher,
         surplus_owner: SurplusOwner {
@@ -71,6 +71,7 @@ async fn an_issuer_mints_tokens_of_one_kind_at_two_times_and_its_account_cannot_
     assert_eq!(new_issuer.warning, ISSUER_WARNING);
     let identity = owner.create_identity(&owner_phrase)?;
     let kind = owner.token_kind(&new_issuer.identifier_string).await?;
+    solver.minimum_fees = vec![common::fee_minimum(kind, FEE)];
 
     for quantity in [FIRST, SECOND] {
         // The issuer reads the chain first, so that the ephemeral token of the mint shows the latest root.

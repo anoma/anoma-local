@@ -49,7 +49,7 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let apple = Party::new(1001);
-    let solver = solver();
+    let mut solver = solver();
     let phrase = RecoveryPhrase::generate();
     let identifier = {
         // The earlier wallet. The test drops it, as the loss of the device does.
@@ -69,6 +69,7 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
         logic_ref: fixtures::token_logic_ref()?,
         label_ref: apple.key_hash(),
     };
+    solver.minimum_fees = vec![common::fee_minimum(kind, FEE)];
     let mut mints = PartialTransaction {
         actions: Vec::new(),
         rcv_total: anoma_arm::Scalar::from(0u64),

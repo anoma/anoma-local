@@ -17,7 +17,7 @@ use anoma_arm::field::from_bytes;
 use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, received};
-use anoma_intent_pool::IntentPool;
+use anoma_intent_pool::{IntentPool, MinimumFee, SubmissionType};
 use anoma_prover::{action, transaction};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::{Solver, SurplusOwner};
@@ -47,6 +47,10 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple] = [4u64, 1001].map(Party::new);
+    let kind = TokenKind {
+        logic_ref: fixtures::token_logic_ref()?,
+        label_ref: apple.key_hash(),
+    };
     let solver_keys = GrumpkinSecretKeys::random();
     let solver = Solver {
         discovery: GrumpkinDiscovery,
@@ -58,7 +62,12 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         },
         secret_keys: solver_keys,
         token_logic: Arc::new(TokenLogic::default()),
-        minimum_fees: Vec::new(),
+        minimum_fees: vec![MinimumFee {
+            submission_type: SubmissionType::Fee,
+            logic_ref: kind.logic_ref,
+            label_ref: kind.label_ref,
+            quantity: FEE,
+        }],
     };
     let (receiver_phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
     let mut receiver = common::wallet(&chain, &solver).await?;
@@ -68,10 +77,6 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
 
     // The mint gives the tokens to the published external identity of the sender, with its discovery payload.
     let sender_identity = sender_phrase.internal_identity(0, 0)?.external_identity();
-    let kind = TokenKind {
-        logic_ref: fixtures::token_logic_ref()?,
-        label_ref: apple.key_hash(),
-    };
     let mint = common::mint(
         &apple,
         common::token(kind, MINTED, &sender_identity),

@@ -244,7 +244,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         let fees = plaintexts
             .iter()
             .filter_map(|fields| FeePayload::from_fields(fields).ok())
-            .map(|fee| fee_candidate(&fee, actions, token_logic_ref));
+            .map(|fee| fee_candidate(&fee, actions, token_logic_ref, &self.minimum_fees));
         let mut first_reason = None;
         for result in intents.chain(fees) {
             match result {
@@ -371,24 +371,25 @@ fn intent_candidate<A>(
     })
 }
 
-/// The candidate of a fee payload of `token_logic_ref` that describes the actions.
+/// The candidate of a fee payload of `token_logic_ref` that describes the actions, and whose fee reaches the minimum
+/// fee for fees of its kind.
 fn fee_candidate<A>(
     fee: &FeePayload,
     actions: &[ProvedAction],
     token_logic_ref: Fr,
+    minimum_fees: &[MinimumFee],
 ) -> Result<Candidate<A>, SkipReason> {
     if fee.logic_ref != token_logic_ref {
         return Err(SkipReason::Logic(fee.logic_ref));
     }
     let partial = fee.check(actions).map_err(SkipReason::Mismatch)?;
+    let kind = KindRef {
+        logic_ref: fee.logic_ref,
+        label_ref: fee.label_ref,
+    };
+    check_minimum_fee(minimum_fees, SubmissionType::Fee, kind, fee.quantity)?;
     Ok(Candidate {
-        orders: vec![fee_order(
-            KindRef {
-                logic_ref: fee.logic_ref,
-                label_ref: fee.label_ref,
-            },
-            fee.quantity,
-        )],
+        orders: vec![fee_order(kind, fee.quantity)],
         intent: None,
         partial,
     })

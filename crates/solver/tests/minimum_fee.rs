@@ -18,7 +18,9 @@ use anoma_prover::PartialTransaction;
 use anoma_prover::action::ProvedAction;
 use anoma_solver::{SkipReason, Solution};
 use anyhow::Context;
-use common::{TestSolver, blob_hash, issuers, kind, minimum_fee, pooled, propose, solver};
+use common::{
+    TestSolver, blob_hash, issuers, kind, minimum_fee, move_with_fee, pooled, propose, solver,
+};
 
 #[test]
 fn solve_fills_an_intent_with_an_explicit_fee_and_creates_the_fee_for_the_surplus_owner()
@@ -214,6 +216,105 @@ fn solve_skips_an_intent_of_a_kind_with_no_minimum_fee_for_intents() -> anyhow::
         "a minimum fee for fees of a kind is no minimum fee for intents of that kind"
     );
     assert_eq!(solution.filled, Vec::<[u8; 32]>::new());
+    assert!(solution.partial.is_none());
+    Ok(())
+}
+
+#[test]
+fn solve_skips_a_fee_below_the_minimum_fee_for_fees_of_its_kind_and_fills_a_fee_at_the_minimum()
+-> anyhow::Result<()> {
+    let [alice, bob, sally] = [1u64, 2, 4].map(Party::new);
+    let [apple, _, _] = issuers();
+    let sally_keys = GrumpkinSecretKeys::random();
+    let mut solver = solver(&sally, &sally_keys)?;
+    let (apples, minimum) = (4, 2);
+    let mints = [
+        fixtures::mint(&apple, token(&apple, apples, &alice, 11)?, 21)?,
+        fixtures::mint(&apple, token(&apple, apples, &alice, 12)?, 22)?,
+    ];
+    let belt = belt(&mints)?;
+    let bob_keys = GrumpkinSecretKeys::random();
+    let (below, _) = move_with_fee(
+        &mints[0],
+        belt.path(0)?,
+        &alice,
+        (&bob, &bob_keys),
+        &solver,
+        minimum - 1,
+        101,
+    )?;
+    let (at, _) = move_with_fee(
+        &mints[1],
+        belt.path(1)?,
+        &alice,
+        (&bob, &bob_keys),
+        &solver,
+        minimum,
+        102,
+    )?;
+    solver.minimum_fees = vec![
+        minimum_fee(SubmissionType::Intent, &apple, 0)?,
+        minimum_fee(SubmissionType::Fee, &apple, minimum)?,
+    ];
+
+    let solution = solver.solve(
+        fixtures::circuit_prover(),
+        &[pooled("below", below.clone()), pooled("at", at.clone())],
+        belt.root(),
+        &BTreeSet::new(),
+    )?;
+
+    assert_eq!(
+        solution.skipped,
+        [(
+            blob_hash(&below),
+            SkipReason::BelowMinimumFee(SubmissionType::Fee, kind(&apple)?)
+        )],
+        "the minimum fee for intents of apples does not apply to a fee of apples"
+    );
+    assert_eq!(solution.filled, [blob_hash(&at)]);
+    let partial = solution.partial.context("the solver takes no fee")?;
+    assert!(partial.is_balanced());
+    assert_eq!(
+        received(&actions(&partial), &sally_keys),
+        [received_token(&apple, minimum, &sally)]
+    );
+    Ok(())
+}
+
+#[test]
+fn solve_skips_a_fee_of_a_kind_with_no_minimum_fee_for_fees() -> anyhow::Result<()> {
+    let [alice, bob, sally] = [1u64, 2, 4].map(Party::new);
+    let [apple, _, _] = issuers();
+    let mut solver = solver(&sally, &GrumpkinSecretKeys::random())?;
+    let mints = [fixtures::mint(&apple, token(&apple, 4, &alice, 11)?, 21)?];
+    let belt = belt(&mints)?;
+    let (actions, _) = move_with_fee(
+        &mints[0],
+        belt.path(0)?,
+        &alice,
+        (&bob, &GrumpkinSecretKeys::random()),
+        &solver,
+        1,
+        101,
+    )?;
+    solver.minimum_fees = vec![minimum_fee(SubmissionType::Intent, &apple, 0)?];
+
+    let solution = solver.solve(
+        fixtures::circuit_prover(),
+        &[pooled("alice", actions.clone())],
+        belt.root(),
+        &BTreeSet::new(),
+    )?;
+
+    assert_eq!(
+        solution.skipped,
+        [(
+            blob_hash(&actions),
+            SkipReason::NoMinimumFee(SubmissionType::Fee, kind(&apple)?)
+        )],
+        "a minimum fee for intents of a kind is no minimum fee for fees of that kind"
+    );
     assert!(solution.partial.is_none());
     Ok(())
 }

@@ -43,7 +43,7 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple_issuer, banana_issuer] = [4u64, 1001, 1002].map(Party::new);
-    let solver = common::solver(&sally);
+    let mut solver = common::solver(&sally);
     let (phrase, counterparty_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
     let mut wallet = common::wallet(&chain, &solver).await?;
     let mut counterparty = common::wallet(&chain, &solver).await?;
@@ -93,6 +93,10 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
     );
     wallet.set_fee_policy(apple, FEE)?;
     wallet.set_fee_policy(banana, FEE)?;
+    solver.minimum_fees = vec![
+        common::fee_minimum(apple, FEE),
+        common::fee_minimum(banana, FEE),
+    ];
 
     let rotation = wallet.rotate(0, &phrase, RotationReason::Planned)?;
     assert_eq!(

@@ -43,7 +43,7 @@ async fn transfers_on_the_settlement_chain_bind_the_key_state_of_the_home_chain(
     let home = Chain::deploy_with_mock_verifier(home_work.path(), HOME_CHAIN_ID).await?;
     let settlement = Chain::deploy(&wrapper.keys, settlement_work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple] = [4u64, 1001].map(Party::new);
-    let solver = common::solver(&sally);
+    let mut solver = common::solver(&sally);
     let (phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
     let mut wallet = Wallet::create(
         MemoryStore::default(),
@@ -65,6 +65,7 @@ async fn transfers_on_the_settlement_chain_bind_the_key_state_of_the_home_chain(
         kind,
         quantity: FEE,
     };
+    solver.minimum_fees = vec![common::fee_minimum(kind, FEE)];
     let sender_owner = sender_phrase.internal_identity(0, 0)?.external_identity();
     let mint = common::mint(
         &apple,

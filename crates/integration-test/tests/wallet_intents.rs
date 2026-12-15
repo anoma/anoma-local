@@ -85,11 +85,13 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: kinds
             .iter()
-            .map(|kind| MinimumFee {
-                submission_type: SubmissionType::Intent,
+            .map(|kind| (SubmissionType::Intent, kind, 0))
+            .chain([(SubmissionType::Fee, &kinds[0], FEE)])
+            .map(|(submission_type, kind, quantity)| MinimumFee {
+                submission_type,
                 logic_ref: kind.logic_ref,
                 label_ref: kind.label_ref,
-                quantity: 0,
+                quantity,
             })
             .collect(),
     };
