@@ -1,6 +1,7 @@
 //! The scan of the settlement chain for the resources of the wallet (FR-014, FR-015). The wallet reads every event of
 //! the AnomaVerifier, keeps the commitment tree and the nullifiers, and finds its resources by trial decryption (D9).
-//! The state of each resource and each transaction comes from the chain: the scan derives it again after each read.
+//! The state of each resource, each transaction and each intent comes from the chain: the scan derives it again after
+//! each read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +10,7 @@ use anoma_arm::Fr;
 use anoma_arm::app_data::{AppData, Blob, DeletionCriterion};
 use anoma_arm::resource::{RESOURCE_FIELDS, Resource};
 use anoma_discovery::{Discovery, GrumpkinDiscovery};
+use anoma_intent::Terms;
 use anoma_intent_pool::IntentPool;
 
 use crate::chain::{ChainCursor, ChainReader, ChainUpdate, PayloadKind, ReadError};
@@ -31,6 +33,11 @@ pub struct ScanReport {
     pub settled: Vec<u64>,
     /// The IDs of the transactions that failed since the last scan: another transaction spent a resource first.
     pub failed: Vec<u64>,
+    /// The IDs of the intents that settled since the last scan.
+    pub settled_intents: Vec<u64>,
+    /// The IDs of the intents that became void since the last scan: another transaction consumed an offered resource
+    /// first.
+    pub void_intents: Vec<u64>,
     /// Each transaction in the pool, with its age.
     pub pending: Vec<PendingTransaction>,
     /// Whether a reorg made the scan read again from the deployment block.
@@ -49,7 +56,7 @@ pub struct PendingTransaction {
     pub expired: bool,
 }
 
-/// A published external identity of the wallet, with the keys that find and spend its resources.
+/// A published or an unpublished external identity of the wallet, with the keys that find and spend its resources.
 struct Receiver {
     owner: ResourceOwner,
     internal_identity: InternalIdentity,
@@ -57,18 +64,33 @@ struct Receiver {
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
     /// Reads the settlement chain after the cursor of the store, keeps its commitments and nullifiers, finds the new
-    /// resources of the published external identity of each key event, and derives the state of each resource and
-    /// each transaction. After a reorg, it reads again from the deployment block.
+    /// resources of the published external identity of each key event and of each unpublished external identity that
+    /// an intent took (FR-025), and derives the state of each resource, each transaction and each intent. After a
+    /// reorg, it reads again from the deployment block.
     pub async fn scan(&mut self) -> Result<ScanReport, Error> {
         let start = ChainCursor::start(self.parts.deployment.deployment_block);
         let (mut cursor, receivers, mut known) = transact(&mut self.store, |tx| {
             let mut receivers = Vec::new();
             for identity in tx.identities()? {
                 for key_event in tx.key_events(identity.index)? {
+                    let sequence_number = key_event.key_event.sequence_number;
+                    for unpublished in tx.unpublished_identities(identity.index, sequence_number)? {
+                        receivers.push(Receiver {
+                            owner: ResourceOwner {
+                                identity: identity.index,
+                                sequence_number,
+                                unpublished: Some(unpublished.index),
+                            },
+                            internal_identity: key_event
+                                .derivation_secret
+                                .unpublished_identity(unpublished.index)
+                                .map_err(|error| Stop::Wallet(error.into()))?,
+                        });
+                    }
                     receivers.push(Receiver {
                         owner: ResourceOwner {
                             identity: identity.index,
-                            sequence_number: key_event.key_event.sequence_number,
+                            sequence_number,
                             unpublished: None,
                         },
                         internal_identity: key_event.internal_identity,
@@ -135,6 +157,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         report.spent_by_other = changes.spent_by_other;
         report.settled = changes.settled;
         report.failed = changes.failed;
+        report.settled_intents = changes.settled_intents;
+        report.void_intents = changes.void_intents;
         report.pending = changes.pending;
         report.cursor = Some(cursor);
         Ok(report)
@@ -208,18 +232,24 @@ struct StateChanges {
     spent_by_other: Vec<Fr>,
     settled: Vec<u64>,
     failed: Vec<u64>,
+    settled_intents: Vec<u64>,
+    void_intents: Vec<u64>,
     pending: Vec<PendingTransaction>,
 }
 
-/// Derives the state of each transaction and each resource from the commitments and the nullifiers on chain
-/// (data-model, State transitions):
+/// Derives the state of each transaction, each intent and each resource from the commitments and the nullifiers on
+/// chain (data-model, State transitions):
 ///
 /// - A proved transaction or a transaction in the pool settles when its created resources are on chain, and fails when
 ///   another transaction spends one of its consumed resources first. After a reorg, a settled transaction whose
 ///   created resources left the chain is in the pool again.
+/// - An intent that is not cancelled settles when the wallet holds its filling resource: a resource of its receiver
+///   with each field of its terms. Else an open intent becomes void when the nullifier of an offered resource is on
+///   chain, and a void intent stays void. After a reorg, a settled intent whose filling resource left the chain is
+///   open or void again.
 /// - A resource whose commitment left the chain is removed. A resource whose nullifier is on chain is spent if a
-///   settled transaction of the wallet consumed it, else spent by someone else. Else it is reserved if a proved
-///   transaction, a transaction in the pool or an open intent consumes it, else unspent.
+///   settled transaction or a settled intent of the wallet consumed it, else spent by someone else. Else it is
+///   reserved if a proved transaction, a transaction in the pool or an open intent consumes it, else unspent.
 fn derive_states<T: StoreTx>(
     tx: &mut T,
     next_block: u64,
@@ -239,6 +269,8 @@ fn derive_states<T: StoreTx>(
         spent_by_other: Vec::new(),
         settled: Vec::new(),
         failed: Vec::new(),
+        settled_intents: Vec::new(),
+        void_intents: Vec::new(),
         pending: Vec::new(),
     };
     for transaction in &mut transactions {
@@ -280,14 +312,49 @@ fn derive_states<T: StoreTx>(
             .flat_map(|transaction: &TransactionRecord| transaction.consumed.iter().copied())
             .collect()
     };
-    let spending = consumed_by(TransactionState::Settled);
-    let mut reserving = consumed_by(TransactionState::InPool);
-    reserving.extend(consumed_by(TransactionState::Proved));
-    for intent in tx.intents()? {
-        if intent.state == IntentState::Open {
-            reserving.extend(intent.offered);
+    let is_spent = |commitment: &Fr| {
+        nullifier_of
+            .get(commitment)
+            .is_some_and(|nullifier| nullifiers.contains(nullifier))
+    };
+    let mut intents = tx.intents()?;
+    for intent in &mut intents {
+        if intent.state == IntentState::Cancelled {
+            continue;
+        }
+        let filled = resources.iter().any(|record| {
+            record.owner == intent.receiver
+                && commitments.contains(&record.commitment)
+                && fills(&intent.terms, &record.resource)
+        });
+        let state = if filled {
+            IntentState::Settled
+        } else if intent.state == IntentState::Void || intent.offered.iter().any(is_spent) {
+            IntentState::Void
+        } else {
+            IntentState::Open
+        };
+        if state != intent.state {
+            match state {
+                IntentState::Settled => changes.settled_intents.push(intent.id),
+                IntentState::Void => changes.void_intents.push(intent.id),
+                IntentState::Open | IntentState::Cancelled => {}
+            }
+            intent.state = state;
+            tx.put_intent(intent)?;
         }
     }
+    let offered_by = |state: IntentState| {
+        intents
+            .iter()
+            .filter(move |intent| intent.state == state)
+            .flat_map(|intent| intent.offered.iter().copied())
+    };
+    let mut spending = consumed_by(TransactionState::Settled);
+    spending.extend(offered_by(IntentState::Settled));
+    let mut reserving = consumed_by(TransactionState::InPool);
+    reserving.extend(consumed_by(TransactionState::Proved));
+    reserving.extend(offered_by(IntentState::Open));
     for record in resources {
         if !commitments.contains(&record.commitment) {
             tx.remove_resource(record.commitment)?;
@@ -323,4 +390,15 @@ fn derive_states<T: StoreTx>(
         })
         .collect();
     Ok(changes)
+}
+
+/// Whether `resource` is the resource that the terms want: each field but the nonce, which the action of the fill sets.
+fn fills(terms: &Terms, resource: &Resource) -> bool {
+    resource.logic_ref == terms.want_logic_ref
+        && resource.label_ref == terms.want_label_ref
+        && resource.value_ref == terms.want_value_ref
+        && resource.quantity == terms.want_quantity
+        && resource.nullifier_key_commitment == terms.receiver_nullifier_key_commitment
+        && !resource.is_ephemeral
+        && resource.rand_seed == terms.want_rand_seed
 }

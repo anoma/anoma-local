@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use anoma_arm::Fr;
-use anoma_arm::action::MAX_RESOURCES;
-use anoma_arm::app_data::DeletionCriterion;
+use anoma_arm::action::{Action, MAX_RESOURCES, ResourceInstance};
+use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::resource::Resource;
 use anoma_discovery::{
     Discovery, DiscoveryPublicKeys, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys,
@@ -123,6 +123,37 @@ impl Setup {
             .context("the solver finds the payload of the intent")
     }
 
+    /// Puts in a new block the actions of the pooled intent and the action of the solver that fills it, as `fill` of
+    /// `anoma-intent` builds it: it consumes the intent and creates the resource of its terms for the receiver of the
+    /// payload. Returns that resource.
+    async fn fill(&self, id: MemoryIntentId) -> anyhow::Result<Resource> {
+        let payload = self.payload(id).await?;
+        let intent_nullifier = payload
+            .intent(common::intent_logic_ref())
+            .nullifier(payload.nullifier_key)?;
+        let filling = payload.terms.filling_resource(intent_nullifier);
+        let mut actions: Vec<Action> = self
+            .actions(id)
+            .await?
+            .into_iter()
+            .map(|proved| proved.action)
+            .collect();
+        actions.push(Action {
+            resources: vec![
+                ResourceInstance {
+                    is_consumed: true,
+                    tag: intent_nullifier,
+                    logic_ref: common::intent_logic_ref(),
+                    commitment_tree_root: Fr::from(0u64),
+                    app_data: AppData::default(),
+                },
+                common::created(&filling, &payload.receiver)?,
+            ],
+        });
+        common::execute(&self.chain, &actions);
+        Ok(filling)
+    }
+
     fn balance(&mut self, kind: TokenKind) -> anyhow::Result<Balance> {
         Ok(self
             .wallet
@@ -130,6 +161,15 @@ impl Setup {
             .get(&kind)
             .copied()
             .unwrap_or_default())
+    }
+
+    fn intent_state(&mut self, intent: u64) -> anyhow::Result<IntentState> {
+        self.wallet
+            .intents()?
+            .into_iter()
+            .find(|record| record.id == intent)
+            .map(|record| record.state)
+            .context("the wallet has the intent")
     }
 }
 
@@ -535,6 +575,36 @@ async fn create_intent_as_an_alternative_to_an_unknown_intent_gives_unknown_inte
 }
 
 #[tokio::test]
+async fn create_intent_as_an_alternative_to_a_settled_intent_gives_intent_not_open()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.receive(&setup.published(0)?, apple(), 5, 1)?;
+    setup.wallet.scan().await?;
+    let first = setup
+        .wallet
+        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .await?;
+    setup.fill(first.pool_id).await?;
+    setup.wallet.scan().await?;
+
+    let result = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(cherry(), 1),
+            Some(first.intent),
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(Error::IntentNotOpen { intent }) if intent == first.intent),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_intent_whose_submission_fails_is_void_and_frees_its_resources() -> anyhow::Result<()>
 {
     let solver = GrumpkinSecretKeys::random();
@@ -582,6 +652,223 @@ async fn create_intent_whose_submission_fails_is_void_and_frees_its_resources() 
             .map(|balance| balance.unspent),
         Some(5)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_finds_a_resource_of_an_unpublished_external_identity() -> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.receive(&setup.published(0)?, apple(), 5, 1)?;
+    setup.wallet.scan().await?;
+    setup
+        .wallet
+        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .await?;
+    let token = setup.receive(&setup.unpublished(0)?.external_identity(), cherry(), 7, 3)?;
+
+    let report = setup.wallet.scan().await?;
+
+    let [found] = report.found.as_slice() else {
+        anyhow::bail!("the scan finds the token: {report:?}")
+    };
+    assert_eq!(found.resource, token);
+    assert_eq!(
+        found.owner,
+        ResourceOwner {
+            identity: 0,
+            sequence_number: 0,
+            unpublished: Some(0),
+        }
+    );
+    assert_eq!(setup.balance(cherry())?.unspent, 7);
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_settles_an_intent_whose_filling_resource_is_on_chain() -> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let (held, offered, wanted) = (10, 4, 3);
+    setup.receive(&setup.published(0)?, apple(), held, 1)?;
+    setup.wallet.scan().await?;
+    let created = setup
+        .wallet
+        .create_intent(0, tokens(apple(), offered), tokens(banana(), wanted), None)
+        .await?;
+    assert_eq!(
+        setup.wallet.scan().await?.settled_intents,
+        Vec::<u64>::new(),
+        "the intent is open until its fill is on chain"
+    );
+
+    let filling = setup.fill(created.pool_id).await?;
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(report.settled_intents, [created.intent]);
+    assert_eq!(report.void_intents, Vec::<u64>::new());
+    let mut found: Vec<_> = report
+        .found
+        .iter()
+        .map(|record| {
+            (
+                record.resource.label_ref,
+                record.resource.quantity,
+                record.owner,
+            )
+        })
+        .collect();
+    found.sort_by_key(|&(label_ref, ..)| label_ref);
+    assert_eq!(
+        found,
+        [
+            (apple().label_ref, held - offered, created.receiver),
+            (banana().label_ref, wanted, created.receiver),
+        ],
+        "the change and the filling resource, for the unpublished external identity of the intent"
+    );
+    assert!(report.found.iter().any(|record| record.resource == filling));
+    assert_eq!(setup.intent_state(created.intent)?, IntentState::Settled);
+    assert_eq!(
+        setup.balance(apple())?,
+        Balance {
+            unspent: held - offered,
+            spent: held,
+            ..Balance::default()
+        }
+    );
+    assert_eq!(setup.balance(banana())?.unspent, wanted);
+    assert_eq!(
+        setup.wallet.scan().await?.settled_intents,
+        Vec::<u64>::new(),
+        "a later scan reports it no more"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_keeps_open_an_intent_whose_receiver_gets_another_resource_of_the_wanted_kind_and_quantity()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.receive(&setup.published(0)?, apple(), 5, 1)?;
+    setup.wallet.scan().await?;
+    let wanted = 2;
+    let created = setup
+        .wallet
+        .create_intent(0, tokens(apple(), 5), tokens(banana(), wanted), None)
+        .await?;
+    let receiver = setup.unpublished(0)?.external_identity();
+    let token = setup.receive(&receiver, banana(), wanted, 3)?;
+    assert_ne!(
+        token.rand_seed,
+        setup.payload(created.pool_id).await?.terms.want_rand_seed,
+        "the premise is that the token is not the filling resource"
+    );
+
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(report.found.len(), 1, "the wallet finds the token");
+    assert_eq!(report.settled_intents, Vec::<u64>::new());
+    assert_eq!(setup.intent_state(created.intent)?, IntentState::Open);
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_voids_an_intent_whose_offered_resource_someone_else_consumes_first()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let token = setup.receive(&setup.published(0)?, apple(), 5, 1)?;
+    setup.wallet.scan().await?;
+    let created = setup
+        .wallet
+        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .await?;
+
+    let owner = setup.phrase.internal_identity(0, 0)?;
+    common::spend(&setup.chain, token.nullifier(owner.nullifier_key())?);
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(report.void_intents, [created.intent]);
+    assert_eq!(report.spent_by_other, [token.commitment()]);
+    assert_eq!(setup.intent_state(created.intent)?, IntentState::Void);
+    assert_eq!(
+        setup.balance(apple())?,
+        Balance {
+            spent_by_other: 5,
+            ..Balance::default()
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_voids_the_alternative_of_an_intent_that_settles() -> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.receive(&setup.published(0)?, apple(), 5, 1)?;
+    setup.wallet.scan().await?;
+    let first = setup
+        .wallet
+        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .await?;
+    let alternative = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(cherry(), 1),
+            Some(first.intent),
+        )
+        .await?;
+
+    setup.fill(alternative.pool_id).await?;
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(report.settled_intents, [alternative.intent]);
+    assert_eq!(report.void_intents, [first.intent]);
+    assert_eq!(
+        report.spent_by_other,
+        [],
+        "the wallet consumed the resource"
+    );
+    assert_eq!(setup.intent_state(first.intent)?, IntentState::Void);
+    assert_eq!(
+        setup.balance(apple())?,
+        Balance {
+            spent: 5,
+            ..Balance::default()
+        }
+    );
+    assert_eq!(setup.balance(cherry())?.unspent, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_after_a_reorg_opens_again_an_intent_whose_fill_left_the_chain() -> anyhow::Result<()>
+{
+    let mut setup = Setup::new().await?;
+    setup.receive(&setup.published(0)?, apple(), 5, 1)?;
+    setup.wallet.scan().await?;
+    let created = setup
+        .wallet
+        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .await?;
+    let fill_block = setup.chain.height();
+    setup.fill(created.pool_id).await?;
+    setup.wallet.scan().await?;
+    assert_eq!(setup.intent_state(created.intent)?, IntentState::Settled);
+
+    setup.chain.remove_blocks(fill_block);
+    setup.receive(&setup.published(0)?, cherry(), 1, 3)?;
+    let report = setup.wallet.scan().await?;
+
+    assert!(report.reorged);
+    assert_eq!(setup.intent_state(created.intent)?, IntentState::Open);
+    assert_eq!(
+        setup.balance(apple())?,
+        Balance {
+            reserved: 5,
+            ..Balance::default()
+        }
+    );
+    assert_eq!(setup.balance(banana())?, Balance::default());
     Ok(())
 }
 
