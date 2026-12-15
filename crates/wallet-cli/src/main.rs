@@ -695,7 +695,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             };
             let choice = parts::solver_choice(global)?;
             let created = wallet
-                .create_intent(from, offer, want, None, &choice)
+                .create_intent(from, offer, want, None, None, &choice)
                 .await?;
             Ok(Output {
                 text: format!(

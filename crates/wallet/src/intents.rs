@@ -3,6 +3,7 @@
 //! device proves the action that gives up the offered resources for the intent; the solver fills it.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU128;
 use std::sync::Arc;
 
 use alloy::primitives::U256;
@@ -12,7 +13,7 @@ use anoma_arm::action::MAX_RESOURCES;
 use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
-use anoma_intent::{IntentLogic, IntentPayload, Offer, Terms};
+use anoma_intent::{ExplicitFee, IntentLogic, IntentPayload, Offer, Terms};
 use anoma_intent_pool::{IntentPool, Submission, SubmissionType};
 use anoma_prover::action::{self, ActionWitness, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::CircuitProver;
@@ -60,25 +61,28 @@ struct ProvedIntent {
 }
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
-    /// Creates an intent of identity `from` that gives up `offer` for `want`, and puts it in each pool with the payload
-    /// for the chosen solvers (FR-009, FR-025). The terms and the payload bind the next unpublished external identity of the current key event, which
-    /// also gets the change. The intent consumes the unspent resources of `from` with the largest quantities first,
-    /// or, with `alternative_to`, the offered resources of that open intent: the first of the two that settles voids
-    /// the other. The offered resources are reserved while the intent is open. The solver keeps what the offer gives
+    /// Creates an intent of identity `from` that gives up `offer` and the explicit fee `fee` for `want`, and puts it in
+    /// each pool with the payload for the chosen solvers (FR-009, FR-025, FR-028). A fee of 0 is no fee. The terms and
+    /// the payload bind the next unpublished external identity of the current key event, which also gets the change
+    /// of each kind. The intent consumes the unspent resources of `from` with the largest quantities first, or, with
+    /// `alternative_to`, the offered resources of that open intent: the first of the two that settles voids the other.
+    /// The offered resources are reserved while the intent is open. The solver keeps the fee and what the offer gives
     /// beyond what the matched intents want.
     pub async fn create_intent(
         &mut self,
         from: u32,
         offer: Tokens,
         want: Tokens,
+        fee: Option<Tokens>,
         alternative_to: Option<u64>,
         choice: &SolverChoice,
     ) -> Result<CreatedIntent, Error> {
         let payload_keys = choice.payload_keys()?;
+        let fee = fee.filter(|fee| fee.quantity > 0);
         let plan = transact(&mut self.store, |tx| {
-            plan_intent(tx, from, offer, alternative_to)
+            plan_intent(tx, from, offer, fee, alternative_to)
         })?;
-        let needed = plan.spends.len() + 1 + usize::from(plan.change > 0);
+        let needed = plan.spends.len() + 1 + plan.change.len();
         if needed > MAX_RESOURCES {
             return Err(Error::TooManyResources {
                 needed,
@@ -88,10 +92,10 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         let external_identity = plan.receiver_keys.external_identity();
         let proved = prove_intent(
             self.parts.prover.as_ref(),
-            &plan.spends,
+            &plan,
             offer,
             want,
-            plan.change,
+            fee,
             &external_identity,
             &payload_keys,
         )?;
@@ -210,7 +214,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
 /// The resources that an intent consumes, its change, and the unpublished external identity that it binds.
 struct IntentPlan {
     spends: Vec<Spend>,
-    change: u128,
+    /// The change of each kind with a change above 0.
+    change: Vec<Tokens>,
     receiver: ResourceOwner,
     /// The index of the unpublished external identity of the receiver.
     index: u32,
@@ -223,6 +228,7 @@ fn plan_intent<T: StoreTx>(
     tx: &mut T,
     from: u32,
     offer: Tokens,
+    fee: Option<Tokens>,
     alternative_to: Option<u64>,
 ) -> Result<IntentPlan, Stop<T::Error>> {
     let key_events = key_events(tx, from)?;
@@ -263,11 +269,17 @@ fn plan_intent<T: StoreTx>(
                 .collect()
         }
     };
-    let needs = BTreeMap::from([(offer.kind, U256::from(offer.quantity))]);
+    let mut needs = BTreeMap::from([(offer.kind, U256::from(offer.quantity))]);
+    if let Some(fee) = fee {
+        *needs.entry(fee.kind).or_default() += U256::from(fee.quantity);
+    }
     let (selected, change) = select(candidates, &needs).map_err(Stop::Wallet)?;
     Ok(IntentPlan {
         spends: spends(tx, &key_events, &selected)?,
-        change: change.get(&offer.kind).copied().unwrap_or(0),
+        change: change
+            .into_iter()
+            .map(|(kind, quantity)| Tokens { kind, quantity })
+            .collect(),
         receiver: ResourceOwner {
             identity: from,
             sequence_number,
@@ -278,15 +290,15 @@ fn plan_intent<T: StoreTx>(
     })
 }
 
-/// Proves on the device the action that consumes the spends and creates the intent and the change, in this order. The
-/// terms want `want` for `receiver`, and the payload for each of `payload_keys` gives up `offer`; the change is the
-/// rest of the spends, for `receiver`.
+/// Proves on the device the action that consumes the spends of the plan and creates the intent and the change of each
+/// kind, in this order. The terms want `want` for `receiver`, and the payload for each of `payload_keys` gives up
+/// `offer` and `fee`; the change is the rest of the spends, for `receiver`.
 fn prove_intent(
     prover: &(dyn CircuitProver + Send + Sync),
-    spends: &[Spend],
+    plan: &IntentPlan,
     offer: Tokens,
     want: Tokens,
-    change: u128,
+    fee: Option<Tokens>,
     receiver: &ExternalIdentity,
     payload_keys: &[GrumpkinPublicKeys],
 ) -> Result<ProvedIntent, Error> {
@@ -313,15 +325,19 @@ fn prove_intent(
         intent,
         Arc::new(IntentLogic { terms }),
     )];
-    if change > 0 {
+    for change in &plan.change {
         created.push(ResourceWitness::created(
-            token(offer.kind, change, receiver),
+            token(change.kind, change.quantity, receiver),
             Arc::new(TokenLogic::default()),
         ));
     }
     let rcv = Scalar::rand(&mut OsRng);
     let mut witness = ActionWitness::new(
-        spends.iter().map(Spend::witness).chain(created).collect(),
+        plan.spends
+            .iter()
+            .map(Spend::witness)
+            .chain(created)
+            .collect(),
         rcv,
     )
     .map_err(Error::prover)?;
@@ -340,7 +356,13 @@ fn prove_intent(
             label_ref: offer.kind.label_ref,
             quantity: offer.quantity,
         },
-        fee: None,
+        fee: fee.and_then(|fee| {
+            NonZeroU128::new(fee.quantity).map(|quantity| ExplicitFee {
+                logic_ref: fee.kind.logic_ref,
+                label_ref: fee.kind.label_ref,
+                quantity,
+            })
+        }),
         rcv_total: rcv,
         receiver: receiver.grumpkin_public_keys(),
     };

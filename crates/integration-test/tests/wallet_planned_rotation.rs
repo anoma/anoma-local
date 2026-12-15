@@ -86,6 +86,7 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
             tokens(apple, OFFERED),
             tokens(banana, WANTED),
             None,
+            None,
             &choice,
         )
         .await?;
@@ -135,6 +136,7 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
             0,
             tokens(banana, WANTED),
             tokens(apple, OFFERED),
+            None,
             None,
             &choice,
         )

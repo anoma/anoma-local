@@ -87,7 +87,7 @@ impl Setup {
             },
         );
         self.wallet
-            .create_intent(0, offer, want, None, choice)
+            .create_intent(0, offer, want, None, None, choice)
             .await
     }
 

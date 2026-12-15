@@ -141,6 +141,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
                     tokens(*kind, OFFERED),
                     tokens(kinds[index ^ 1], OFFERED),
                     None,
+                    None,
                     &choice,
                 )
                 .await?,
@@ -272,6 +273,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             tokens(kinds[1], OFFERED),
             tokens(kinds[0], OFFERED),
             None,
+            None,
             &choice,
         )
         .await?;
@@ -280,6 +282,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             0,
             tokens(kinds[1], OFFERED),
             tokens(kinds[0], OFFERED),
+            None,
             Some(first.intent),
             &choice,
         )
@@ -290,6 +293,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             0,
             tokens(kinds[0], OFFERED),
             tokens(kinds[1], OFFERED),
+            None,
             None,
             &choice,
         )

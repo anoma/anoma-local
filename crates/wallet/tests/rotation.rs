@@ -463,6 +463,7 @@ async fn a_theft_rotation_moves_the_resources_of_open_intents_and_lists_the_void
             tokens(apple(), 4),
             tokens(banana(), 2),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -509,6 +510,7 @@ async fn a_planned_rotation_leaves_the_resources_of_open_intents() -> anyhow::Re
             0,
             tokens(apple(), 4),
             tokens(banana(), 2),
+            None,
             None,
             &setup.choice,
         )
@@ -993,6 +995,7 @@ async fn cancel_intent_moves_the_offered_resources_and_the_intent_is_cancelled_w
             tokens(apple(), 4),
             tokens(banana(), 2),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -1031,6 +1034,7 @@ async fn cancel_intent_of_an_unknown_intent_or_one_that_is_not_open_gives_an_err
             0,
             tokens(apple(), 4),
             tokens(banana(), 2),
+            None,
             None,
             &setup.choice,
         )

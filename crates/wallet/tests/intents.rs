@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU128;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use anoma_arm::resource::Resource;
 use anoma_discovery::{
     Discovery, DiscoveryPublicKeys, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys,
 };
-use anoma_intent::{IntentPayload, Offer};
+use anoma_intent::{ExplicitFee, IntentPayload, Offer};
 use anoma_intent_pool::{
     IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Receipt,
     SolverAnnouncement, Submission,
@@ -246,6 +247,7 @@ async fn create_intent_binds_a_new_unpublished_external_identity_for_each_intent
                 tokens(apple(), 4),
                 tokens(banana(), 2),
                 None,
+                None,
                 &setup.choice,
             )
             .await?;
@@ -293,6 +295,7 @@ async fn create_intent_binds_no_key_of_a_published_external_identity() -> anyhow
                 tokens(apple(), 4),
                 tokens(banana(), 2),
                 None,
+                None,
                 &setup.choice,
             )
             .await?;
@@ -326,6 +329,7 @@ async fn create_intent_pools_an_intent_whose_payload_describes_its_actions() -> 
             tokens(apple(), offered),
             tokens(banana(), wanted),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -348,6 +352,7 @@ async fn create_intent_pools_an_intent_whose_payload_describes_its_actions() -> 
         ),
         (banana().logic_ref, banana().label_ref, wanted)
     );
+    assert_eq!(payload.fee, None, "the intent leaves no explicit fee");
     let actions = setup.actions(created.submission.blob_hash).await?;
     assert!(
         payload.check(&actions, common::intent_logic_ref()).is_ok(),
@@ -406,6 +411,143 @@ async fn create_intent_pools_an_intent_whose_payload_describes_its_actions() -> 
 }
 
 #[tokio::test]
+async fn create_intent_with_an_explicit_fee_gives_up_the_offer_and_the_fee_and_states_the_fee_in_the_payload()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let (held, offered, fee) = (10, 4, 2);
+    setup.receive(&setup.published(0)?, apple(), held, 1)?;
+    setup.wallet.scan().await?;
+
+    let created = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), 3),
+            Some(tokens(apple(), fee)),
+            None,
+            &setup.choice,
+        )
+        .await?;
+
+    let payload = setup.payload(created.submission.blob_hash).await?;
+    assert_eq!(
+        payload.fee,
+        Some(ExplicitFee {
+            logic_ref: apple().logic_ref,
+            label_ref: apple().label_ref,
+            quantity: NonZeroU128::new(fee).context("the fee is above 0")?,
+        })
+    );
+    let actions = setup.actions(created.submission.blob_hash).await?;
+    assert!(
+        payload.check(&actions, common::intent_logic_ref()).is_ok(),
+        "the delta of the actions is the offer plus the fee minus the intent"
+    );
+    let filling = setup.fill(created.submission.blob_hash).await?;
+    setup.wallet.scan().await?;
+    assert_eq!(setup.intent_state(created.intent)?, IntentState::Settled);
+    assert_eq!(
+        setup.balance(apple())?.unspent,
+        held - offered - fee,
+        "the change is what the offer and the fee leave"
+    );
+    assert_eq!(setup.balance(banana())?.unspent, filling.quantity);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_with_an_explicit_fee_of_another_kind_keeps_the_change_of_each_kind()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let (apples, offered, cherries, fee) = (10, 4, 5, 2);
+    let owner = setup.published(0)?;
+    let apple_token = setup.receive(&owner, apple(), apples, 1)?;
+    let cherry_token = setup.receive(&owner, cherry(), cherries, 3)?;
+    setup.wallet.scan().await?;
+
+    let created = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), 3),
+            Some(tokens(cherry(), fee)),
+            None,
+            &setup.choice,
+        )
+        .await?;
+
+    assert_eq!(
+        created.offered.iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([&apple_token.commitment(), &cherry_token.commitment()]),
+        "the intent gives up the resources of the offer and of the fee"
+    );
+    assert_eq!(setup.balance(cherry())?.reserved, cherries);
+    let payload = setup.payload(created.submission.blob_hash).await?;
+    let actions = setup.actions(created.submission.blob_hash).await?;
+    assert!(
+        payload.check(&actions, common::intent_logic_ref()).is_ok(),
+        "the delta of the actions is the offer plus the fee minus the intent"
+    );
+    setup.fill(created.submission.blob_hash).await?;
+    setup.wallet.scan().await?;
+    assert_eq!(setup.balance(apple())?.unspent, apples - offered);
+    assert_eq!(setup.balance(cherry())?.unspent, cherries - fee);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_with_an_explicit_fee_of_0_leaves_no_fee() -> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.receive(&setup.published(0)?, apple(), 10, 1)?;
+    setup.wallet.scan().await?;
+
+    let created = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 3),
+            Some(tokens(cherry(), 0)),
+            None,
+            &setup.choice,
+        )
+        .await?;
+
+    assert_eq!(setup.payload(created.submission.blob_hash).await?.fee, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_with_too_little_for_the_offer_and_the_fee_gives_insufficient_funds()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let (held, offered) = (10, 9);
+    setup.receive(&setup.published(0)?, apple(), held, 1)?;
+    setup.wallet.scan().await?;
+    let fee = held - offered + 1;
+
+    let result = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), 3),
+            Some(tokens(apple(), fee)),
+            None,
+            &setup.choice,
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(Error::InsufficientFunds { needed, available, .. }) if needed == offered + fee && available == held),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_intent_makes_only_leaf_proofs_on_the_device() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     setup.receive(&setup.published(0)?, apple(), 10, 1)?;
@@ -417,6 +559,7 @@ async fn create_intent_makes_only_leaf_proofs_on_the_device() -> anyhow::Result<
             0,
             tokens(apple(), 4),
             tokens(banana(), 3),
+            None,
             None,
             &setup.choice,
         )
@@ -448,6 +591,7 @@ async fn create_intent_reserves_the_offered_resources() -> anyhow::Result<()> {
             0,
             tokens(apple(), 4),
             tokens(banana(), 3),
+            None,
             None,
             &setup.choice,
         )
@@ -497,6 +641,7 @@ async fn create_intent_with_too_little_gives_insufficient_funds_and_takes_no_unp
             tokens(apple(), 4),
             tokens(banana(), 3),
             None,
+            None,
             &setup.choice,
         )
         .await;
@@ -517,6 +662,7 @@ async fn create_intent_with_too_little_gives_insufficient_funds_and_takes_no_unp
             0,
             tokens(apple(), 4),
             tokens(banana(), 3),
+            None,
             None,
             &setup.choice,
         )
@@ -542,6 +688,7 @@ async fn create_intent_with_more_resources_than_an_action_takes_gives_too_many_r
             tokens(apple(), MAX_RESOURCES as u128),
             tokens(banana(), 3),
             None,
+            None,
             &setup.choice,
         )
         .await;
@@ -564,6 +711,7 @@ async fn create_intent_from_an_unknown_identity_gives_unknown_identity() -> anyh
             3,
             tokens(apple(), 1),
             tokens(banana(), 1),
+            None,
             None,
             &setup.choice,
         )
@@ -589,6 +737,7 @@ async fn create_intent_as_an_alternative_offers_the_resources_of_the_other_inten
             tokens(apple(), 5),
             tokens(banana(), 2),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -599,6 +748,7 @@ async fn create_intent_as_an_alternative_offers_the_resources_of_the_other_inten
             0,
             tokens(apple(), 4),
             tokens(cherry(), 1),
+            None,
             Some(first.intent),
             &setup.choice,
         )
@@ -635,6 +785,7 @@ async fn create_intent_as_an_alternative_to_an_unknown_intent_gives_unknown_inte
             0,
             tokens(apple(), 1),
             tokens(banana(), 1),
+            None,
             Some(7),
             &setup.choice,
         )
@@ -660,6 +811,7 @@ async fn create_intent_as_an_alternative_to_a_settled_intent_gives_intent_not_op
             tokens(apple(), 5),
             tokens(banana(), 2),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -672,6 +824,7 @@ async fn create_intent_as_an_alternative_to_a_settled_intent_gives_intent_not_op
             0,
             tokens(apple(), 5),
             tokens(cherry(), 1),
+            None,
             Some(first.intent),
             &setup.choice,
         )
@@ -708,7 +861,14 @@ async fn create_intent_whose_submission_fails_is_void_and_frees_its_resources() 
     wallet.scan().await?;
 
     let result = wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None, &choice)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &choice,
+        )
         .await;
 
     assert!(matches!(result, Err(Error::Pool(_))), "{result:?}");
@@ -737,6 +897,7 @@ async fn scan_finds_a_resource_of_an_unpublished_external_identity() -> anyhow::
             0,
             tokens(apple(), 5),
             tokens(banana(), 2),
+            None,
             None,
             &setup.choice,
         )
@@ -773,6 +934,7 @@ async fn scan_settles_an_intent_whose_filling_resource_is_on_chain() -> anyhow::
             0,
             tokens(apple(), offered),
             tokens(banana(), wanted),
+            None,
             None,
             &setup.choice,
         )
@@ -841,6 +1003,7 @@ async fn scan_keeps_open_an_intent_whose_receiver_gets_another_resource_of_the_w
             tokens(apple(), 5),
             tokens(banana(), wanted),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -877,6 +1040,7 @@ async fn scan_voids_an_intent_whose_offered_resource_someone_else_consumes_first
             tokens(apple(), 5),
             tokens(banana(), 2),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -910,6 +1074,7 @@ async fn scan_voids_the_alternative_of_an_intent_that_settles() -> anyhow::Resul
             tokens(apple(), 5),
             tokens(banana(), 2),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -919,6 +1084,7 @@ async fn scan_voids_the_alternative_of_an_intent_that_settles() -> anyhow::Resul
             0,
             tokens(apple(), 5),
             tokens(cherry(), 1),
+            None,
             Some(first.intent),
             &setup.choice,
         )
@@ -959,6 +1125,7 @@ async fn scan_after_a_reorg_opens_again_an_intent_whose_fill_left_the_chain() ->
             tokens(apple(), 5),
             tokens(banana(), 2),
             None,
+            None,
             &setup.choice,
         )
         .await?;
@@ -996,6 +1163,7 @@ async fn transfer_spends_the_resources_of_an_unpublished_external_identity() -> 
             0,
             tokens(apple(), 5),
             tokens(banana(), 3),
+            None,
             None,
             &setup.choice,
         )
