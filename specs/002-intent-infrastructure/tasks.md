@@ -197,7 +197,7 @@ description: "Task list of the feature Intent Infrastructure"
 ### Implementation for User Story 5
 
 - [X] T054 [US5] Implement `Wallet::submissions`, `Wallet::resend_submission` and `Wallet::withdraw_submission` in `crates/wallet/src/submissions.rs`, and add the error `SubmissionClosed` to `crates/wallet/src/error.rs`.
-- [ ] T055 [US5] Add the commands `submission list`, `submission resend` and `submission withdraw` to `crates/wallet-cli/src/main.rs`, as `contracts/cli.md` states, with tests in `crates/wallet-cli/tests/cli.rs`. `submission withdraw` prints that a solver that has the submission can still fill it.
+- [X] T055 [US5] Add the commands `submission list`, `submission resend` and `submission withdraw` to `crates/wallet-cli/src/main.rs`, as `contracts/cli.md` states, with tests in `crates/wallet-cli/tests/cli.rs`. `submission withdraw` prints that a solver that has the submission can still fill it.
 
 **Checkpoint**: Each user story works alone and with the others.
 

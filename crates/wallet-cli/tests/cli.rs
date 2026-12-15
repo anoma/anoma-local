@@ -633,6 +633,55 @@ fn intent_new_takes_an_explicit_fee_of_an_issuer() -> Result<()> {
 }
 
 #[test]
+fn submission_list_shows_no_submission_in_a_new_store() -> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    let submissions = store.json(&["submission", "list"])?;
+    ensure!(
+        submissions.as_array().map(Vec::len) == Some(0),
+        "{submissions}"
+    );
+    let output = store.run(&["submission", "list"])?;
+    ensure!(output.status.success(), "{output:?}");
+    ensure!(output.stdout.is_empty(), "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn submission_resend_and_withdraw_of_an_unknown_blob_hash_fail_with_one_line_that_names_it()
+-> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    let blob_hash = "ab".repeat(32);
+    for command in ["resend", "withdraw"] {
+        let line = error_line(&store.run(&["submission", command, &blob_hash])?)?;
+        ensure!(
+            line.contains(&blob_hash),
+            "{command}: the error does not name the blob hash: {line}"
+        );
+    }
+    for (name, blob_hash) in [
+        ("not hexadecimal", "z".repeat(64)),
+        ("short", "ab".repeat(31)),
+    ] {
+        let output = store.run(&["submission", "resend", &blob_hash])?;
+        ensure!(
+            output.status.code() == Some(2),
+            "{name}: expected exit code 2, got {output:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn submission_withdraw_says_that_a_solver_can_still_fill_the_submission() -> Result<()> {
+    let output = wallet(&["submission", "withdraw", "--help"], &[])?;
+    let help = String::from_utf8(output.stdout).context("the help is not UTF-8")?;
+    ensure!(help.contains("can still fill it"), "{help}");
+    Ok(())
+}
+
+#[test]
 fn intent_list_shows_no_intent_in_a_new_store() -> Result<()> {
     let store = Store::new()?;
     store.json(&["identity", "new"])?;

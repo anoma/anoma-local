@@ -7,6 +7,7 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloy::providers::{Provider, ProviderBuilder};
 use alloy::signers::local::PrivateKeySigner;
@@ -14,6 +15,7 @@ use anoma_arm::Fr;
 use anoma_arm::field::{from_bytes, to_hex};
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, DeploymentFile, Deployments, HomeDeployment};
+use anoma_intent_pool::SubmissionType;
 use anoma_nostr_intent_pool::PoolLocator;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{ExternalIdentity, IdentifierString, SignedKeyEvent};
@@ -22,8 +24,8 @@ use anoma_wallet::restore::{GAP_LIMIT, RestoreReport};
 use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::scan::{KeyEventId, ScanReport};
 use anoma_wallet::store::{
-    IdentityKind, IntentState, ResourceRecord, ResourceState, SqlCipherStore, StoreHeader, StoreTx,
-    TransactionKind, TransactionState, WalletStore,
+    Carried, IdentityKind, IntentState, ResourceRecord, ResourceState, SqlCipherStore, StoreHeader,
+    StoreTx, SubmissionState, TransactionKind, TransactionState, WalletStore,
 };
 use anoma_wallet::submissions::{Disclosed, open_disclosure};
 use anoma_wallet::submit::{EthereumKeyEventSubmitter, KeyEventSubmitter};
@@ -51,7 +53,7 @@ struct Cli {
 }
 
 /// The options of each command. Secrets come only from a prompt or from a file that an option names (FR-021).
-#[derive(Debug, clap::Args)]
+#[derive(Clone, Debug, clap::Args)]
 struct GlobalOptions {
     /// The directory of the wallet store [default: ~/.anoma-local/wallet].
     #[arg(long, env = "ANOMA_WALLET_STORE", value_name = "DIR")]
@@ -207,6 +209,9 @@ enum Command {
     /// The fees of the moves that the rotation and the scan send.
     #[command(subcommand)]
     FeePolicy(FeePolicyCommand),
+    /// The submissions of the wallet in the pools.
+    #[command(subcommand)]
+    Submission(SubmissionCommand),
 }
 
 /// Why the keys of an identity rotate.
@@ -373,6 +378,39 @@ enum IntentCommand {
         #[arg(long, value_name = "N")]
         fee: u128,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SubmissionCommand {
+    /// The submissions, with their states, and each pool with the time at which the submission leaves or left it.
+    List,
+    /// Puts a submission that is open in the pools of --pool again, or in the pools of its record.
+    Resend {
+        #[arg(value_name = "BLOB-HASH")]
+        blob_hash: BlobHash,
+    },
+    /// Asks the pools of --pool, or the pools of its record, to drop a submission. A solver that has the submission can
+    /// still fill it.
+    Withdraw {
+        #[arg(value_name = "BLOB-HASH")]
+        blob_hash: BlobHash,
+    },
+}
+
+/// The SHA-256 hash of the blob of a submission, as 64 hexadecimal digits.
+#[derive(Clone, Copy, Debug)]
+struct BlobHash([u8; 32]);
+
+impl FromStr for BlobHash {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bytes = alloy::hex::decode(text)
+            .map_err(|error| format!("the blob hash {text} is not hexadecimal: {error}"))?;
+        Ok(Self(bytes.try_into().map_err(|_| {
+            format!("the blob hash {text} is not 64 hexadecimal digits")
+        })?))
+    }
 }
 
 /// A quantity of the tokens of an issuer, as `<ISSUER>:<N>`.
@@ -799,6 +837,13 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                     "offered": created.offered.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                 }),
             })
+        }
+        Command::Submission(SubmissionCommand::List) => submission_list(global).await,
+        Command::Submission(SubmissionCommand::Resend { blob_hash }) => {
+            submission_resend(global, blob_hash.0).await
+        }
+        Command::Submission(SubmissionCommand::Withdraw { blob_hash }) => {
+            submission_withdraw(global, blob_hash.0).await
         }
         Command::Intent(IntentCommand::List) => {
             let mut wallet = open(global, Use::Local).await?;
@@ -1358,6 +1403,155 @@ fn unmoved_text(unmoved: &[UnmovedResource]) -> String {
         .collect()
 }
 
+/// The submission records, with their states, and each pool with the time at which the submission leaves or left it.
+async fn submission_list(global: &GlobalOptions) -> Result<Output, CliError> {
+    let mut wallet = open(global, Use::Local).await?;
+    let now = unix_now();
+    let mut text = String::new();
+    let mut list = Vec::new();
+    for record in wallet.submissions()? {
+        let blob_hash = alloy::hex::encode(record.blob_hash);
+        let submission_type = match record.submission_type {
+            SubmissionType::Intent => "intent",
+            SubmissionType::Fee => "fee",
+        };
+        let state = match record.state {
+            SubmissionState::Open => "open",
+            SubmissionState::Settled => "settled",
+            SubmissionState::Void => "void",
+        };
+        let left = record.left_pools(now);
+        let mut pools: Vec<(&str, u64)> = Vec::new();
+        for receipt in &record.receipts {
+            match pools.iter_mut().find(|(pool, _)| *pool == receipt.pool) {
+                Some((_, expires_at)) => *expires_at = (*expires_at).max(receipt.expires_at),
+                None => pools.push((&receipt.pool, receipt.expires_at)),
+            }
+        }
+        text.push_str(&format!(
+            "{blob_hash} {submission_type} {state}{}\n",
+            if record.is_open {
+                ", open to each solver"
+            } else {
+                ""
+            }
+        ));
+        for (pool, expires_at) in &pools {
+            let verb = if left.contains(pool) {
+                "left"
+            } else {
+                "leaves"
+            };
+            text.push_str(&format!("  {pool}: {verb} at {expires_at}\n"));
+        }
+        let (carries, id) = match record.carries {
+            Carried::Intent(id) => ("intent", id),
+            Carried::Transaction(id) => ("transaction", id),
+        };
+        list.push(json!({
+            "blobHash": blob_hash,
+            "type": submission_type,
+            "state": state,
+            "open": record.is_open,
+            "solvers": record.solvers.len(),
+            "createdAt": record.created_at,
+            "settledBlock": record.settlement.map(|settlement| settlement.block),
+            (carries): id,
+            "pools": pools
+                .iter()
+                .map(|(pool, expires_at)| json!({
+                    "pool": pool,
+                    "expiresAt": expires_at,
+                    "left": left.contains(pool),
+                }))
+                .collect::<Vec<_>>(),
+        }));
+    }
+    Ok(Output {
+        text,
+        json: Value::Array(list),
+    })
+}
+
+/// The time in Unix seconds.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Puts the submission in the pools again.
+async fn submission_resend(
+    global: &GlobalOptions,
+    blob_hash: [u8; 32],
+) -> Result<Output, CliError> {
+    let (mut wallet, pools) = open_with_pools(global, blob_hash).await?;
+    let resent = wallet.resend_submission(blob_hash).await?;
+    let refused = refusals(&pools, &resent.refused);
+    let mut text = format!(
+        "submission {} in the pools again until {}\n",
+        alloy::hex::encode(blob_hash),
+        resent.expires_at
+    );
+    for (pool, error) in &refused {
+        text.push_str(&format!("  {pool} refused it: {error}\n"));
+    }
+    Ok(Output {
+        text,
+        json: json!({
+            "blobHash": alloy::hex::encode(blob_hash),
+            "expiresAt": resent.expires_at,
+            "refused": refused
+                .iter()
+                .map(|(pool, error)| json!({ "pool": pool, "error": error }))
+                .collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// Asks the pools to drop the submission.
+async fn submission_withdraw(
+    global: &GlobalOptions,
+    blob_hash: [u8; 32],
+) -> Result<Output, CliError> {
+    let (mut wallet, pools) = open_with_pools(global, blob_hash).await?;
+    let failed = wallet.withdraw_submission(blob_hash).await?;
+    let failed = refusals(&pools, &failed);
+    let mut text = format!(
+        "the pools were asked to drop the submission {}. A solver that has the submission can still fill it.\n",
+        alloy::hex::encode(blob_hash)
+    );
+    for (pool, error) in &failed {
+        text.push_str(&format!("  {pool} failed: {error}\n"));
+    }
+    Ok(Output {
+        text,
+        json: json!({
+            "blobHash": alloy::hex::encode(blob_hash),
+            "failed": failed
+                .iter()
+                .map(|(pool, error)| json!({ "pool": pool, "error": error }))
+                .collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// The locator of each pool of an index that the wallet gives, with the error.
+fn refusals<'a>(
+    pools: &'a [PoolLocator],
+    indices: &'a [(usize, String)],
+) -> Vec<(String, &'a str)> {
+    indices
+        .iter()
+        .map(|(index, error)| {
+            let pool = pools
+                .get(*index)
+                .map_or_else(|| format!("pool {index}"), ToString::to_string);
+            (pool, error.as_str())
+        })
+        .collect()
+}
+
 fn unmoved_json(unmoved: &[UnmovedResource]) -> Value {
     Value::Array(
         unmoved
@@ -1381,8 +1575,43 @@ fn key_event_ids_json(ids: &[KeyEventId]) -> Value {
     )
 }
 
+/// Opens the wallet with the pools of `--pool`, else with the pools of the record of the submission `blob_hash`. Gives
+/// the locators of the pools in their order.
+async fn open_with_pools(
+    global: &GlobalOptions,
+    blob_hash: [u8; 32],
+) -> Result<(CliWallet, Vec<PoolLocator>), CliError> {
+    let (mut store, directory, home, deployment) = open_store(global)?;
+    let mut global = global.clone();
+    if global.pool.is_empty() {
+        let record = store
+            .transaction(|tx| tx.submissions())?
+            .into_iter()
+            .find(|record| record.blob_hash == blob_hash)
+            .ok_or(Error::UnknownSubmission { blob_hash })?;
+        for receipt in &record.receipts {
+            let locator: PoolLocator = receipt.pool.parse()?;
+            if !global.pool.contains(&locator) {
+                global.pool.push(locator);
+            }
+        }
+    }
+    let parts = parts::wallet_parts(&global, home, deployment, &directory, Use::Pools).await?;
+    Ok((Wallet::open(store, parts).await?, global.pool))
+}
+
 /// Opens the store and the wallet on the deployments in the store.
 async fn open(global: &GlobalOptions, use_: Use) -> Result<CliWallet, CliError> {
+    let (store, directory, home, deployment) = open_store(global)?;
+    let parts = parts::wallet_parts(global, home, deployment, &directory, use_).await?;
+    Ok(Wallet::open(store, parts).await?)
+}
+
+/// Opens the store, and gives its directory and the deployments of the wallet: those of `--deployment`, else those in
+/// the store.
+fn open_store(
+    global: &GlobalOptions,
+) -> Result<(SqlCipherStore, PathBuf, HomeDeployment, Deployment), CliError> {
     let directory = store_directory(global)?;
     let database = directory.join(STORE_FILE);
     if !database.exists() {
@@ -1405,8 +1634,7 @@ async fn open(global: &GlobalOptions, use_: Use) -> Result<CliWallet, CliError> 
         }
         None => (settings.home, settings.deployment),
     };
-    let parts = parts::wallet_parts(global, home, deployment, &directory, use_).await?;
-    Ok(Wallet::open(store, parts).await?)
+    Ok((store, directory, home, deployment))
 }
 
 /// The deployments of a new wallet: those of the deployment file, else those of the chains of the RPCs in the map of

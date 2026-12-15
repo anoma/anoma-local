@@ -135,7 +135,10 @@ impl CircuitProver for NoProver {
 pub enum Use {
     /// The command sends no partial transaction: it connects to no relay.
     Local,
-    /// The command sends a partial transaction: it needs the pool and the solver.
+    /// The command puts a submission in the pools again or asks them to drop it: it needs the pools and their
+    /// lifetime.
+    Pools,
+    /// The command sends a partial transaction: it needs the pools, their lifetime, the solver and the circuits.
     Send,
     /// The command sends the moves that it finds only if each option of a command that sends is given. Else it proves
     /// nothing and connects to no relay.
@@ -160,6 +163,21 @@ pub fn require_sending(global: &GlobalOptions) -> Result<(), PartError> {
     Ok(())
 }
 
+/// Fails if an option that a command of `Pools` or `Send` needs is missing. The usage check of `main` has made sure of
+/// `--pool` and `--solver` for `Send`.
+fn require(global: &GlobalOptions, use_: Use) -> Result<(), PartError> {
+    if global.pool.is_empty() {
+        return Err(PartError::Missing("--pool"));
+    }
+    if global.pool_lifetime.is_none() {
+        return Err(PartError::Missing("--pool-lifetime"));
+    }
+    if use_ == Use::Send && global.circuits.is_none() {
+        return Err(PartError::Missing("--circuits"));
+    }
+    Ok(())
+}
+
 /// The parts of the wallet for the deployments.
 pub async fn wallet_parts(
     global: &GlobalOptions,
@@ -169,10 +187,17 @@ pub async fn wallet_parts(
     use_: Use,
 ) -> Result<WalletParts<CliKeyStates, CliChain, NostrIntentPool>, CliError> {
     let sending = match use_ {
-        Use::Local => Ok(false),
-        Use::Send => require_sending(global).map(|()| true),
-        Use::SendIfGiven => Ok(require_sending(global).is_ok()),
-    }?;
+        Use::Local => false,
+        Use::Pools => {
+            require(global, use_)?;
+            false
+        }
+        Use::Send => {
+            require(global, use_)?;
+            true
+        }
+        Use::SendIfGiven => require_sending(global).is_ok(),
+    };
     let settlement_provider = match &global.rpc_url {
         Some(url) => Some(provider(url).await?),
         None => None,
@@ -210,7 +235,7 @@ pub async fn wallet_parts(
         },
     };
     let mut pools = Vec::new();
-    if let (true, Some(lifetime)) = (sending, global.pool_lifetime) {
+    if let (true, Some(lifetime)) = (sending || use_ == Use::Pools, global.pool_lifetime) {
         for locator in &global.pool {
             pools.push(
                 NostrIntentPool::connect(
