@@ -163,8 +163,10 @@ CREATE TABLE submissions (
 CREATE TABLE submission_solvers (
     blob_hash BLOB NOT NULL,
     position INTEGER NOT NULL,
-    payload_keys BLOB NOT NULL,
-    PRIMARY KEY (blob_hash, position)
+    payload_keys BLOB,
+    identifier TEXT,
+    PRIMARY KEY (blob_hash, position),
+    CHECK ((payload_keys IS NULL) != (identifier IS NULL))
 ) STRICT;
 CREATE TABLE submission_receipts (
     blob_hash BLOB NOT NULL,
@@ -997,9 +999,13 @@ impl StoreTx for SqlTx<'_> {
         let mut solvers: BTreeMap<[u8; 32], Vec<SolverRef>> = BTreeMap::new();
         for (blob_hash, solver) in self.rows(
             "submission_solvers",
-            "SELECT blob_hash, payload_keys FROM submission_solvers ORDER BY blob_hash, position",
+            "SELECT blob_hash, payload_keys, identifier FROM submission_solvers ORDER BY blob_hash, position",
             [],
             |row| {
+                if let Some(identifier) = row.get_ref(2)?.as_str_or_null()? {
+                    let identifier = identifier.parse().map_err(|_| Undecodable)?;
+                    return Ok((row.get(0)?, SolverRef::Identifier(identifier)));
+                }
                 let (words, rest) = row.get_ref(1)?.as_blob()?.as_chunks::<32>();
                 let fields: Vec<Fr> = words
                     .iter()
@@ -1122,10 +1128,14 @@ impl StoreTx for SqlTx<'_> {
             [record.blob_hash],
         )?;
         for (position, solver) in (0u32..).zip(&record.solvers) {
-            let SolverRef::Keys(keys) = solver;
+            let (keys, identifier) = match solver {
+                SolverRef::Keys(keys) => (Some(fields_to_bytes(&keys.to_fields())), None),
+                SolverRef::Identifier(identifier) => (None, Some(identifier.to_string())),
+            };
             self.execute(
-                "INSERT INTO submission_solvers (blob_hash, position, payload_keys) VALUES (?1, ?2, ?3)",
-                params![record.blob_hash, position, fields_to_bytes(&keys.to_fields())],
+                "INSERT INTO submission_solvers (blob_hash, position, payload_keys, identifier)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![record.blob_hash, position, keys, identifier],
             )?;
         }
         self.execute(

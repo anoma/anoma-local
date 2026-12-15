@@ -130,6 +130,8 @@ pub enum Error {
     NoSolver,
     #[error("the wallet has no intent pool for the submission")]
     NoPool,
+    #[error("no valid announcement in the pools names the solver {identifier}")]
+    UnknownSolver { identifier: String },
     #[error("the announcement of the solver {identifier} is not valid: {reason}")]
     InvalidAnnouncement {
         identifier: String,

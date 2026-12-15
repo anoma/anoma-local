@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 
 use alloy::primitives::{Address, Signature};
+use anoma_discovery::GrumpkinPublicKeys;
 use anoma_intent_pool::{ANNOUNCEMENT_VERSION, IntentPool, SolverAnnouncement};
 
 use crate::chain::ChainReader;
 use crate::identity::{Identifier, IdentifierString};
 use crate::resolver::KeyStateReader;
 use crate::store::{StoreTx, WalletStore};
-use crate::{Error, Wallet, transact};
+use crate::{Error, SolverChoice, SolverRef, Wallet, transact};
 
 /// Why the wallet does not keep a solver announcement: the errors of a reader in contracts/formats.md (Solver
 /// announcement) that come after the parse, in the order of the checks of research D8.
@@ -38,6 +39,30 @@ pub enum AnnouncementCheckError {
 /// announcement with the highest sequence number if none is valid.
 type Announced = BTreeMap<Identifier, Result<SolverAnnouncement, AnnouncementCheckError>>;
 
+/// The payload keys of the latest valid announcement of the identifier string on the home chain.
+fn announced_keys(
+    announced: &Announced,
+    identifier_string: &IdentifierString,
+    home_chain_id: u64,
+) -> Result<GrumpkinPublicKeys, Error> {
+    if identifier_string.home_chain_id != home_chain_id {
+        return Err(Error::WrongHomeChain {
+            expected: home_chain_id,
+            found: identifier_string.home_chain_id,
+        });
+    }
+    match announced.get(&identifier_string.identifier) {
+        Some(Ok(announcement)) => Ok(announcement.payload_keys),
+        Some(Err(reason)) => Err(Error::InvalidAnnouncement {
+            identifier: identifier_string.to_string(),
+            reason: reason.clone(),
+        }),
+        None => Err(Error::UnknownSolver {
+            identifier: identifier_string.to_string(),
+        }),
+    }
+}
+
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
     /// The valid announced solvers of all pools: for each identifier, the valid announcement with the highest sequence
     /// number. The wallet resolves each announced identifier, so the home chain does not learn which solver the user
@@ -49,6 +74,39 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             .into_values()
             .filter_map(Result::ok)
             .collect())
+    }
+
+    /// The payload keys of each chosen solver, then the open keys if the choice is open. A choice with no solver that
+    /// is not open gives `NoSolver`. For a solver chosen by its identifier string, the keys come from its latest valid
+    /// announcement; the wallet then checks every announcement of the pools, so that the home chain does not learn
+    /// which solver the user chooses (D8).
+    pub async fn payload_keys(
+        &self,
+        choice: &SolverChoice,
+    ) -> Result<Vec<GrumpkinPublicKeys>, Error> {
+        if choice.solvers.is_empty() && !choice.open {
+            return Err(Error::NoSolver);
+        }
+        let by_identifier = choice
+            .solvers
+            .iter()
+            .any(|solver| matches!(solver, SolverRef::Identifier(_)));
+        let announced = if by_identifier {
+            self.announced().await?
+        } else {
+            Announced::new()
+        };
+        let mut keys = Vec::with_capacity(choice.solvers.len() + 1);
+        for solver in &choice.solvers {
+            keys.push(match solver {
+                SolverRef::Keys(solver_keys) => *solver_keys,
+                SolverRef::Identifier(identifier_string) => {
+                    announced_keys(&announced, identifier_string, self.parts.home.chain_id)?
+                }
+            });
+        }
+        keys.extend(choice.open.then(GrumpkinPublicKeys::open));
+        Ok(keys)
     }
 
     /// Checks an announcement with the four checks of research D8: the version and the deployment, the submitter

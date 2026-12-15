@@ -77,7 +77,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         alternative_to: Option<u64>,
         choice: &SolverChoice,
     ) -> Result<CreatedIntent, Error> {
-        let payload_keys = choice.payload_keys()?;
+        let payload_keys = self.payload_keys(choice).await?;
         let fee = fee.filter(|fee| fee.quantity > 0);
         let plan = transact(&mut self.store, |tx| {
             plan_intent(tx, from, offer, fee, alternative_to)
@@ -201,7 +201,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             let plan = plan_move(tx, &planned)?;
             Ok((planned, plan))
         })?;
-        self.send_move(&planned, &plan, &choice.payload_keys()?, choice)
+        self.send_move(&planned, &plan, &self.payload_keys(choice).await?, choice)
             .await
     }
 

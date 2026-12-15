@@ -497,6 +497,11 @@ impl StoreRecords {
             })
         };
         let key_events = [key_event(0)?, key_event(1)?];
+        let solver = IdentifierString {
+            home_chain_id: home.chain_id,
+            identifier: key_events[0].key_event.identifier(&home),
+            inception: Some(key_events[0].key_event.clone()),
+        };
         let owner = phrase.internal_identity(0, 0)?;
         let resource = Resource {
             logic_ref: Fr::from(11u64),
@@ -580,9 +585,10 @@ impl StoreRecords {
                 blob: vec![42; 100],
                 submission_type: SubmissionType::Fee,
                 is_open: true,
-                solvers: [GrumpkinSecretKeys::random(), GrumpkinSecretKeys::random()]
-                    .map(|keys| SolverRef::Keys(keys.public_keys()))
-                    .into(),
+                solvers: vec![
+                    SolverRef::Keys(GrumpkinSecretKeys::random().public_keys()),
+                    SolverRef::Identifier(solver),
+                ],
                 receipts: [("first", 43), ("second", 44)]
                     .map(|(pool, byte)| Receipt {
                         pool: pool.to_owned(),

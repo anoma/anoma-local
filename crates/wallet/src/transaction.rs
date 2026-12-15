@@ -200,7 +200,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             spends,
             outputs,
             fee,
-            &choice.payload_keys()?,
+            &self.payload_keys(choice).await?,
         )?;
         let (receipts, refused) = self
             .put_in_pools(&Submission::new(partial.actions.clone()))
@@ -279,7 +279,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         fee: Fee,
         choice: &SolverChoice,
     ) -> Result<SentTransfer, Error> {
-        let payload_keys = choice.payload_keys()?;
+        let payload_keys = self.payload_keys(choice).await?;
         let receiver = self.resolve(to).await?.external_identity;
         let plan = transact(&mut self.store, |tx| {
             plan_transfer(tx, from, kind, quantity, fee)
@@ -342,7 +342,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         moves: &[Move],
         choice: &SolverChoice,
     ) -> Result<Vec<SentMove>, Error> {
-        let payload_keys = choice.payload_keys()?;
+        let payload_keys = self.payload_keys(choice).await?;
         let plans = transact(&mut self.store, |tx| {
             moves
                 .iter()

@@ -134,7 +134,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         fee: u128,
         choice: &SolverChoice,
     ) -> Result<SentMint, Error> {
-        let payload_keys = choice.payload_keys()?;
+        let payload_keys = self.payload_keys(choice).await?;
         let consumed_quantity = quantity
             .checked_add(fee)
             .ok_or(Error::MintOverflow { quantity, fee })?;

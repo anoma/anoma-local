@@ -3,25 +3,29 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use alloy::primitives::Address;
 use alloy::signers::SignerSync;
 use alloy::signers::local::PrivateKeySigner;
-use anoma_discovery::GrumpkinSecretKeys;
+use anoma_arm::Fr;
+use anoma_arm::resource::Resource;
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 use anoma_intent_pool::{
     ANNOUNCEMENT_VERSION, IntentPool, MemoryIntentPool, MinimumFee, SolverAnnouncement,
     SubmissionType,
 };
 use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
-use anoma_wallet::identity::IdentifierString;
-use anoma_wallet::resolver::MemoryKeyStateReader;
+use anoma_wallet::identity::{Identifier, IdentifierString, SignedKeyEvent};
+use anoma_wallet::intents::Tokens;
+use anoma_wallet::resolver::{KeyStateReader, MemoryKeyStateReader};
 use anoma_wallet::solvers::AnnouncementCheckError;
 use anoma_wallet::store::MemoryStore;
 use anoma_wallet::submit::{KeyEventSubmitter, MemoryKeyEventSubmitter};
 use anoma_wallet::testing::{SuiteError, TestSolver};
-use anoma_wallet::{Error, Wallet};
+use anoma_wallet::{Error, SolverChoice, SolverRef, TokenKind, Wallet, WalletParts};
 use anyhow::Context;
 use common::{DEPLOYMENT, HOME, RecordingProver};
 
@@ -217,6 +221,176 @@ async fn solvers_leaves_out_an_identifier_whose_announcements_are_all_stale()
 }
 
 #[tokio::test]
+async fn payload_keys_gives_the_announced_keys_of_a_solver_chosen_by_its_identifier_string()
+-> Result<(), SuiteError> {
+    let solver = solver()?;
+    let mut pool = pool();
+    pool.announce(&solver.announcement(&DEPLOYMENT, 0, 1)?)
+        .await?;
+    let wallet = wallet(vec![pool]).await?;
+    let without_inception = IdentifierString {
+        inception: None,
+        ..solver.identifier_string()?
+    };
+    let other = GrumpkinSecretKeys::random().public_keys();
+    let choice = SolverChoice {
+        solvers: vec![
+            SolverRef::Identifier(without_inception),
+            SolverRef::Keys(other),
+        ],
+        open: true,
+    };
+
+    let keys = wallet.payload_keys(&choice).await?;
+
+    assert_eq!(
+        keys,
+        [
+            solver
+                .identity
+                .internal_identity(0)?
+                .grumpkin_secret_keys()
+                .public_keys(),
+            other,
+            GrumpkinPublicKeys::open()
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn payload_keys_gives_unknown_solver_for_an_identifier_with_no_valid_announcement()
+-> Result<(), SuiteError> {
+    let solver = solver()?;
+    let wallet = wallet(vec![pool()]).await?;
+    let named = solver.identifier_string()?;
+
+    let result = wallet.payload_keys(&by_identifier(&named)).await;
+
+    assert!(
+        matches!(&result, Err(Error::UnknownSolver { identifier }) if *identifier == named.to_string()),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn payload_keys_gives_the_reason_of_a_named_solver_whose_latest_announcement_fails_a_check()
+-> Result<(), SuiteError> {
+    let solver = solver()?;
+    let mut pool = pool();
+    pool.announce(&solver.announcement(&DEPLOYMENT, 0, 1)?)
+        .await?;
+    let wallet = wallet(vec![pool]).await?;
+    rotate(&wallet, &solver).await?;
+
+    let result = wallet
+        .payload_keys(&by_identifier(&solver.identifier_string()?))
+        .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(Error::InvalidAnnouncement {
+                reason: AnnouncementCheckError::StaleKeyEvent {
+                    announced: 0,
+                    current: 1
+                },
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn payload_keys_reads_the_key_state_of_each_announced_identifier_for_a_choice_by_identifier()
+-> Result<(), SuiteError> {
+    let [first, second] = [solver()?, solver()?];
+    let mut pool = pool();
+    for solver in [&first, &second] {
+        pool.announce(&solver.announcement(&DEPLOYMENT, 0, 1)?)
+            .await?;
+    }
+    let key_states = RecordingKeyStates {
+        reader: MemoryKeyStateReader::new(HOME.chain_id),
+        read: Arc::default(),
+    };
+    let parts = WalletParts {
+        key_states: key_states.clone(),
+        chain: MemoryChainReader::new(DEPLOYMENT.verifier.chain_id),
+        pools: vec![pool],
+        prover: Arc::new(RecordingProver::default()),
+        home: HOME,
+        deployment: DEPLOYMENT,
+        move_solvers: SolverChoice::default(),
+    };
+    let wallet = Wallet::create(MemoryStore::default(), parts).await?;
+
+    wallet
+        .payload_keys(&SolverChoice::keys(
+            GrumpkinSecretKeys::random().public_keys(),
+        ))
+        .await?;
+    assert_eq!(
+        key_states.read(),
+        [],
+        "a choice by payload keys reads no key state"
+    );
+    wallet
+        .payload_keys(&by_identifier(&first.identifier_string()?))
+        .await?;
+
+    let mut expected = [first.identity.identifier, second.identity.identifier];
+    expected.sort();
+    assert_eq!(
+        key_states.read(),
+        expected,
+        "the home chain does not learn which solver the user chooses"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_encrypts_the_payload_to_a_solver_chosen_by_its_identifier_and_keeps_the_identifier()
+-> Result<(), SuiteError> {
+    let solver = solver()?;
+    let mut pool = pool();
+    pool.announce(&solver.announcement(&DEPLOYMENT, 0, 1)?)
+        .await?;
+    let mut wallet = funded_wallet(vec![pool]).await?;
+    let choice = by_identifier(&solver.identifier_string()?);
+
+    let created = wallet
+        .create_intent(0, apples(OFFER), apples(1), None, None, &choice)
+        .await?;
+
+    let record = wallet
+        .submissions()?
+        .into_iter()
+        .find(|record| record.blob_hash == created.submission.blob_hash)
+        .context("the wallet keeps a record of the submission")?;
+    assert_eq!(record.solvers, choice.solvers);
+    let pooled = wallet.parts().pools[0].submissions().await?;
+    let keys = solver.identity.internal_identity(0)?.grumpkin_secret_keys();
+    let readable = pooled[0]
+        .submission
+        .actions
+        .iter()
+        .flat_map(|proved| &proved.action.resources)
+        .filter(|resource| !resource.is_consumed)
+        .filter(|resource| {
+            GrumpkinDiscovery
+                .discover(&resource.app_data, &keys)
+                .is_some()
+        })
+        .count();
+    assert_eq!(readable, 1, "the announced keys read the intent payload");
+    Ok(())
+}
+
+#[tokio::test]
 async fn next_announcement_sequence_number_grows_for_each_identity_apart() -> Result<(), SuiteError>
 {
     let mut wallet = wallet(Vec::new()).await?;
@@ -242,6 +416,83 @@ async fn next_announcement_sequence_number_grows_for_each_identity_apart() -> Re
 }
 
 type TestWallet = Wallet<MemoryStore, MemoryKeyStateReader, MemoryChainReader, MemoryIntentPool>;
+
+const OFFER: u128 = 5;
+
+/// The choice of one solver by its identifier string.
+fn by_identifier(identifier_string: &IdentifierString) -> SolverChoice {
+    SolverChoice {
+        solvers: vec![SolverRef::Identifier(identifier_string.clone())],
+        open: false,
+    }
+}
+
+fn apples(quantity: u128) -> Tokens {
+    Tokens {
+        kind: TokenKind {
+            logic_ref: common::token_logic_ref(),
+            label_ref: Fr::from(5u64),
+        },
+        quantity,
+    }
+}
+
+/// A new wallet with the pools and identity 0, which holds a token of `OFFER` apples.
+async fn funded_wallet(pools: Vec<MemoryIntentPool>) -> Result<TestWallet, SuiteError> {
+    let mut wallet = wallet(pools).await?;
+    let phrase = RecoveryPhrase::generate();
+    wallet.create_identity(&phrase)?;
+    let owner = phrase.internal_identity(0, 0)?.external_identity();
+    let token = Resource {
+        logic_ref: apples(OFFER).kind.logic_ref,
+        label_ref: apples(OFFER).kind.label_ref,
+        value_ref: owner.owner_key_hash(),
+        quantity: OFFER,
+        nonce: Fr::from(1u64),
+        nullifier_key_commitment: owner.nullifier_key_commitment,
+        is_ephemeral: false,
+        rand_seed: Fr::from(2u64),
+    };
+    common::receive(&wallet.parts().chain, &token, &owner.grumpkin_public_keys())?;
+    wallet.scan().await?;
+    Ok(wallet)
+}
+
+/// A key state reader of a memory home chain that records the identifier of each read, in order.
+#[derive(Clone)]
+struct RecordingKeyStates {
+    reader: MemoryKeyStateReader,
+    read: Arc<Mutex<Vec<Identifier>>>,
+}
+
+impl RecordingKeyStates {
+    fn read(&self) -> Vec<Identifier> {
+        let mut read = self
+            .read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        read.sort();
+        read.dedup();
+        read
+    }
+}
+
+impl KeyStateReader for RecordingKeyStates {
+    type Error = Infallible;
+
+    async fn chain_id(&self) -> Result<u64, Infallible> {
+        self.reader.chain_id().await
+    }
+
+    async fn key_events(&self, identifier: Identifier) -> Result<Vec<SignedKeyEvent>, Infallible> {
+        self.read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(identifier);
+        self.reader.key_events(identifier).await
+    }
+}
 
 /// A new wallet on the memory chains of the tests, with the pools.
 async fn wallet(pools: Vec<MemoryIntentPool>) -> Result<TestWallet, SuiteError> {

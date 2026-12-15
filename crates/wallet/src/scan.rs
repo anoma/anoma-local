@@ -245,7 +245,14 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             Ok(moves)
         })?;
         let choice = self.parts.move_solvers.clone();
-        let payload_keys = choice.payload_keys().map_err(|error| error.to_string());
+        // With no move to send, the scan reads no announcement of the pools.
+        let payload_keys = if planned.is_empty() {
+            Ok(Vec::new())
+        } else {
+            self.payload_keys(&choice)
+                .await
+                .map_err(|error| error.to_string())
+        };
         for planned in planned {
             let sent = match (
                 transact(&mut self.store, |tx| plan_move(tx, &planned)),

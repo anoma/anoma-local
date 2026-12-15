@@ -31,6 +31,7 @@ use anoma_prover::circuit_prover::CircuitProver;
 
 use crate::chain::ChainReader;
 use crate::error::ChainRole;
+use crate::identity::IdentifierString;
 use crate::resolver::KeyStateReader;
 use crate::store::{Settings, StoreTx, WalletStore};
 
@@ -72,27 +73,15 @@ impl SolverChoice {
             open: false,
         }
     }
-
-    /// The payload keys of each chosen solver, then the open keys if the choice is open. A choice with no solver that
-    /// is not open gives `NoSolver`.
-    pub fn payload_keys(&self) -> Result<Vec<GrumpkinPublicKeys>, Error> {
-        if self.solvers.is_empty() && !self.open {
-            return Err(Error::NoSolver);
-        }
-        Ok(self
-            .solvers
-            .iter()
-            .map(|&SolverRef::Keys(keys)| keys)
-            .chain(self.open.then(GrumpkinPublicKeys::open))
-            .collect())
-    }
 }
 
 /// A solver that the user chose: it gets the payloads of a submission.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SolverRef {
     /// The payload keys of the solver.
     Keys(GrumpkinPublicKeys),
+    /// The identifier string of an announced solver: the payload keys of its latest valid announcement.
+    Identifier(IdentifierString),
 }
 
 /// The wallet of a user: its store and its parts (contracts/library.md).
