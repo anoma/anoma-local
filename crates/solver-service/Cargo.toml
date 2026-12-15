@@ -17,13 +17,18 @@ slow-tests = []
 alloy = { workspace = true, features = ["signer-keystore"] }
 anoma-arm = { workspace = true }
 anoma-bindings = { workspace = true }
+anoma-discovery = { workspace = true }
+anoma-intent-pool = { workspace = true }
 anoma-prover = { workspace = true }
+anoma-solver = { workspace = true }
+anoma-token = { workspace = true }
 anoma-wallet = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+anoma-integration-test = { workspace = true }
 anyhow = { workspace = true }
 rand_core = { workspace = true }
 tempfile = { workspace = true }
