@@ -37,7 +37,7 @@ description: "Task list of the feature Intent Infrastructure"
 
 **Purpose**: The new crate and the shared test helpers.
 
-- [ ] T001 Create the crate `anoma-solver-service` with the binary `anoma-solver` in `crates/solver-service/Cargo.toml`, `crates/solver-service/src/lib.rs` and `crates/solver-service/src/main.rs`, with the modules `round`, `submitter`, `announcement`, `config`, `error` and `testing` (plan.md, Source Code), a feature `testing` for the contract test suite of `TransactionSubmitter` (001 D15) and a feature `slow-tests`. Add it to the workspace members and to `[workspace.dependencies]` in `Cargo.toml`. This task is in Part B, because the crate depends on `anoma-wallet`.
+- [X] T001 Create the crate `anoma-solver-service` with the binary `anoma-solver` in `crates/solver-service/Cargo.toml`, `crates/solver-service/src/lib.rs` and `crates/solver-service/src/main.rs`, with the modules `round`, `submitter`, `announcement`, `config`, `error` and `testing` (plan.md, Source Code), a feature `testing` for the contract test suite of `TransactionSubmitter` (001 D15) and a feature `slow-tests`. Add it to the workspace members and to `[workspace.dependencies]` in `Cargo.toml`. This task is in Part B, because the crate depends on `anoma-wallet`.
 - [X] T002 [P] Move the local Nostr relay and the in-memory Blossom server of `crates/nostr-intent-pool/tests/common/mod.rs` into `crates/integration-test/src/pool.rs`, so that the end-to-end tests and the benchmark can start them. Keep `crates/nostr-intent-pool/tests` working through the new module or through a copy behind its dev-dependencies, whichever does not make `anoma-nostr-intent-pool` depend on `anoma-integration-test` at build time.
 
 ---
