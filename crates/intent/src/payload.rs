@@ -73,7 +73,7 @@ pub enum IntentPayloadError {
 }
 
 /// Why a payload does not describe the actions of its intent.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Mismatch {
     #[error("no action creates the intent")]
     NotCreated,

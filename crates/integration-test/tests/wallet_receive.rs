@@ -5,6 +5,7 @@
 
 #![cfg(feature = "slow-tests")]
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +24,8 @@ use anoma_prover::circuit_prover::{
 };
 use anoma_prover::cli_prover::CliProver;
 use anoma_prover::{action, transaction};
-use anoma_solver::Solver;
 use anoma_solver::cp_sat::CpSatMatcher;
+use anoma_solver::{Solver, SurplusOwner};
 use anoma_token::TokenLogic;
 use anoma_wallet::chain::RpcChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
@@ -63,12 +64,16 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple] = [4u64, 1001].map(Party::new);
+    let solver_keys = GrumpkinSecretKeys::random();
     let solver = Solver {
         discovery: GrumpkinDiscovery,
-        secret_keys: GrumpkinSecretKeys::random(),
         matcher: CpSatMatcher,
-        owner: sally.nullifier_key,
-        owner_value_ref: sally.key_hash(),
+        surplus_owner: SurplusOwner {
+            owner_key_hash: sally.key_hash(),
+            nullifier_key_commitment: sally.nullifier_key.commitment(),
+            public_keys: solver_keys.public_keys(),
+        },
+        secret_keys: solver_keys,
         token_logic: Arc::new(TokenLogic::default()),
     };
     let (receiver_phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
@@ -119,11 +124,17 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         .await?;
     let pooled = sender.parts().pool.submissions().await?;
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
-    let solution = solver
-        .solve(prover, &pooled, root)?
+    assert_eq!(
+        pooled.iter().map(|pooled| pooled.id).collect::<Vec<_>>(),
+        [sent.pool_id],
+        "the premise is that the pool holds only the transfer"
+    );
+    let solution = solver.solve(prover, &pooled, root, &BTreeSet::new())?;
+    assert_eq!(solution.filled, [pooled[0].submission.blob_hash()]);
+    let partial = solution
+        .partial
         .context("the solver takes the fee of the transfer")?;
-    assert_eq!(solution.filled, [sent.pool_id]);
-    let settlement = transaction::prove(prover, &wrapper, &solution.partial, &chain.deployment)?;
+    let settlement = transaction::prove(prover, &wrapper, &partial, &chain.deployment)?;
     chain.execute(&settlement).await?;
     assert_eq!(
         received(&settlement.actions, &solver.secret_keys),

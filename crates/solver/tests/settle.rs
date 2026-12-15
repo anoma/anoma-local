@@ -4,28 +4,26 @@
 
 #![cfg(feature = "slow-tests")]
 
+mod common;
+
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anoma_arm::Fr;
-use anoma_arm::belt::MembershipPath;
-use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_discovery::GrumpkinSecretKeys;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, belt, received, received_token, token};
-use anoma_intent_pool::{
-    IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Submission,
-};
-use anoma_prover::action::{self, ActionWitness, ProvedAction};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, Submission};
+use anoma_prover::action;
 use anoma_prover::transaction;
-use anoma_solver::Solver;
-use anoma_solver::cp_sat::CpSatMatcher;
-use anoma_token::TokenLogic;
+use anoma_solver::SkipReason;
 use anyhow::Context;
+use common::{blob_hash, issuers, pooled, propose, solver};
 use tempfile::TempDir;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_in_the_pool()
+async fn solve_settles_the_intents_that_balance_together_and_skips_them_once_they_are_spent()
 -> anyhow::Result<()> {
     let prover = fixtures::circuit_prover();
     let wrapper =
@@ -34,8 +32,9 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [alice, bob, carol, sally] = [1u64, 2, 3, 4].map(Party::new);
     let [apple, banana, cherry] = issuers();
-    let [alice_keys, bob_keys, carol_keys] = std::array::from_fn(|_| GrumpkinSecretKeys::random());
-    let solver = solver(&sally);
+    let [alice_keys, bob_keys, carol_keys, sally_keys] =
+        std::array::from_fn(|_| GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &sally_keys);
 
     let mints = [
         fixtures::mint(&apple, token(&apple, 4, &alice, 11)?, 21)?,
@@ -57,54 +56,56 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
     let belt = belt(&mints)?;
 
     // Each party proves the action that gives up its minted token for an intent, and submits it to the pool.
-    let mut pool = MemoryIntentPool::new(Duration::from_secs(3600));
-    let alice_intent = pool
-        .submit(&Submission::new(propose(
+    let submissions = [
+        propose(
             &mints[0],
             belt.path(0)?,
             &alice,
             (&banana, 4),
             &alice_keys,
+            None,
             &solver,
             101,
-        )?))
-        .await?;
-    let bob_intent = pool
-        .submit(&Submission::new(propose(
+        )?,
+        propose(
             &mints[1],
             belt.path(1)?,
             &bob,
             (&apple, 3),
             &bob_keys,
+            None,
             &solver,
             102,
-        )?))
-        .await?;
-    let carol_intent = pool
-        .submit(&Submission::new(propose(
+        )?,
+        propose(
             &mints[2],
             belt.path(2)?,
             &carol,
             (&apple, 10),
             &carol_keys,
+            None,
             &solver,
             103,
-        )?))
-        .await?;
+        )?,
+    ]
+    .map(Submission::new);
+    let mut pool = MemoryIntentPool::new(Duration::from_secs(3600));
+    for submission in &submissions {
+        pool.submit(submission).await?;
+    }
+    let [alice_intent, bob_intent, _] = submissions.each_ref().map(Submission::blob_hash);
 
-    let solution = solver
-        .solve(prover, &pool.submissions().await?, belt.root())?
-        .context("the solver fills no intent")?;
-    assert_eq!(solution.filled, [alice_intent.id, bob_intent.id]);
-    assert_eq!(
-        ids(&pool).await?,
-        [alice_intent.id, bob_intent.id, carol_intent.id],
-        "the filled intents stay in the pool until the chain executes the settlement"
-    );
-
+    let solution = solver.solve(
+        prover,
+        &pool.submissions().await?,
+        belt.root(),
+        &BTreeSet::new(),
+    )?;
+    assert_eq!(solution.filled, [alice_intent, bob_intent]);
+    assert_eq!(solution.skipped, []);
+    let partial = solution.partial.context("the solver fills no intent")?;
     assert!(
-        solution
-            .partial
+        partial
             .actions
             .iter()
             .flat_map(|proved| &proved.action.resources)
@@ -113,12 +114,8 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
         "no action shows whether its consumed resource is ephemeral"
     );
 
-    let settlement = transaction::prove(prover, &wrapper, &solution.partial, &chain.deployment)?;
+    let settlement = transaction::prove(prover, &wrapper, &partial, &chain.deployment)?;
     chain.execute(&settlement).await?;
-    for receipt in [&alice_intent, &bob_intent] {
-        pool.withdraw(receipt).await?;
-    }
-    assert_eq!(ids(&pool).await?, [carol_intent.id]);
     assert_eq!(
         received(&settlement.actions, &alice_keys),
         [received_token(&banana, 4, &alice)]
@@ -133,11 +130,143 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
     ];
     surplus.sort();
     assert_eq!(
-        received(&settlement.actions, &solver.secret_keys),
+        received(&settlement.actions, &sally_keys),
         surplus,
-        "the solver keeps the surplus"
+        "the surplus is for the external identity that the caller gives"
     );
+    assert_eq!(received(&settlement.actions, &solver.secret_keys), []);
     assert_eq!(received(&settlement.actions, &carol_keys), []);
+
+    let spent: BTreeSet<Fr> = settlement
+        .actions
+        .iter()
+        .flat_map(|action| action.nullifiers())
+        .collect();
+    let again = solver.solve(prover, &pool.submissions().await?, belt.root(), &spent)?;
+    assert_eq!(
+        again.skipped,
+        [
+            (alice_intent, SkipReason::Spent),
+            (bob_intent, SkipReason::Spent)
+        ]
+    );
+    assert!(
+        again.partial.is_none(),
+        "the intent of Carol stays unfilled"
+    );
+    Ok(())
+}
+
+#[test]
+fn solve_skips_a_submission_with_a_nullifier_in_the_spent_set() -> anyhow::Result<()> {
+    let [alice, bob, dave, sally] = [1u64, 2, 5, 4].map(Party::new);
+    let [apple, banana, _] = issuers();
+    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let (apples, bananas, wanted) = (4, 7, 3);
+    let mints = [
+        fixtures::mint(&apple, token(&apple, apples, &alice, 11)?, 21)?,
+        fixtures::mint(&banana, token(&banana, bananas, &bob, 12)?, 22)?,
+        fixtures::mint(&apple, token(&apple, apples, &dave, 14)?, 24)?,
+    ];
+    let belt = belt(&mints)?;
+    let [alice_actions, bob_actions, dave_actions] = [
+        (0, &alice, (&banana, wanted), 101),
+        (1, &bob, (&apple, wanted), 102),
+        (2, &dave, (&banana, wanted), 105),
+    ]
+    .map(|(index, owner, want, seed)| {
+        propose(
+            &mints[index],
+            belt.path(index)?,
+            owner,
+            want,
+            &GrumpkinSecretKeys::random(),
+            None,
+            &solver,
+            seed,
+        )
+    });
+    let [alice_actions, bob_actions, dave_actions] = [alice_actions?, bob_actions?, dave_actions?];
+    assert!(
+        apples >= wanted && bananas >= 2 * wanted,
+        "the premise is that the intent of Bob balances with the intent of Alice or of Dave"
+    );
+    let spent =
+        BTreeSet::from([fixtures::first_created(&mints[0])?.nullifier(alice.nullifier_key)?]);
+
+    let solution = solver.solve(
+        fixtures::circuit_prover(),
+        &[
+            pooled("alice", alice_actions.clone()),
+            pooled("bob", bob_actions.clone()),
+            pooled("dave", dave_actions.clone()),
+        ],
+        belt.root(),
+        &spent,
+    )?;
+
+    assert_eq!(
+        solution.skipped,
+        [(blob_hash(&alice_actions), SkipReason::Spent)]
+    );
+    assert_eq!(
+        solution.filled,
+        [blob_hash(&bob_actions), blob_hash(&dave_actions)]
+    );
+    Ok(())
+}
+
+#[test]
+fn solve_skips_a_submission_with_a_logic_outside_its_logics() -> anyhow::Result<()> {
+    let [alice, bob, sally] = [1u64, 2, 4].map(Party::new);
+    let [apple, banana, _] = issuers();
+    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let mints = [
+        fixtures::mint(&apple, token(&apple, 4, &alice, 11)?, 21)?,
+        fixtures::mint(&banana, token(&banana, 7, &bob, 12)?, 22)?,
+    ];
+    let belt = belt(&mints)?;
+    let other_logic = fixtures::intent_logic_ref()?;
+    assert_ne!(other_logic, fixtures::token_logic_ref()?);
+    let alice_actions = fixtures::propose(
+        fixtures::first_created(&mints[0])?,
+        &alice,
+        belt.path(0)?,
+        anoma_intent::Terms {
+            want_logic_ref: other_logic,
+            ..fixtures::terms(&banana, 3, &alice, 101)?
+        },
+        None,
+        GrumpkinSecretKeys::random().public_keys(),
+        &solver.secret_keys.public_keys(),
+        101,
+    )?;
+    let bob_actions = propose(
+        &mints[1],
+        belt.path(1)?,
+        &bob,
+        (&apple, 4),
+        &GrumpkinSecretKeys::random(),
+        None,
+        &solver,
+        102,
+    )?;
+
+    let solution = solver.solve(
+        fixtures::circuit_prover(),
+        &[
+            pooled("alice", alice_actions.clone()),
+            pooled("bob", bob_actions),
+        ],
+        belt.root(),
+        &BTreeSet::new(),
+    )?;
+
+    assert_eq!(
+        solution.skipped,
+        [(blob_hash(&alice_actions), SkipReason::Logic(other_logic))]
+    );
+    assert!(solution.partial.is_none());
     Ok(())
 }
 
@@ -145,7 +274,7 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
 fn solve_fills_a_copied_intent_once() -> anyhow::Result<()> {
     let [alice, bob, sally] = [1u64, 2, 4].map(Party::new);
     let [apple, banana, _] = issuers();
-    let solver = solver(&sally);
+    let solver = solver(&sally, &GrumpkinSecretKeys::random());
     let (apples, wanted_bananas, bananas, wanted_apples) = (4, 3, 7, 3);
     let mints = [
         fixtures::mint(&apple, token(&apple, apples, &alice, 11)?, 21)?,
@@ -158,6 +287,7 @@ fn solve_fills_a_copied_intent_once() -> anyhow::Result<()> {
         &alice,
         (&banana, wanted_bananas),
         &GrumpkinSecretKeys::random(),
+        None,
         &solver,
         101,
     )?;
@@ -167,24 +297,36 @@ fn solve_fills_a_copied_intent_once() -> anyhow::Result<()> {
         &bob,
         (&apple, wanted_apples),
         &GrumpkinSecretKeys::random(),
+        None,
         &solver,
         102,
     )?;
     // Anyone can submit the actions of Alice again; a fill of both copies would consume her apples twice.
-    let intents = [
-        intent("alice", alice_actions.clone()),
-        intent("bob", bob_actions),
-        intent("copy of alice", alice_actions),
+    let submissions = [
+        pooled("alice", alice_actions.clone()),
+        pooled("bob", bob_actions.clone()),
+        pooled("copy of alice", alice_actions.clone()),
     ];
     assert!(
         bananas >= 2 * wanted_bananas && 2 * apples >= wanted_apples,
         "the premise is that both copies and the intent of Bob balance together"
     );
 
-    let solution = solver
-        .solve(fixtures::circuit_prover(), &intents, belt.root())?
-        .context("the solver fills no intent")?;
-    assert_eq!(solution.filled, ["alice", "bob"]);
+    let solution = solver.solve(
+        fixtures::circuit_prover(),
+        &submissions,
+        belt.root(),
+        &BTreeSet::new(),
+    )?;
+
+    assert_eq!(
+        solution.filled,
+        [blob_hash(&alice_actions), blob_hash(&bob_actions)]
+    );
+    assert_eq!(
+        solution.skipped,
+        [(blob_hash(&alice_actions), SkipReason::RepeatedNullifier)]
+    );
     Ok(())
 }
 
@@ -192,7 +334,7 @@ fn solve_fills_a_copied_intent_once() -> anyhow::Result<()> {
 fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
     let [alice, bob, dave, sally] = [1u64, 2, 5, 4].map(Party::new);
     let [apple, banana, _] = issuers();
-    let solver = solver(&sally);
+    let solver = solver(&sally, &GrumpkinSecretKeys::random());
     let (apples, bananas) = (4, 7);
     let (alice_wants, bob_wants, dave_wants) = (4, 3, 3);
     let mints = [
@@ -207,6 +349,7 @@ fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
         &alice,
         (&banana, alice_wants),
         &GrumpkinSecretKeys::random(),
+        None,
         &solver,
         101,
     )?;
@@ -216,6 +359,7 @@ fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
         &bob,
         (&apple, bob_wants),
         &GrumpkinSecretKeys::random(),
+        None,
         &solver,
         102,
     )?;
@@ -225,6 +369,7 @@ fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
         &dave,
         (&banana, dave_wants),
         &GrumpkinSecretKeys::random(),
+        None,
         &solver,
         105,
     )?;
@@ -236,16 +381,27 @@ fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
     let proof = &mut dave_actions[0].compliance_proof.fields;
     let middle = proof.len() / 2;
     proof[middle] += Fr::from(1u64);
-    let intents = [
-        intent("alice", alice_actions),
-        intent("bob", bob_actions),
-        intent("dave", dave_actions),
+    let submissions = [
+        pooled("alice", alice_actions.clone()),
+        pooled("bob", bob_actions.clone()),
+        pooled("dave", dave_actions.clone()),
     ];
 
-    let solution = solver
-        .solve(fixtures::circuit_prover(), &intents, belt.root())?
-        .context("the solver fills no intent")?;
-    assert_eq!(solution.filled, ["alice", "bob"]);
+    let solution = solver.solve(
+        fixtures::circuit_prover(),
+        &submissions,
+        belt.root(),
+        &BTreeSet::new(),
+    )?;
+
+    assert_eq!(
+        solution.filled,
+        [blob_hash(&alice_actions), blob_hash(&bob_actions)]
+    );
+    assert_eq!(
+        solution.skipped,
+        [(blob_hash(&dave_actions), SkipReason::Proof)]
+    );
     Ok(())
 }
 
@@ -253,8 +409,8 @@ fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
 fn solve_skips_an_intent_whose_payload_is_for_another_solver() -> anyhow::Result<()> {
     let [alice, bob, dave, sally, trent] = [1u64, 2, 5, 4, 6].map(Party::new);
     let [apple, banana, _] = issuers();
-    let other_solver = solver(&trent);
-    let solver = solver(&sally);
+    let other_solver = solver(&trent, &GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &GrumpkinSecretKeys::random());
     let (apples, bananas) = (4, 7);
     let (alice_wants, bob_wants, dave_wants) = (4, 3, 3);
     let mints = [
@@ -263,110 +419,59 @@ fn solve_skips_an_intent_whose_payload_is_for_another_solver() -> anyhow::Result
         fixtures::mint(&apple, token(&apple, apples, &dave, 14)?, 24)?,
     ];
     let belt = belt(&mints)?;
-    let intents = [
-        intent(
-            "alice",
-            propose(
-                &mints[0],
-                belt.path(0)?,
-                &alice,
-                (&banana, alice_wants),
-                &GrumpkinSecretKeys::random(),
-                &solver,
-                101,
-            )?,
-        ),
-        intent(
-            "bob",
-            propose(
-                &mints[1],
-                belt.path(1)?,
-                &bob,
-                (&apple, bob_wants),
-                &GrumpkinSecretKeys::random(),
-                &solver,
-                102,
-            )?,
-        ),
-        intent(
-            "dave",
-            propose(
-                &mints[2],
-                belt.path(2)?,
-                &dave,
-                (&banana, dave_wants),
-                &GrumpkinSecretKeys::random(),
-                &other_solver,
-                105,
-            )?,
-        ),
-    ];
+    let alice_actions = propose(
+        &mints[0],
+        belt.path(0)?,
+        &alice,
+        (&banana, alice_wants),
+        &GrumpkinSecretKeys::random(),
+        None,
+        &solver,
+        101,
+    )?;
+    let bob_actions = propose(
+        &mints[1],
+        belt.path(1)?,
+        &bob,
+        (&apple, bob_wants),
+        &GrumpkinSecretKeys::random(),
+        None,
+        &solver,
+        102,
+    )?;
+    let dave_actions = propose(
+        &mints[2],
+        belt.path(2)?,
+        &dave,
+        (&banana, dave_wants),
+        &GrumpkinSecretKeys::random(),
+        None,
+        &other_solver,
+        105,
+    )?;
     assert!(
         2 * apples >= bob_wants && bananas >= alice_wants + dave_wants,
         "the premise is that the intents of Alice, Bob and Dave balance together"
     );
 
-    let solution = solver
-        .solve(fixtures::circuit_prover(), &intents, belt.root())?
-        .context("the solver fills no intent")?;
-    assert_eq!(solution.filled, ["alice", "bob"]);
+    let solution = solver.solve(
+        fixtures::circuit_prover(),
+        &[
+            pooled("alice", alice_actions.clone()),
+            pooled("bob", bob_actions.clone()),
+            pooled("dave", dave_actions.clone()),
+        ],
+        belt.root(),
+        &BTreeSet::new(),
+    )?;
+
+    assert_eq!(
+        solution.filled,
+        [blob_hash(&alice_actions), blob_hash(&bob_actions)]
+    );
+    assert_eq!(
+        solution.skipped,
+        [(blob_hash(&dave_actions), SkipReason::NoPayload)]
+    );
     Ok(())
-}
-
-/// The submission of an intent that a test names, as a pool gives it.
-fn intent(name: &'static str, actions: Vec<ProvedAction>) -> PooledSubmission<&'static str> {
-    PooledSubmission {
-        id: name,
-        submission: Submission::new(actions),
-        expires_at: u64::MAX,
-    }
-}
-
-/// The ids of the intents in the pool.
-async fn ids(pool: &MemoryIntentPool) -> anyhow::Result<Vec<MemorySubmissionId>> {
-    Ok(pool
-        .submissions()
-        .await?
-        .iter()
-        .map(|intent| intent.id)
-        .collect())
-}
-
-/// The issuers of apples, bananas and cherries.
-fn issuers() -> [Party; 3] {
-    [1001, 1002, 1003].map(Party::new)
-}
-
-/// A solver that trades tokens of the token logic and keeps its surplus for `owner`.
-fn solver(owner: &Party) -> Solver<GrumpkinDiscovery, CpSatMatcher> {
-    Solver {
-        discovery: GrumpkinDiscovery,
-        secret_keys: GrumpkinSecretKeys::random(),
-        matcher: CpSatMatcher,
-        owner: owner.nullifier_key,
-        owner_value_ref: owner.key_hash(),
-        token_logic: Arc::new(TokenLogic::default()),
-    }
-}
-
-/// The proved action of `owner` that gives up the token of `mint` at `path` for an intent that wants `want`, an issuer
-/// and a quantity, for the keys of `receiver`. The payload is for the keys of the solver.
-fn propose(
-    mint: &ActionWitness,
-    path: MembershipPath,
-    owner: &Party,
-    (want_issuer, want_quantity): (&Party, u128),
-    receiver: &GrumpkinSecretKeys,
-    solver: &Solver<GrumpkinDiscovery, CpSatMatcher>,
-    seed: u64,
-) -> anyhow::Result<Vec<ProvedAction>> {
-    fixtures::propose(
-        fixtures::first_created(mint)?,
-        owner,
-        path,
-        fixtures::terms(want_issuer, want_quantity, owner, seed)?,
-        receiver.public_keys(),
-        &solver.secret_keys.public_keys(),
-        seed,
-    )
 }
