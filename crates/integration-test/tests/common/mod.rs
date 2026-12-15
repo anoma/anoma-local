@@ -1,4 +1,5 @@
-//! The wallet of the end-to-end tests of the wallet, on the anvil chain with a pool in memory.
+//! The wallet of the end-to-end tests of the wallet, on the anvil chain with a pool in memory, and the steps of the
+//! solver that settle its partial transactions.
 
 #![allow(dead_code)]
 
@@ -10,14 +11,16 @@ use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::Deployment;
 use anoma_discovery::{Discovery, GrumpkinDiscovery};
+use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::Chain;
 use anoma_integration_test::fixtures::{self, Party};
-use anoma_intent_pool::MemoryIntentPool;
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission};
 use anoma_prover::action::ActionWitness;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
 use anoma_prover::cli_prover::CliProver;
+use anoma_prover::{PartialTransaction, Transaction, transaction};
 use anoma_solver::Solver;
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_wallet::chain::RpcChainReader;
@@ -25,6 +28,7 @@ use anoma_wallet::identity::ExternalIdentity;
 use anoma_wallet::resolver::RpcKeyStateReader;
 use anoma_wallet::store::MemoryStore;
 use anoma_wallet::{TokenKind, Wallet, WalletParts};
+use anyhow::Context;
 
 /// The block range of the readers.
 const BLOCK_RANGE: u64 = 1_000;
@@ -52,6 +56,39 @@ pub async fn wallet(
         solver: solver.secret_keys.public_keys(),
     };
     Ok(Wallet::create(MemoryStore::default(), parts).await?)
+}
+
+/// The pooled partial transactions `pool_ids` of the wallet, in this order.
+pub async fn pooled(
+    wallet: &RpcWallet,
+    pool_ids: &[MemorySubmissionId],
+) -> anyhow::Result<Vec<PooledSubmission<MemorySubmissionId>>> {
+    let pool = wallet.parts().pool.submissions().await?;
+    pool_ids
+        .iter()
+        .map(|id| {
+            pool.iter()
+                .find(|pooled| pooled.id == *id)
+                .cloned()
+                .with_context(|| format!("the pool has no partial transaction {id:?}"))
+        })
+        .collect()
+}
+
+/// Proves a balanced partial transaction and executes it.
+pub async fn settle(
+    chain: &Chain,
+    wrapper: &Groth16Wrapper,
+    partial: &PartialTransaction,
+) -> anyhow::Result<Transaction> {
+    let settlement = transaction::prove(
+        fixtures::circuit_prover(),
+        wrapper,
+        partial,
+        &chain.deployment,
+    )?;
+    chain.execute(&settlement).await?;
+    Ok(settlement)
 }
 
 /// A token of `quantity` of `kind` for the external identity. The action that creates it sets its nonce.
