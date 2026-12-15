@@ -3,8 +3,10 @@
 #![allow(dead_code)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anoma_arm::Fr;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::Deployment;
 use anoma_discovery::{Discovery, GrumpkinDiscovery};
@@ -27,6 +29,9 @@ use anoma_wallet::{TokenKind, Wallet, WalletParts};
 /// The block range of the readers.
 const BLOCK_RANGE: u64 = 1_000;
 
+/// The lifetime of the pool, longer than each test.
+const POOL_LIFETIME: Duration = Duration::from_secs(3600);
+
 pub type RpcWallet = Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
 
 /// A wallet with a store in memory on the anvil chain, and a pool in memory for the solver.
@@ -37,7 +42,7 @@ pub async fn wallet(
     let parts = WalletParts {
         key_states: RpcKeyStateReader::new(chain.provider(), 0, BLOCK_RANGE),
         chain: RpcChainReader::new(chain.provider(), *chain.verifier.address(), BLOCK_RANGE),
-        pool: MemoryIntentPool::default(),
+        pool: MemoryIntentPool::new(POOL_LIFETIME),
         prover: Arc::new(SharedCliProver(fixtures::circuit_prover())),
         home: chain.home,
         deployment: Deployment {
@@ -73,8 +78,11 @@ pub fn mint(
 ) -> anyhow::Result<ActionWitness> {
     let mut mint = fixtures::mint(issuer, created, rcv)?;
     for created in mint.created_mut() {
-        created.app_data = GrumpkinDiscovery
-            .app_data(&owner.grumpkin_public_keys(), &created.resource.to_fields())?;
+        created.app_data = GrumpkinDiscovery.app_data(
+            &owner.grumpkin_public_keys(),
+            &created.resource.to_fields(),
+            DeletionCriterion::Never,
+        )?;
     }
     Ok(mint)
 }

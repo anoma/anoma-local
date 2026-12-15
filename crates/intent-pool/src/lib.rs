@@ -1,42 +1,70 @@
-//! The trait of an intent pool, which holds intents until the chain executes a transaction that fills them, and a pool
-//! in memory. An intent is the proved actions of an unbalanced partial transaction. A pool checks no proof and no
-//! payload; a solver checks what it takes.
+//! The trait of an intent pool, which holds submissions and solver announcements for its lifetime, and a pool in
+//! memory. A submission is the proved actions of an intent or of a partial transaction that leaves a fee. A pool checks
+//! no proof, no payload and no signature; the solver and the wallet check what they read.
 
+mod announcement;
+mod encoding;
 mod memory;
+mod receipt;
+mod submission;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use std::fmt::Debug;
 use std::future::Future;
+use std::time::Duration;
 
-use anoma_prover::action::ProvedAction;
+pub use announcement::{
+    ANNOUNCEMENT_VERSION, AnnouncementError, MinimumFee, SolverAnnouncement, SubmissionType,
+};
+pub use memory::{ManualClock, MemoryIntentPool, MemorySubmissionId};
+pub use receipt::{Receipt, WithdrawalToken};
+pub use submission::{SUBMISSION_VERSION, Submission};
 
-pub use memory::{MemoryIntentId, MemoryIntentPool};
-
-/// An intent in a pool: its id in the pool, and its proved actions.
+/// A submission as a pool lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PooledIntent<Id> {
+pub struct PooledSubmission<Id> {
+    /// Unique in the pool.
     pub id: Id,
-    pub actions: Vec<ProvedAction>,
+    pub submission: Submission,
+    /// The end of its pool lifetime, in Unix seconds.
+    pub expires_at: u64,
 }
 
-/// Holds the intents that parties submit, for the solvers.
+/// Holds the submissions of the creators and the announcements of the solvers, for the lifetime of the pool.
 pub trait IntentPool {
-    type IntentId: Copy + Ord + Debug;
+    type SubmissionId: Clone + Ord + Debug + Send;
     type Error: std::error::Error + Send + Sync + 'static;
 
+    /// How long the pool keeps a submission or an announcement.
+    fn lifetime(&self) -> Duration;
+
+    /// Puts a submission in the pool. The receipt holds the withdrawal token, a secret of the creator.
     fn submit(
         &mut self,
-        actions: Vec<ProvedAction>,
-    ) -> impl Future<Output = Result<Self::IntentId, Self::Error>> + Send;
+        submission: &Submission,
+    ) -> impl Future<Output = Result<Receipt<Self::SubmissionId>, Self::Error>> + Send;
 
-    /// All intents of the pool, in the order of submission.
-    fn intents(
+    /// The live submissions: not expired, not withdrawn, and with a blob that decodes, oldest first.
+    fn submissions(
         &self,
-    ) -> impl Future<Output = Result<Vec<PooledIntent<Self::IntentId>>, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Vec<PooledSubmission<Self::SubmissionId>>, Self::Error>> + Send;
 
-    /// Removes an intent, once the chain executes a transaction that fills it. The removal of an unknown intent does
-    /// nothing.
-    fn remove(
+    /// Asks the pool to drop the submission of the receipt. A solver that has it can still fill it. A receipt of another
+    /// pool, or a second withdrawal, does nothing.
+    fn withdraw(
         &mut self,
-        id: Self::IntentId,
+        receipt: &Receipt<Self::SubmissionId>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Puts an announcement in the pool, in place of the earlier ones of the same identifier where the transport can.
+    fn announce(
+        &mut self,
+        announcement: &SolverAnnouncement,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// The live announcements as the pool has them, with no check of their signatures.
+    fn announcements(
+        &self,
+    ) -> impl Future<Output = Result<Vec<SolverAnnouncement>, Self::Error>> + Send;
 }

@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use alloy::primitives::U256;
 use anoma_arm::action::MAX_RESOURCES;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::{Belt, MembershipPath};
 use anoma_arm::resource::Resource;
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
 use anoma_intent::FeePayload;
-use anoma_intent_pool::IntentPool;
+use anoma_intent_pool::{IntentPool, Submission};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
@@ -140,7 +141,11 @@ pub fn prove_with_fee(
     };
     for (index, (created, output)) in witness.created_mut().zip(outputs).enumerate() {
         created.app_data = GrumpkinDiscovery
-            .app_data(&output.receiver, &created.resource.to_fields())
+            .app_data(
+                &output.receiver,
+                &created.resource.to_fields(),
+                DeletionCriterion::Never,
+            )
             .map_err(Error::discovery)?;
         if index == 0 {
             payload
@@ -172,7 +177,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         spends: &[Spend],
         outputs: &[Output],
         fee: Fee,
-    ) -> Result<(P::IntentId, PartialWithFee), Error> {
+    ) -> Result<(P::SubmissionId, PartialWithFee), Error> {
         let partial = prove_with_fee(
             self.parts.prover.as_ref(),
             spends,
@@ -180,13 +185,13 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             fee,
             &self.parts.solver,
         )?;
-        let id = self
+        let receipt = self
             .parts
             .pool
-            .submit(partial.actions.clone())
+            .submit(&Submission::new(partial.actions.clone()))
             .await
             .map_err(Error::pool)?;
-        Ok((id, partial))
+        Ok((receipt.id, partial))
     }
 }
 
@@ -254,7 +259,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         kind: TokenKind,
         quantity: u128,
         fee: Fee,
-    ) -> Result<SentTransfer<P::IntentId>, Error> {
+    ) -> Result<SentTransfer<P::SubmissionId>, Error> {
         let receiver = self.resolve(to).await?.external_identity;
         let start = ChainCursor::start(self.parts.deployment.deployment_block);
         let plan = transact(&mut self.store, |tx| {
@@ -313,7 +318,11 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             set_states(tx, &consumed, ResourceState::Reserved)?;
             Ok(record)
         })?;
-        let submitted = self.parts.pool.submit(partial.actions).await;
+        let submitted = self
+            .parts
+            .pool
+            .submit(&Submission::new(partial.actions))
+            .await;
         record.state = match submitted {
             Ok(_) => TransactionState::InPool,
             Err(_) => TransactionState::Failed,
@@ -327,7 +336,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         })?;
         Ok(SentTransfer {
             transaction: record.id,
-            pool_id: submitted.map_err(Error::pool)?,
+            pool_id: submitted.map_err(Error::pool)?.id,
             created,
         })
     }

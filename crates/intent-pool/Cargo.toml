@@ -1,16 +1,38 @@
 [package]
 name = "anoma-intent-pool"
-description = "The trait of an intent pool, which holds intents for the solvers, and a pool in memory"
+description = "The trait of an intent pool, which holds submissions and solver announcements, and a pool in memory"
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
 
+[features]
+# The actions of the sizes of the circuits, for the crates that test a pool.
+testing = []
+
 [dependencies]
+alloy-primitives = { workspace = true, features = ["serde"] }
+alloy-sol-types = { workspace = true }
+anoma-arm = { workspace = true }
+anoma-discovery = { workspace = true }
 anoma-prover = { workspace = true }
+ark-ec = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rand_core = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
-anoma-arm = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true }
+
+[[test]]
+name = "encoding"
+required-features = ["testing"]
+
+[[test]]
+name = "pool"
+required-features = ["testing"]

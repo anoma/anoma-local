@@ -20,11 +20,11 @@ use anoma_discovery::{
 use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party};
-use anoma_intent::Payload;
-use anoma_intent_pool::{IntentPool, MemoryIntentId, PooledIntent};
+use anoma_intent::IntentPayload;
+use anoma_intent_pool::{IntentPool, MemorySubmissionId, PooledSubmission};
 use anoma_prover::{PartialTransaction, action, transaction};
-use anoma_solver::Solver;
 use anoma_solver::cp_sat::CpSatMatcher;
+use anoma_solver::{Solver, SurplusOwner};
 use anoma_token::TokenLogic;
 use anoma_wallet::TokenKind;
 use anoma_wallet::derivation::RecoveryPhrase;
@@ -60,12 +60,16 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let sally = Party::new(4);
+    let solver_keys = GrumpkinSecretKeys::random();
     let solver = Solver {
         discovery: GrumpkinDiscovery,
-        secret_keys: GrumpkinSecretKeys::random(),
         matcher: CpSatMatcher,
-        owner: sally.nullifier_key,
-        owner_value_ref: sally.key_hash(),
+        surplus_owner: SurplusOwner {
+            owner_key_hash: sally.key_hash(),
+            nullifier_key_commitment: sally.nullifier_key.commitment(),
+            public_keys: solver_keys.public_keys(),
+        },
+        secret_keys: solver_keys,
         token_logic: Arc::new(TokenLogic::default()),
     };
     let phrase = RecoveryPhrase::generate();
@@ -297,7 +301,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
 
 /// The partial transactions that the solver settles in one transaction, and what the scan reports as settled then.
 struct Round {
-    pool_ids: Vec<MemoryIntentId>,
+    pool_ids: Vec<MemorySubmissionId>,
     /// The intents, by ID in the wallet store, in order.
     intents: Vec<u64>,
     transactions: Vec<u64>,
@@ -310,15 +314,20 @@ async fn solve(
     wrapper: &Groth16Wrapper,
     solver: &Solver<GrumpkinDiscovery, CpSatMatcher>,
     wallet: &RpcWallet,
-    pool_ids: &[MemoryIntentId],
-) -> anyhow::Result<Vec<MemoryIntentId>> {
+    pool_ids: &[MemorySubmissionId],
+) -> anyhow::Result<Vec<MemorySubmissionId>> {
     let pooled = pooled(wallet, pool_ids).await?;
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
-    let solution = solver
-        .solve(fixtures::circuit_prover(), &pooled, root)?
+    let solution = solver.solve(fixtures::circuit_prover(), &pooled, root, &BTreeSet::new())?;
+    let partial = solution
+        .partial
         .context("the solver fills the partial transactions")?;
-    settle_partial(chain, wrapper, &solution.partial).await?;
-    Ok(solution.filled)
+    settle_partial(chain, wrapper, &partial).await?;
+    Ok(pooled
+        .iter()
+        .filter(|pooled| solution.filled.contains(&pooled.submission.blob_hash()))
+        .map(|pooled| pooled.id)
+        .collect())
 }
 
 /// Proves a balanced partial transaction and executes it.
@@ -340,9 +349,9 @@ async fn settle_partial(
 /// The pooled partial transactions `pool_ids` of the wallet, in this order.
 async fn pooled(
     wallet: &RpcWallet,
-    pool_ids: &[MemoryIntentId],
-) -> anyhow::Result<Vec<PooledIntent<MemoryIntentId>>> {
-    let pool = wallet.parts().pool.intents().await?;
+    pool_ids: &[MemorySubmissionId],
+) -> anyhow::Result<Vec<PooledSubmission<MemorySubmissionId>>> {
+    let pool = wallet.parts().pool.submissions().await?;
     pool_ids
         .iter()
         .map(|id| {
@@ -357,23 +366,23 @@ async fn pooled(
 /// The payload of a pooled intent, as the solver decrypts it.
 async fn payload(
     wallet: &RpcWallet,
-    pool_id: MemoryIntentId,
+    pool_id: MemorySubmissionId,
     solver: &GrumpkinSecretKeys,
-) -> anyhow::Result<Payload<GrumpkinPublicKeys>> {
+) -> anyhow::Result<IntentPayload<GrumpkinPublicKeys>> {
     pooled(wallet, &[pool_id])
         .await?
         .iter()
-        .flat_map(|pooled| &pooled.actions)
+        .flat_map(|pooled| &pooled.submission.actions)
         .flat_map(|proved| &proved.action.resources)
         .filter(|resource| !resource.is_consumed)
         .filter_map(|resource| GrumpkinDiscovery.discover(&resource.app_data, solver))
         .flatten()
-        .find_map(|fields| Payload::from_fields(&fields))
+        .find_map(|fields| IntentPayload::from_fields(&fields).ok())
         .with_context(|| format!("the solver finds no payload in {pool_id:?}"))
 }
 
 /// The keys that a payload binds: the receiver of its terms, and the keys of its receiver.
-fn keys_of_payload(payload: &Payload<GrumpkinPublicKeys>) -> Vec<Fr> {
+fn keys_of_payload(payload: &IntentPayload<GrumpkinPublicKeys>) -> Vec<Fr> {
     [
         vec![
             payload.terms.want_value_ref,

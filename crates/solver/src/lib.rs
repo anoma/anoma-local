@@ -1,7 +1,8 @@
 //! A solver of intents. It finds the intents whose payloads are for its keys and the partial transactions whose fee
 //! payloads are for its keys, checks their payloads and proofs, chooses with its matcher the ones that balance
-//! together, and proves the actions that fill the intents and that take the surplus, which holds the fees. The result
-//! is a balanced partial transaction, which the caller proves and sends.
+//! together, and proves the actions that fill the intents and that create the surplus, which holds the fees, for the
+//! external identity that the caller gives. The result is a balanced partial transaction, which the caller proves and
+//! sends.
 
 pub mod cp_sat;
 pub mod matching;
@@ -9,15 +10,15 @@ pub mod matching;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use anoma_arm::app_data::AppData;
+use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::Discovery;
-use anoma_intent::{FeePayload, Payload};
-use anoma_intent_pool::PooledIntent;
+use anoma_intent::{FeePayload, IntentPayload, Mismatch};
+use anoma_intent_pool::PooledSubmission;
 use anoma_prover::PartialTransaction;
-use anoma_prover::action::{self, ActionWitness};
-use anoma_prover::circuit_prover::{CircuitError, CircuitProver};
+use anoma_prover::action::{self, ActionWitness, ProvedAction};
+use anoma_prover::circuit_prover::{CircuitError, CircuitProver, VerificationKey};
 use anoma_prover::resource_logic::ResourceLogic;
 use ark_ff::UniformRand;
 use rand_core::OsRng;
@@ -42,70 +43,109 @@ pub struct Solver<D: Discovery, M> {
     pub discovery: D,
     pub secret_keys: D::SecretKeys,
     pub matcher: M,
-    pub owner: NullifierKey,
-    /// The value ref of the surplus tokens; the token logic takes it as the key hash of the owner.
-    pub owner_value_ref: Fr,
-    /// The solver skips intents of tokens with other logics.
+    pub surplus_owner: SurplusOwner<D::PublicKeys>,
+    /// The only logic of the solver: it skips the submissions with another logic ref.
     pub token_logic: Arc<dyn ResourceLogic>,
 }
 
-/// A balanced partial transaction, and the ids of the intents that it fills, which the caller removes from the pool
-/// once the chain executes the transaction.
-pub struct Solution<Id> {
-    pub partial: PartialTransaction,
-    pub filled: Vec<Id>,
+/// The external identity for which the solver creates its surplus, which holds the fees: the key hash of its owner key,
+/// which the token logic takes as the value ref, its nullifier key commitment, and its discovery public keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurplusOwner<K> {
+    pub owner_key_hash: Fr,
+    pub nullifier_key_commitment: Fr,
+    pub public_keys: K,
 }
 
-/// An intent that the solver can fill, or a partial transaction that leaves a fee: its order, the payload of an
-/// intent, and its actions as its payload checked them.
-struct Candidate<Id, A> {
-    id: Id,
-    order: Order,
+/// What the solver does with the submissions. A submission that it neither fills nor skips balances with no other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Solution {
+    /// The balanced partial transaction; `None` if the solver fills no submission.
+    pub partial: Option<PartialTransaction>,
+    /// The blob hashes of the filled submissions, in the order of the submissions.
+    pub filled: Vec<[u8; 32]>,
+    /// The blob hash of each skipped submission and the reason, in the order of the submissions.
+    pub skipped: Vec<([u8; 32], SkipReason)>,
+}
+
+/// Why the solver skips a submission. No reason holds a key, so the caller can log it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipReason {
+    /// A nullifier of the actions is in the set of spent nullifiers.
+    Spent,
+    /// No payload of the submission is for the keys of the solver.
+    NoPayload,
+    /// The payload has this logic ref, which is not the logic of the solver.
+    Logic(Fr),
+    /// The payload does not describe the actions.
+    Mismatch(Mismatch),
+    /// A proof of the actions does not verify, which makes the proof of the whole settlement fail.
+    Proof,
+    /// A nullifier of the actions repeats in them or in an earlier submission, which makes the contract revert the
+    /// whole transaction.
+    RepeatedNullifier,
+}
+
+/// A submission that the solver can fill: the orders that its matcher fills together, the payload of an intent, and
+/// the actions as the payload checked them.
+struct Candidate<A> {
+    /// The order of an intent and the order of its explicit fee, or the order of the fee of a partial transaction.
+    orders: Vec<Order>,
     /// The payload of an intent, which the solver fills; `None` for a partial transaction that leaves a fee.
-    intent: Option<Payload<A>>,
+    intent: Option<IntentPayload<A>>,
     partial: PartialTransaction,
 }
 
 impl<D: Discovery, M: Matcher> Solver<D, M> {
-    /// Fills the most of the intents that balance together. Its actions of ephemeral resources show
-    /// `commitment_tree_root`, a recent root of the chain. Returns `None` if it fills none.
-    pub fn solve<Id: Copy>(
+    /// Fills the most of the submissions that balance together, and skips each submission with a nullifier in `spent`.
+    /// Its actions of ephemeral resources show `commitment_tree_root`, a recent root of the chain.
+    pub fn solve<Id>(
         &self,
         prover: &impl CircuitProver,
-        intents: &[PooledIntent<Id>],
+        submissions: &[PooledSubmission<Id>],
         commitment_tree_root: Fr,
-    ) -> Result<Option<Solution<Id>>, Error> {
+        spent: &BTreeSet<Fr>,
+    ) -> Result<Solution, Error> {
         let logic_keys = [
             prover.verification_key(self.token_logic.circuit())?,
             prover.verification_key(anoma_intent::CIRCUIT)?,
         ];
-        let (token_logic_ref, intent_logic_ref) = (logic_keys[0].hash, logic_keys[1].hash);
         let mut nullifiers = BTreeSet::new();
-        let candidates: Vec<Candidate<Id, D::PublicKeys>> = intents
+        let mut candidates = Vec::new();
+        let mut skipped = Vec::new();
+        for pooled in submissions {
+            let blob_hash = pooled.submission.blob_hash();
+            match self.accept(
+                prover,
+                &logic_keys,
+                &pooled.submission.actions,
+                spent,
+                &mut nullifiers,
+            ) {
+                Ok(candidate) => candidates.push((blob_hash, candidate)),
+                Err(reason) => skipped.push((blob_hash, reason)),
+            }
+        }
+        let orders: Vec<Vec<Order>> = candidates
             .iter()
-            .filter_map(|intent| self.candidate(intent, token_logic_ref, intent_logic_ref))
-            // An action whose proofs do not verify makes the proof of the whole settlement fail.
-            .filter(|candidate| {
-                candidate
-                    .partial
-                    .actions
-                    .iter()
-                    .all(|proved| proved.verify(prover, &logic_keys).is_ok())
-            })
-            .filter(|candidate| has_fresh_nullifiers(&candidate.partial, &mut nullifiers))
+            .map(|(_, candidate)| candidate.orders.clone())
             .collect();
-        let orders: Vec<Order> = candidates.iter().map(|candidate| candidate.order).collect();
         let matching = self
             .matcher
             .choose(&orders)
             .map_err(|error| Error::Matcher(Box::new(error)))?;
         if matching.chosen.is_empty() {
-            return Ok(None);
+            return Ok(Solution {
+                partial: None,
+                filled: Vec::new(),
+                skipped,
+            });
         }
 
+        let intent_logic_ref = logic_keys[1].hash;
         let mut witnesses = Vec::new();
         for &index in &matching.chosen {
-            if let Some(payload) = &candidates[index].intent {
+            if let Some(payload) = &candidates[index].1.intent {
                 witnesses.push(self.fill(payload, intent_logic_ref, commitment_tree_root)?);
             }
         }
@@ -121,26 +161,58 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         }
 
         let mut filled = Vec::new();
-        for (index, candidate) in candidates.into_iter().enumerate() {
+        for (index, (blob_hash, candidate)) in candidates.into_iter().enumerate() {
             if matching.chosen.contains(&index) {
                 partial = partial.compose(candidate.partial);
-                filled.push(candidate.id);
+                filled.push(blob_hash);
             }
         }
-        Ok(Some(Solution { partial, filled }))
+        Ok(Solution {
+            partial: Some(partial),
+            filled,
+            skipped,
+        })
     }
 
-    /// The candidate of a pooled partial transaction: an intent with a payload for the keys of the solver, else a partial
-    /// transaction with a fee payload for them. The solver skips the payloads of kinds of other logics, and the payloads
-    /// that do not describe the actions.
-    fn candidate<Id: Copy>(
+    /// The candidate of the actions of a submission, if their nullifiers are not in `spent` or in `seen`, a payload for
+    /// the keys of the solver describes them, and their proofs verify; then it adds their nullifiers to `seen`.
+    fn accept(
         &self,
-        pooled: &PooledIntent<Id>,
+        prover: &impl CircuitProver,
+        logic_keys: &[VerificationKey; 2],
+        actions: &[ProvedAction],
+        spent: &BTreeSet<Fr>,
+        seen: &mut BTreeSet<Fr>,
+    ) -> Result<Candidate<D::PublicKeys>, SkipReason> {
+        let nullifiers: Vec<Fr> = actions
+            .iter()
+            .flat_map(|proved| proved.action.nullifiers())
+            .collect();
+        if nullifiers.iter().any(|nullifier| spent.contains(nullifier)) {
+            return Err(SkipReason::Spent);
+        }
+        let candidate = self.candidate(actions, logic_keys[0].hash, logic_keys[1].hash)?;
+        if !actions
+            .iter()
+            .all(|proved| proved.verify(prover, logic_keys).is_ok())
+        {
+            return Err(SkipReason::Proof);
+        }
+        if !has_fresh_nullifiers(&nullifiers, seen) {
+            return Err(SkipReason::RepeatedNullifier);
+        }
+        Ok(candidate)
+    }
+
+    /// The candidate of the actions with the first payload for the keys of the solver that describes them: the intent
+    /// payloads first, then the fee payloads. If no payload describes them, the reason is that of the first payload.
+    fn candidate(
+        &self,
+        actions: &[ProvedAction],
         token_logic_ref: Fr,
         intent_logic_ref: Fr,
-    ) -> Option<Candidate<Id, D::PublicKeys>> {
-        let plaintexts: Vec<Vec<Fr>> = pooled
-            .actions
+    ) -> Result<Candidate<D::PublicKeys>, SkipReason> {
+        let plaintexts: Vec<Vec<Fr>> = actions
             .iter()
             .flat_map(|proved| &proved.action.resources)
             .filter(|resource| !resource.is_consumed)
@@ -150,43 +222,30 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             })
             .flatten()
             .collect();
-        let intent = plaintexts
+        let intents = plaintexts
             .iter()
-            .filter_map(|fields| Payload::<D::PublicKeys>::from_fields(fields))
-            .filter(|payload| {
-                payload.offer.logic_ref == token_logic_ref
-                    && payload.terms.want_logic_ref == token_logic_ref
-            })
-            .find_map(|payload| {
-                let partial = payload.check(&pooled.actions, intent_logic_ref).ok()?;
-                Some(Candidate {
-                    id: pooled.id,
-                    order: order(&payload),
-                    intent: Some(payload),
-                    partial,
-                })
-            });
-        intent.or_else(|| {
-            plaintexts
-                .iter()
-                .filter_map(|fields| FeePayload::from_fields(fields).ok())
-                .filter(|fee| fee.logic_ref == token_logic_ref)
-                .find_map(|fee| {
-                    let partial = fee.check(&pooled.actions).ok()?;
-                    Some(Candidate {
-                        id: pooled.id,
-                        order: fee_order(&fee),
-                        intent: None,
-                        partial,
-                    })
-                })
-        })
+            .filter_map(|fields| IntentPayload::<D::PublicKeys>::from_fields(fields).ok())
+            .map(|payload| intent_candidate(payload, actions, token_logic_ref, intent_logic_ref));
+        let fees = plaintexts
+            .iter()
+            .filter_map(|fields| FeePayload::from_fields(fields).ok())
+            .map(|fee| fee_candidate(&fee, actions, token_logic_ref));
+        let mut first_reason = None;
+        for result in intents.chain(fees) {
+            match result {
+                Ok(candidate) => return Ok(candidate),
+                Err(reason) => {
+                    first_reason.get_or_insert(reason);
+                }
+            }
+        }
+        Err(first_reason.unwrap_or(SkipReason::NoPayload))
     }
 
     /// The action that consumes the intent and creates the resource of its terms for its receiver.
     fn fill(
         &self,
-        payload: &Payload<D::PublicKeys>,
+        payload: &IntentPayload<D::PublicKeys>,
         intent_logic_ref: Fr,
         commitment_tree_root: Fr,
     ) -> Result<ActionWitness, Error> {
@@ -204,7 +263,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         Ok(witness)
     }
 
-    /// The action that creates the surplus of a kind for the solver from an ephemeral resource of quantity 0.
+    /// The action that creates the surplus of a kind for the surplus owner from an ephemeral resource of quantity 0.
     fn take_surplus(
         &self,
         kind: KindRef,
@@ -214,10 +273,10 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         let created = Resource {
             logic_ref: kind.logic_ref,
             label_ref: kind.label_ref,
-            value_ref: self.owner_value_ref,
+            value_ref: self.surplus_owner.owner_key_hash,
             quantity,
             nonce: Fr::from(0u64),
-            nullifier_key_commitment: self.owner.commitment(),
+            nullifier_key_commitment: self.surplus_owner.nullifier_key_commitment,
             is_ephemeral: false,
             rand_seed: Fr::rand(&mut OsRng),
         };
@@ -229,30 +288,84 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             commitment_tree_root,
             Scalar::rand(&mut OsRng),
         )?;
-        let public_keys = self.discovery.public_keys(&self.secret_keys);
         for created in witness.created_mut() {
-            created.app_data = self.app_data(&public_keys, &created.resource)?;
+            created.app_data = self.app_data(&self.surplus_owner.public_keys, &created.resource)?;
         }
         Ok(witness)
     }
 
-    /// The app data that makes `created` discoverable for the receiver of `public_keys`, with its plaintext.
+    /// The app data that makes `created` discoverable for the receiver of `public_keys`, with its plaintext in events
+    /// of the verifier, where the scan of the receiver finds it.
     fn app_data(&self, public_keys: &D::PublicKeys, created: &Resource) -> Result<AppData, Error> {
         self.discovery
-            .app_data(public_keys, &created.to_fields())
+            .app_data(public_keys, &created.to_fields(), DeletionCriterion::Never)
             .map_err(|error| Error::Discovery(Box::new(error)))
     }
 }
 
-/// Whether no nullifier of the partial transaction repeats, in it or in `seen`; then it adds them to `seen`. A repeated
-/// nullifier makes the contract revert the whole transaction.
-fn has_fresh_nullifiers(partial: &PartialTransaction, seen: &mut BTreeSet<Fr>) -> bool {
+/// The candidate of an intent payload whose logic refs are all `token_logic_ref` and that describes the actions.
+fn intent_candidate<A>(
+    payload: IntentPayload<A>,
+    actions: &[ProvedAction],
+    token_logic_ref: Fr,
+    intent_logic_ref: Fr,
+) -> Result<Candidate<A>, SkipReason> {
+    if let Some(other) = [payload.offer.logic_ref, payload.terms.want_logic_ref]
+        .into_iter()
+        .chain(payload.fee.map(|fee| fee.logic_ref))
+        .find(|&logic_ref| logic_ref != token_logic_ref)
+    {
+        return Err(SkipReason::Logic(other));
+    }
+    let partial = payload
+        .check(actions, intent_logic_ref)
+        .map_err(SkipReason::Mismatch)?;
+    let mut orders = vec![order(&payload)];
+    orders.extend(payload.fee.map(|fee| {
+        fee_order(
+            KindRef {
+                logic_ref: fee.logic_ref,
+                label_ref: fee.label_ref,
+            },
+            fee.quantity.get(),
+        )
+    }));
+    Ok(Candidate {
+        orders,
+        intent: Some(payload),
+        partial,
+    })
+}
+
+/// The candidate of a fee payload of `token_logic_ref` that describes the actions.
+fn fee_candidate<A>(
+    fee: &FeePayload,
+    actions: &[ProvedAction],
+    token_logic_ref: Fr,
+) -> Result<Candidate<A>, SkipReason> {
+    if fee.logic_ref != token_logic_ref {
+        return Err(SkipReason::Logic(fee.logic_ref));
+    }
+    let partial = fee.check(actions).map_err(SkipReason::Mismatch)?;
+    Ok(Candidate {
+        orders: vec![fee_order(
+            KindRef {
+                logic_ref: fee.logic_ref,
+                label_ref: fee.label_ref,
+            },
+            fee.quantity,
+        )],
+        intent: None,
+        partial,
+    })
+}
+
+/// Whether no nullifier repeats, in `nullifiers` or in `seen`; then it adds them to `seen`.
+fn has_fresh_nullifiers(nullifiers: &[Fr], seen: &mut BTreeSet<Fr>) -> bool {
     let mut own = BTreeSet::new();
-    let fresh = partial
-        .actions
+    let fresh = nullifiers
         .iter()
-        .flat_map(|proved| proved.action.nullifiers())
-        .all(|nullifier| !seen.contains(&nullifier) && own.insert(nullifier));
+        .all(|&nullifier| !seen.contains(&nullifier) && own.insert(nullifier));
     if fresh {
         seen.append(&mut own);
     }
@@ -260,7 +373,7 @@ fn has_fresh_nullifiers(partial: &PartialTransaction, seen: &mut BTreeSet<Fr>) -
 }
 
 /// The order of an intent: it gives the offer and wants the terms.
-fn order<A>(payload: &Payload<A>) -> Order {
+fn order<A>(payload: &IntentPayload<A>) -> Order {
     Order {
         give: KindRef {
             logic_ref: payload.offer.logic_ref,
@@ -275,16 +388,12 @@ fn order<A>(payload: &Payload<A>) -> Order {
     }
 }
 
-/// The order of a partial transaction that leaves a fee: it gives the fee and wants zero of the same kind, so the
-/// constraint of each kind accepts it, and the fee goes to the surplus of the solver (D8).
-fn fee_order(fee: &FeePayload) -> Order {
-    let kind = KindRef {
-        logic_ref: fee.logic_ref,
-        label_ref: fee.label_ref,
-    };
+/// The order of a fee: it gives the fee and wants zero of the same kind, so the constraint of each kind accepts it, and
+/// the fee goes to the surplus (D4, and D8 of spec 001).
+fn fee_order(kind: KindRef, quantity: u128) -> Order {
     Order {
         give: kind,
-        give_quantity: fee.quantity,
+        give_quantity: quantity,
         want: kind,
         want_quantity: 0,
     }

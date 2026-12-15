@@ -6,6 +6,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anoma_arm::Fr;
 use anoma_arm::action::{Action, MAX_RESOURCES, ResourceInstance};
@@ -14,8 +15,11 @@ use anoma_arm::resource::Resource;
 use anoma_discovery::{
     Discovery, DiscoveryPublicKeys, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys,
 };
-use anoma_intent::{Offer, Payload};
-use anoma_intent_pool::{IntentPool, MemoryIntentId, MemoryIntentPool, PooledIntent};
+use anoma_intent::{IntentPayload, Offer};
+use anoma_intent_pool::{
+    IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Receipt,
+    SolverAnnouncement, Submission,
+};
 use anoma_prover::action::ProvedAction;
 use anoma_prover::circuit_prover::Target;
 use anoma_wallet::chain::MemoryChainReader;
@@ -98,20 +102,23 @@ impl Setup {
     }
 
     /// The actions of the pooled intent.
-    async fn actions(&self, id: MemoryIntentId) -> anyhow::Result<Vec<ProvedAction>> {
+    async fn actions(&self, id: MemorySubmissionId) -> anyhow::Result<Vec<ProvedAction>> {
         self.wallet
             .parts()
             .pool
-            .intents()
+            .submissions()
             .await?
             .into_iter()
             .find(|intent| intent.id == id)
-            .map(|intent| intent.actions)
+            .map(|intent| intent.submission.actions)
             .context("the pool has the intent")
     }
 
     /// The payload of the pooled intent, as the solver decrypts it.
-    async fn payload(&self, id: MemoryIntentId) -> anyhow::Result<Payload<GrumpkinPublicKeys>> {
+    async fn payload(
+        &self,
+        id: MemorySubmissionId,
+    ) -> anyhow::Result<IntentPayload<GrumpkinPublicKeys>> {
         self.actions(id)
             .await?
             .iter()
@@ -119,14 +126,14 @@ impl Setup {
             .filter(|resource| !resource.is_consumed)
             .filter_map(|resource| GrumpkinDiscovery.discover(&resource.app_data, &self.solver))
             .flatten()
-            .find_map(|fields| Payload::from_fields(&fields))
+            .find_map(|fields| IntentPayload::from_fields(&fields).ok())
             .context("the solver finds the payload of the intent")
     }
 
     /// Puts in a new block the actions of the pooled intent and the action of the solver that fills it, as `fill` of
     /// `anoma-intent` builds it: it consumes the intent and creates the resource of its terms for the receiver of the
     /// payload. Returns that resource.
-    async fn fill(&self, id: MemoryIntentId) -> anyhow::Result<Resource> {
+    async fn fill(&self, id: MemorySubmissionId) -> anyhow::Result<Resource> {
         let payload = self.payload(id).await?;
         let intent_nullifier = payload
             .intent(common::intent_logic_ref())
@@ -198,7 +205,7 @@ fn tokens(kind: TokenKind, quantity: u128) -> Tokens {
 
 /// The public keys that the payload binds: the owner key hash and the nullifier key commitment of the terms, and the
 /// coordinates of the discovery key and the encryption key of the receiver.
-fn payload_keys(payload: &Payload<GrumpkinPublicKeys>) -> Vec<Fr> {
+fn payload_keys(payload: &IntentPayload<GrumpkinPublicKeys>) -> Vec<Fr> {
     [
         vec![
             payload.terms.want_value_ref,
@@ -459,7 +466,7 @@ async fn create_intent_with_too_little_gives_insufficient_funds_and_takes_no_unp
         "{result:?}"
     );
     assert_eq!(setup.prover.proofs(), [], "the wallet proves nothing");
-    assert_eq!(setup.wallet.parts().pool.intents().await?, []);
+    assert_eq!(setup.wallet.parts().pool.submissions().await?, []);
     assert_eq!(setup.wallet.intents()?, []);
 
     setup.receive(&owner, apple(), 1, 3)?;
@@ -924,18 +931,35 @@ async fn transfer_spends_the_resources_of_an_unpublished_external_identity() -> 
 struct FailingPool;
 
 impl IntentPool for FailingPool {
-    type IntentId = MemoryIntentId;
+    type SubmissionId = MemorySubmissionId;
     type Error = std::io::Error;
 
-    async fn submit(&mut self, _: Vec<ProvedAction>) -> Result<MemoryIntentId, std::io::Error> {
+    fn lifetime(&self) -> Duration {
+        Duration::from_secs(3600)
+    }
+
+    async fn submit(
+        &mut self,
+        _: &Submission,
+    ) -> Result<Receipt<MemorySubmissionId>, std::io::Error> {
         Err(std::io::Error::other("the relay does not answer"))
     }
 
-    async fn intents(&self) -> Result<Vec<PooledIntent<MemoryIntentId>>, std::io::Error> {
+    async fn submissions(
+        &self,
+    ) -> Result<Vec<PooledSubmission<MemorySubmissionId>>, std::io::Error> {
         Ok(Vec::new())
     }
 
-    async fn remove(&mut self, _: MemoryIntentId) -> Result<(), std::io::Error> {
+    async fn withdraw(&mut self, _: &Receipt<MemorySubmissionId>) -> Result<(), std::io::Error> {
         Ok(())
+    }
+
+    async fn announce(&mut self, _: &SolverAnnouncement) -> Result<(), std::io::Error> {
+        Ok(())
+    }
+
+    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, std::io::Error> {
+        Ok(Vec::new())
     }
 }

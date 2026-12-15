@@ -12,8 +12,8 @@ use anoma_arm::action::MAX_RESOURCES;
 use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
-use anoma_intent::{IntentLogic, Offer, Payload, Terms};
-use anoma_intent_pool::IntentPool;
+use anoma_intent::{IntentLogic, IntentPayload, Offer, Terms};
+use anoma_intent_pool::{IntentPool, Submission};
 use anoma_prover::action::{self, ActionWitness, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::CircuitProver;
 use anoma_token::TokenLogic;
@@ -55,7 +55,7 @@ pub struct CreatedIntent<I> {
 /// An intent that the device proved: its actions, and its payload for the solver.
 struct ProvedIntent {
     actions: Vec<ProvedAction>,
-    payload: Payload<GrumpkinPublicKeys>,
+    payload: IntentPayload<GrumpkinPublicKeys>,
 }
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
@@ -71,7 +71,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         offer: Tokens,
         want: Tokens,
         alternative_to: Option<u64>,
-    ) -> Result<CreatedIntent<P::IntentId>, Error> {
+    ) -> Result<CreatedIntent<P::SubmissionId>, Error> {
         let plan = transact(&mut self.store, |tx| {
             plan_intent(tx, from, offer, alternative_to)
         })?;
@@ -121,7 +121,11 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             set_states(tx, &offered, ResourceState::Reserved)?;
             Ok(record)
         })?;
-        let submitted = self.parts.pool.submit(proved.actions).await;
+        let submitted = self
+            .parts
+            .pool
+            .submit(&Submission::new(proved.actions))
+            .await;
         if submitted.is_err() {
             // The unpublished external identity stays taken: the pool may hold the intent after all.
             record.state = IntentState::Void;
@@ -143,7 +147,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         }
         Ok(CreatedIntent {
             intent: record.id,
-            pool_id: submitted.map_err(Error::pool)?,
+            pool_id: submitted.map_err(Error::pool)?.id,
             receiver: plan.receiver,
             offered,
         })
@@ -278,7 +282,7 @@ fn prove_intent(
         .next()
         .map(|created| created.resource)
         .ok_or(Error::NoCreatedResource)?;
-    let payload = Payload {
+    let payload = IntentPayload {
         nonce: intent.nonce,
         rand_seed: intent.rand_seed,
         nullifier_key: intent_key,
@@ -288,6 +292,7 @@ fn prove_intent(
             label_ref: offer.kind.label_ref,
             quantity: offer.quantity,
         },
+        fee: None,
         rcv_total: rcv,
         receiver: receiver.grumpkin_public_keys(),
     };
@@ -299,6 +304,7 @@ fn prove_intent(
                 .app_data(
                     &receiver.grumpkin_public_keys(),
                     &created.resource.to_fields(),
+                    DeletionCriterion::Never,
                 )
                 .map_err(Error::discovery)?
         };
@@ -313,18 +319,10 @@ fn prove_intent(
 /// The app data of the intent: the payload, encrypted to the solver. Its blobs have the deletion criterion
 /// `Immediately`, so that the verifier emits no event for them.
 fn solver_app_data(
-    payload: &Payload<GrumpkinPublicKeys>,
+    payload: &IntentPayload<GrumpkinPublicKeys>,
     solver: &GrumpkinPublicKeys,
 ) -> Result<AppData, Error> {
-    let mut app_data = GrumpkinDiscovery
-        .app_data(solver, &payload.to_fields())
-        .map_err(Error::discovery)?;
-    for blob in app_data
-        .discovery_payload
-        .iter_mut()
-        .chain(&mut app_data.resource_payload)
-    {
-        blob.deletion_criterion = DeletionCriterion::Immediately;
-    }
-    Ok(app_data)
+    GrumpkinDiscovery
+        .app_data(solver, &payload.to_fields(), DeletionCriterion::Immediately)
+        .map_err(Error::discovery)
 }

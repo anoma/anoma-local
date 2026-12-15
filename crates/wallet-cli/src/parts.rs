@@ -11,9 +11,8 @@ use anoma_arm::Fr;
 use anoma_arm::field::from_bytes;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys, GrumpkinSecretKeys};
-use anoma_intent_pool::{IntentPool, PooledIntent};
+use anoma_intent_pool::{IntentPool, PooledSubmission, Receipt, SolverAnnouncement, Submission};
 use anoma_nostr_intent_pool::NostrIntentPool;
-use anoma_prover::action::ProvedAction;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
@@ -103,30 +102,51 @@ pub enum CliPool {
     None,
 }
 
-type PoolId = <NostrIntentPool as IntentPool>::IntentId;
+type PoolId = <NostrIntentPool as IntentPool>::SubmissionId;
 
 impl IntentPool for CliPool {
-    type IntentId = PoolId;
+    type SubmissionId = PoolId;
     type Error = PartError;
 
-    async fn submit(&mut self, actions: Vec<ProvedAction>) -> Result<PoolId, PartError> {
+    fn lifetime(&self) -> Duration {
         match self {
-            Self::Nostr(pool) => Ok(pool.submit(actions).await?),
+            Self::Nostr(pool) => pool.lifetime(),
+            Self::None => Duration::ZERO,
+        }
+    }
+
+    async fn submit(&mut self, submission: &Submission) -> Result<Receipt<PoolId>, PartError> {
+        match self {
+            Self::Nostr(pool) => Ok(pool.submit(submission).await?),
             Self::None => Err(PartError::Missing("--pool-relay")),
         }
     }
 
-    async fn intents(&self) -> Result<Vec<PooledIntent<PoolId>>, PartError> {
+    async fn submissions(&self) -> Result<Vec<PooledSubmission<PoolId>>, PartError> {
         match self {
-            Self::Nostr(pool) => Ok(pool.intents().await?),
+            Self::Nostr(pool) => Ok(pool.submissions().await?),
             Self::None => Ok(Vec::new()),
         }
     }
 
-    async fn remove(&mut self, id: PoolId) -> Result<(), PartError> {
+    async fn withdraw(&mut self, receipt: &Receipt<PoolId>) -> Result<(), PartError> {
         match self {
-            Self::Nostr(pool) => Ok(pool.remove(id).await?),
+            Self::Nostr(pool) => Ok(pool.withdraw(receipt).await?),
             Self::None => Ok(()),
+        }
+    }
+
+    async fn announce(&mut self, announcement: &SolverAnnouncement) -> Result<(), PartError> {
+        match self {
+            Self::Nostr(pool) => Ok(pool.announce(announcement).await?),
+            Self::None => Err(PartError::Missing("--pool-relay")),
+        }
+    }
+
+    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, PartError> {
+        match self {
+            Self::Nostr(pool) => Ok(pool.announcements().await?),
+            Self::None => Ok(Vec::new()),
         }
     }
 }

@@ -38,6 +38,15 @@ fn fee_payload_domain_is_17() {
 }
 
 #[test]
+fn intent_payload_domain_is_18() {
+    assert_eq!(Domain::IntentPayload as u64, 18);
+    assert_eq!(
+        hash(Domain::IntentPayload, &[Fr::from(1u64)]),
+        poseidon2_hash(&[Fr::from(18u64), Fr::from(1u64)])
+    );
+}
+
+#[test]
 fn node_hash_matches_the_contract_and_noir() {
     let expected = fr("0x2437d9514d36909ae8e6c80bb839bd22a8ad60d9b31d2ce92392151ec5d2aba9");
     assert_eq!(node_hash(Fr::from(1u64), Fr::from(2u64)), expected);

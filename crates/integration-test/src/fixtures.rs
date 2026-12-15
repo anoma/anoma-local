@@ -1,15 +1,17 @@
 //! Parties, token resources and actions for the end-to-end tests.
 
+use std::num::NonZeroU128;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use anoma_arm::action::Action;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::{Belt, MembershipPath};
 use anoma_arm::resource::{NullifierKey, RESOURCE_FIELDS, Resource, created_nonce};
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
-use anoma_intent::{IntentLogic, Offer, Payload, Terms};
+use anoma_intent::{ExplicitFee, IntentLogic, IntentPayload, Offer, Terms};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::CircuitProver;
 use anoma_prover::cli_prover::CliProver;
@@ -198,18 +200,25 @@ pub fn mint(issuer: &Party, created: Resource, rcv: u64) -> anyhow::Result<Actio
     )?)
 }
 
-/// The proved action of `owner` that gives up `token` for an intent with `terms`. The intent carries the payload for the
-/// solver, encrypted to its keys; `seed` makes the intent key and the rcv of the action.
+/// The proved action of `owner` that gives up `token` for an intent with `terms`, and leaves `fee` of `token` as the
+/// explicit fee. The intent carries the payload for the solver, encrypted to its keys and kept out of the events of the
+/// verifier; `seed` makes the intent key and the rcv of the action.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a part of the intent"
+)]
 pub fn propose(
     token: Resource,
     owner: &Party,
     path: MembershipPath,
     terms: Terms,
+    fee: Option<NonZeroU128>,
     receiver: GrumpkinPublicKeys,
     solver: &GrumpkinPublicKeys,
     seed: u64,
 ) -> anyhow::Result<Vec<ProvedAction>> {
-    let payload = Payload {
+    let fee_quantity = fee.map_or(0, NonZeroU128::get);
+    let payload = IntentPayload {
         // The intent is the first created resource of an action that consumes only `token`.
         nonce: created_nonce(0, &[token.nullifier(owner.nullifier_key)?]),
         rand_seed: Fr::from(seed),
@@ -218,8 +227,16 @@ pub fn propose(
         offer: Offer {
             logic_ref: token.logic_ref,
             label_ref: token.label_ref,
-            quantity: token.quantity,
+            quantity: token
+                .quantity
+                .checked_sub(fee_quantity)
+                .context("the fee is above the quantity of the token")?,
         },
+        fee: fee.map(|quantity| ExplicitFee {
+            logic_ref: token.logic_ref,
+            label_ref: token.label_ref,
+            quantity,
+        }),
         rcv_total: Scalar::from(seed),
         receiver,
     };
@@ -233,7 +250,11 @@ pub fn propose(
         seed,
     )?;
     for created in witness.created_mut() {
-        created.app_data = GrumpkinDiscovery.app_data(solver, &payload.to_fields())?;
+        created.app_data = GrumpkinDiscovery.app_data(
+            solver,
+            &payload.to_fields(),
+            DeletionCriterion::Immediately,
+        )?;
     }
     Ok(action::prove(circuit_prover(), &witness)?.actions)
 }

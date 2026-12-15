@@ -1,30 +1,32 @@
-//! An intent pool on Nostr relays. Each intent is an event signed with a new key, so the intents of one party do not
-//! share a key. The event names the SHA-256 hash of a blob on a Blossom server, and the blob holds the proved actions:
-//! an action of two resources is about 51 KB, more than many relays take in an event. The pool checks no proof and no
-//! payload; a solver checks what it lists.
+//! An intent pool on Nostr relays. Each submission is an event signed with a new key, so the submissions of one party
+//! do not share a key. The event names the SHA-256 hash of a blob on a Blossom server, and the blob holds the proved
+//! actions: an action of two resources is about 51 KB, more than many relays take in an event. The pool checks no proof
+//! and no payload; a solver checks what it lists.
 //!
-//! No pool can remove an intent from the relays for all solvers. For an intent that this pool submitted, `remove`
-//! publishes a NIP-09 deletion request and deletes the blob; for any intent, it hides the intent from the later lists
-//! of this pool. A deletion request or an expiration does not stop a solver that holds the actions: only the
-//! nullifiers on the chain do.
+//! The secret key of a submission event is the withdrawal token, so the pool keeps no state of its submissions. A
+//! withdrawal deletes the blob and publishes a NIP-09 deletion request. Neither a withdrawal nor an expiration stops a
+//! solver that holds the actions: only the nullifiers on the chain do.
+//!
+//! An announcement is an addressable event of a Nostr key that the solver keeps, so a relay keeps only the latest
+//! announcement of each key and identifier.
 
 mod blossom;
-pub mod encoding;
 mod event;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::time::Duration;
 
-use anoma_intent_pool::{IntentPool, PooledIntent};
-use anoma_prover::action::ProvedAction;
+use anoma_intent_pool::{
+    IntentPool, PooledSubmission, Receipt, SolverAnnouncement, Submission, WithdrawalToken,
+};
 use blossom_rs::BlossomClient;
 use nostr::event::{Event, EventId};
-use nostr::key::Keys;
+use nostr::filter::Filter;
+use nostr::key::{Keys, SecretKey};
 use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
-use sha2::{Digest, Sha256};
 
-pub use event::INTENT_KIND;
+pub use event::{ANNOUNCEMENT_KIND, SUBMISSION_KIND};
 
 /// How long the pool waits for a relay to connect, to answer a query, or to accept an event.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,91 +49,125 @@ pub enum Error {
     Upload { blob_hash: String, reason: String },
     #[error("the Blossom server does not delete blob {blob_hash}: {reason}")]
     Delete { blob_hash: String, reason: String },
+    #[error("the pool has no Nostr key to sign an announcement")]
+    NoAnnouncementKeys,
 }
 
-/// The relays and the Blossom server of the pool, the keys of the intents that it submitted, and the intents that it
-/// removed.
+/// The relays and the Blossom server of the pool, and the key of the announcements.
 pub struct NostrIntentPool {
     client: Client,
+    /// The relays, separated by commas, then `@` and the Blossom server.
+    locator: String,
     blossom_server: String,
     /// Downloads with one new key, which the Blossom server sees in each request of this pool.
     downloader: BlossomClient,
     lifetime: Duration,
-    submitted: BTreeMap<EventId, Submitted>,
-    removed: BTreeSet<EventId>,
-}
-
-/// The key that signs an intent event, its deletion request and the requests for its blob.
-struct Submitted {
-    keys: Keys,
-    blob_hash: [u8; 32],
+    announcement_keys: Option<Keys>,
 }
 
 impl IntentPool for NostrIntentPool {
-    type IntentId = EventId;
+    type SubmissionId = EventId;
     type Error = Error;
 
-    /// Stores the actions in a blob, then publishes an intent event that names the blob.
-    async fn submit(&mut self, actions: Vec<ProvedAction>) -> Result<EventId, Error> {
+    fn lifetime(&self) -> Duration {
+        self.lifetime
+    }
+
+    /// Stores the blob with a new key, then publishes a submission event of that key that names the blob. The secret key
+    /// is the withdrawal token.
+    async fn submit(&mut self, submission: &Submission) -> Result<Receipt<EventId>, Error> {
         let keys = Keys::generate();
-        let blob = encoding::to_bytes(&actions);
-        let blob_hash: [u8; 32] = Sha256::digest(&blob).into();
+        let blob_hash = submission.blob_hash();
         blossom::client(&self.blossom_server, keys.clone())
-            .upload(&blob, BLOB_TYPE)
+            .upload(&submission.to_blob(), BLOB_TYPE)
             .await
             .map_err(|reason| Error::Upload {
                 blob_hash: hex::encode(blob_hash),
                 reason,
             })?;
-        let intent = event::intent(&keys, blob_hash, Timestamp::now() + self.lifetime)?;
-        self.publish(&intent).await?;
-        self.submitted
-            .insert(intent.id, Submitted { keys, blob_hash });
-        Ok(intent.id)
+        let expiration = Timestamp::now() + self.lifetime;
+        let event = event::submission(&keys, blob_hash, submission.version, expiration)?;
+        self.publish(&event).await?;
+        Ok(Receipt {
+            pool: self.locator.clone(),
+            id: event.id,
+            expires_at: expiration.as_secs(),
+            withdrawal_token: WithdrawalToken::from_bytes(keys.secret_key().to_secret_bytes()),
+        })
     }
 
-    /// The intents on the relays, without the expired, withdrawn and removed intents, oldest first by the creation time
-    /// of their events. It skips an intent whose blob it cannot download, or whose blob does not decode.
-    async fn intents(&self) -> Result<Vec<PooledIntent<EventId>>, Error> {
+    /// The submissions of version 1 on the relays, without the expired and the withdrawn ones, oldest first by the
+    /// creation time of their events. It skips a submission whose blob it cannot download, or whose blob does not decode.
+    async fn submissions(&self) -> Result<Vec<PooledSubmission<EventId>>, Error> {
         let events = self
             .client
             .fetch_events(event::filters())
             .timeout(TIMEOUT)
             .await?;
-        let mut intents = Vec::new();
-        for intent in event::live(events, Timestamp::now()) {
-            if self.removed.contains(&intent.id) {
-                continue;
-            }
-            if let Some(actions) = self.actions(&intent).await {
-                intents.push(PooledIntent {
-                    id: intent.id,
-                    actions,
+        let mut submissions = Vec::new();
+        for (event, expiration) in event::live(events, Timestamp::now()) {
+            if let Some(submission) = self.submission(&event).await {
+                submissions.push(PooledSubmission {
+                    id: event.id,
+                    submission,
+                    expires_at: expiration.as_secs(),
                 });
             }
         }
-        Ok(intents)
+        Ok(submissions)
     }
 
-    /// Hides the intent from the later lists of this pool. If this pool submitted it, it also publishes a deletion
-    /// request and deletes the blob. On an error, the pool keeps the intent.
-    async fn remove(&mut self, id: EventId) -> Result<(), Error> {
-        if let Some(submitted) = self.submitted.get(&id) {
-            self.publish(&event::deletion(&submitted.keys, id)?).await?;
-            let blob_hash = hex::encode(submitted.blob_hash);
-            blossom::client(&self.blossom_server, submitted.keys.clone())
-                .delete(&blob_hash)
-                .await
-                .map_err(|reason| Error::Delete { blob_hash, reason })?;
-            self.submitted.remove(&id);
-        }
-        self.removed.insert(id);
-        Ok(())
+    /// Deletes the blob, then publishes a deletion request of the key of the token. It does nothing if the relays hold
+    /// no submission event of that key with the id of the receipt, or if they hold its deletion request already. On an
+    /// error, a later withdrawal tries again.
+    async fn withdraw(&mut self, receipt: &Receipt<EventId>) -> Result<(), Error> {
+        let Ok(secret_key) = SecretKey::from_slice(receipt.withdrawal_token.as_bytes()) else {
+            return Ok(());
+        };
+        let keys = Keys::new(secret_key);
+        let events = self
+            .client
+            .fetch_events(event::filters_of(receipt.id, keys.public_key()))
+            .timeout(TIMEOUT)
+            .await?;
+        let Some(blob_hash) = event::not_withdrawn(events, receipt.id)
+            .and_then(|submission| event::blob_hash(&submission))
+        else {
+            return Ok(());
+        };
+        let blob_hash = hex::encode(blob_hash);
+        blossom::client(&self.blossom_server, keys.clone())
+            .delete(&blob_hash)
+            .await
+            .map_err(|reason| Error::Delete { blob_hash, reason })?;
+        self.publish(&event::deletion(&keys, receipt.id)?).await
+    }
+
+    /// Publishes an addressable event of the announcement keys. It fails if the pool has none.
+    async fn announce(&mut self, announcement: &SolverAnnouncement) -> Result<(), Error> {
+        let keys = self
+            .announcement_keys
+            .as_ref()
+            .ok_or(Error::NoAnnouncementKeys)?;
+        let expiration = Timestamp::now() + self.lifetime;
+        self.publish(&event::announcement(keys, announcement, expiration)?)
+            .await
+    }
+
+    /// The announcements on the relays that are not expired and that read as an announcement of version 1, oldest
+    /// first.
+    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, Error> {
+        let events = self
+            .client
+            .fetch_events(Filter::new().kind(ANNOUNCEMENT_KIND))
+            .timeout(TIMEOUT)
+            .await?;
+        Ok(event::announcements(events, Timestamp::now()))
     }
 }
 
 impl NostrIntentPool {
-    /// Connects to the relays. Each intent that the pool submits expires `lifetime` after its submission.
+    /// Connects to the relays. Each submission that the pool makes expires `lifetime` after it.
     pub async fn connect(
         relays: &[RelayUrl],
         blossom_server: String,
@@ -142,14 +178,21 @@ impl NostrIntentPool {
             client.add_relay(relay).await?;
         }
         client.connect().and_wait(TIMEOUT).await;
+        let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
         Ok(Self {
             client,
+            locator: format!("{}@{blossom_server}", relays.join(",")),
             downloader: blossom::client(&blossom_server, Keys::generate()),
             blossom_server,
             lifetime,
-            submitted: BTreeMap::new(),
-            removed: BTreeSet::new(),
+            announcement_keys: None,
         })
+    }
+
+    /// The pool, with the Nostr key that signs its announcements.
+    pub fn with_announcement_keys(mut self, keys: Keys) -> Self {
+        self.announcement_keys = Some(keys);
+        self
     }
 
     /// Sends the event to all relays, and fails if no relay accepts it.
@@ -164,15 +207,15 @@ impl NostrIntentPool {
         Ok(())
     }
 
-    /// The actions of the blob of an intent event, if the blob decodes. `BlossomClient::download` rejects a blob whose
-    /// SHA-256 hash is not the one that the event names.
-    async fn actions(&self, intent: &Event) -> Option<Vec<ProvedAction>> {
-        let blob_hash = event::blob_hash(intent)?;
+    /// The submission of the blob of a submission event, if the blob decodes. `BlossomClient::download` rejects a blob
+    /// whose SHA-256 hash is not the one that the event names.
+    async fn submission(&self, event: &Event) -> Option<Submission> {
+        let blob_hash = event::blob_hash(event)?;
         let blob = self
             .downloader
             .download(&hex::encode(blob_hash))
             .await
             .ok()?;
-        encoding::from_bytes(&blob)
+        Submission::from_blob(&blob)
     }
 }

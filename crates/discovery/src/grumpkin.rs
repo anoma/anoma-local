@@ -41,9 +41,10 @@ impl Discovery for GrumpkinDiscovery {
         &self,
         public_keys: &GrumpkinPublicKeys,
         plaintext: &[Fr],
+        deletion_criterion: DeletionCriterion,
     ) -> Result<AppData, Infallible> {
         let blob = |message: &[Fr], receiver: &PublicKey| Blob {
-            deletion_criterion: DeletionCriterion::Never,
+            deletion_criterion,
             bytes: encryption::encrypt(message, receiver, &SecretKey::random()).to_bytes(),
         };
         Ok(AppData {

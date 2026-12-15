@@ -5,7 +5,9 @@ mod fee_payload;
 mod payload;
 
 pub use fee_payload::{FEE_PAYLOAD_VERSION, FeePayload, FeePayloadError};
-pub use payload::{Mismatch, Offer, Payload};
+pub use payload::{
+    ExplicitFee, INTENT_PAYLOAD_VERSION, IntentPayload, IntentPayloadError, Mismatch, Offer,
+};
 
 use std::sync::Arc;
 
