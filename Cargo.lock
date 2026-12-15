@@ -1083,6 +1083,7 @@ dependencies = [
  "anoma-arm",
  "anoma-prover",
  "anyhow",
+ "ark-ec",
  "tokio",
 ]
 
@@ -1090,12 +1091,10 @@ dependencies = [
 name = "anoma-nostr-intent-pool"
 version = "0.1.0"
 dependencies = [
- "anoma-arm",
  "anoma-integration-test",
  "anoma-intent-pool",
  "anoma-prover",
  "anyhow",
- "ark-ec",
  "blossom-rs",
  "hex",
  "nostr",

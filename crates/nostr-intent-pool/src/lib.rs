@@ -9,13 +9,12 @@
 //! nullifiers on the chain do.
 
 mod blossom;
-pub mod encoding;
 mod event;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use anoma_intent_pool::{IntentPool, PooledSubmission};
+use anoma_intent_pool::{IntentPool, PooledSubmission, encoding};
 use anoma_prover::action::ProvedAction;
 use blossom_rs::BlossomClient;
 use nostr::event::{Event, EventId};

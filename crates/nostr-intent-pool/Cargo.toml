@@ -8,10 +8,8 @@ license = { workspace = true }
 homepage = { workspace = true }
 
 [dependencies]
-anoma-arm = { workspace = true }
 anoma-intent-pool = { workspace = true }
 anoma-prover = { workspace = true }
-ark-ec = { workspace = true }
 blossom-rs = { workspace = true, features = ["client"] }
 hex = { workspace = true }
 nostr = { workspace = true }
@@ -21,6 +19,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 anoma-integration-test = { workspace = true }
+anoma-intent-pool = { workspace = true, features = ["testing"] }
 anyhow = { workspace = true }
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tokio = { workspace = true }

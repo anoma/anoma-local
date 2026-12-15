@@ -2,7 +2,10 @@
 //! pool in memory. A submission is the proved actions of an unbalanced partial transaction. A pool checks no proof and
 //! no payload; a solver checks what it takes.
 
+pub mod encoding;
 mod memory;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use std::fmt::Debug;
 use std::future::Future;

@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anoma_integration_test::pool::{RELAY_EVENT_LIMIT, blossom, false_blossom, relay};
-use anoma_intent_pool::IntentPool;
-use anoma_nostr_intent_pool::{NostrIntentPool, SUBMISSION_KIND, encoding};
+use anoma_intent_pool::testing::action;
+use anoma_intent_pool::{IntentPool, encoding};
+use anoma_nostr_intent_pool::{NostrIntentPool, SUBMISSION_KIND};
 use blossom_rs::{BlossomClient, Signer};
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
 use nostr::filter::Filter;
@@ -23,10 +24,7 @@ async fn submissions_lists_the_submissions_with_their_actions() -> anyhow::Resul
     let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let solver = common::pool(&relay, &blossom).await?;
-    let actions = [
-        vec![common::action(0)],
-        vec![common::action(1), common::action(2)],
-    ];
+    let actions = [vec![action(0)], vec![action(1), action(2)]];
     let base64_length = encoding::to_bytes(&actions[0]).len().div_ceil(3) * 4;
     assert!(
         base64_length > RELAY_EVENT_LIMIT,
@@ -54,7 +52,7 @@ async fn submit_signs_each_submission_with_a_new_key_and_names_only_the_blob_has
     let relay = relay().await?;
     let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
-    let actions = vec![common::action(0)];
+    let actions = vec![action(0)];
 
     let ids = [
         party.submit(actions.clone()).await?,
@@ -90,9 +88,9 @@ async fn remove_withdraws_a_submission_of_this_pool_from_all_pools() -> anyhow::
     let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let solver = common::pool(&relay, &blossom).await?;
-    let withdrawn_actions = vec![common::action(0)];
+    let withdrawn_actions = vec![action(0)];
     let withdrawn = party.submit(withdrawn_actions.clone()).await?;
-    let kept = party.submit(vec![common::action(1)]).await?;
+    let kept = party.submit(vec![action(1)]).await?;
     assert_eq!(
         listed(&solver).await?,
         [withdrawn, kept].into(),
@@ -121,7 +119,7 @@ async fn remove_hides_a_submission_of_another_pool_from_this_pool_only() -> anyh
     let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let mut solver = common::pool(&relay, &blossom).await?;
-    let id = party.submit(vec![common::action(0)]).await?;
+    let id = party.submit(vec![action(0)]).await?;
 
     solver.remove(id).await?;
 
@@ -139,7 +137,7 @@ async fn submissions_skips_a_submission_that_a_deletion_request_on_another_relay
     let (keeping, deleting) = (relay().await?, relay().await?);
     let blossom = blossom().await?;
     let keys = Keys::generate();
-    let blob = encoding::to_bytes(&[common::action(0)]);
+    let blob = encoding::to_bytes(&[action(0)]);
     BlossomClient::new(vec![blossom.clone()], Signer::generate())
         .upload(&blob, "application/octet-stream")
         .await
@@ -181,7 +179,7 @@ async fn submissions_ignores_a_deletion_request_of_another_key() -> anyhow::Resu
     let (holding, other) = (relay().await?, relay().await?);
     let blossom = blossom().await?;
     let mut party = common::pool(&holding, &blossom).await?;
-    let id = party.submit(vec![common::action(0)]).await?;
+    let id = party.submit(vec![action(0)]).await?;
     let relays = [holding.url().await, other.url().await];
     let solver = NostrIntentPool::connect(&relays, blossom, common::LIFETIME).await?;
 
@@ -209,7 +207,7 @@ async fn submissions_skips_an_expired_submission() -> anyhow::Result<()> {
     let blossom = blossom().await?;
     let lifetime = Duration::from_secs(1);
     let mut party = NostrIntentPool::connect(&[relay.url().await], blossom, lifetime).await?;
-    let id = party.submit(vec![common::action(0)]).await?;
+    let id = party.submit(vec![action(0)]).await?;
     assert_eq!(
         listed(&party).await?,
         [id].into(),
@@ -226,7 +224,7 @@ async fn submissions_skips_an_expired_submission() -> anyhow::Result<()> {
 #[tokio::test]
 async fn submissions_skips_a_submission_whose_blob_does_not_have_its_hash() -> anyhow::Result<()> {
     let relay = relay().await?;
-    let blob = encoding::to_bytes(&[common::action(0)]);
+    let blob = encoding::to_bytes(&[action(0)]);
     let mut other_blob = blob.clone();
     other_blob.push(0);
     let blossom = false_blossom(other_blob.leak()).await?;

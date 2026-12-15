@@ -7,10 +7,19 @@ edition = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
 
+[features]
+# The actions of the sizes of the circuits, for the crates that test a pool.
+testing = []
+
 [dependencies]
+anoma-arm = { workspace = true }
 anoma-prover = { workspace = true }
+ark-ec = { workspace = true }
 
 [dev-dependencies]
-anoma-arm = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true }
+
+[[test]]
+name = "encoding"
+required-features = ["testing"]
