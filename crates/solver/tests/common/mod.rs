@@ -5,11 +5,14 @@
 use std::num::NonZeroU128;
 use std::sync::Arc;
 
+use anoma_arm::Scalar;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::MembershipPath;
-use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
-use anoma_integration_test::fixtures::{self, Party};
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_integration_test::fixtures::{self, Party, token_logic_ref};
+use anoma_intent::FeePayload;
 use anoma_intent_pool::{MinimumFee, PooledSubmission, Submission, SubmissionType};
-use anoma_prover::action::{ActionWitness, ProvedAction};
+use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::matching::KindRef;
 use anoma_solver::{Solver, SurplusOwner};
@@ -110,4 +113,73 @@ pub fn propose(
         &solver.secret_keys.public_keys(),
         seed,
     )
+}
+
+/// The proved move of `owner`: it consumes the token of `mint` at `path` and creates the same kind for `receiver`, less
+/// `fee`, with the fee payload for the keys of `solver` in the app data of the created token. `seed` makes the rcv.
+pub fn move_with_fee(
+    mint: &ActionWitness,
+    path: MembershipPath,
+    owner: &Party,
+    receiver: (&Party, &GrumpkinSecretKeys),
+    solver: &TestSolver,
+    fee: u128,
+    seed: u64,
+) -> anyhow::Result<(Vec<ProvedAction>, FeePayload)> {
+    move_with_fee_payload(mint, path, owner, receiver, solver, fee, seed, |_| {})
+}
+
+/// `move_with_fee` with a change of the fee payload after the actions.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a part of the move"
+)]
+pub fn move_with_fee_payload(
+    mint: &ActionWitness,
+    path: MembershipPath,
+    owner: &Party,
+    (receiver, receiver_keys): (&Party, &GrumpkinSecretKeys),
+    solver: &TestSolver,
+    fee: u128,
+    seed: u64,
+    change: impl FnOnce(&mut FeePayload),
+) -> anyhow::Result<(Vec<ProvedAction>, FeePayload)> {
+    let consumed = fixtures::first_created(mint)?;
+    let issuer_key_hash = consumed.label_ref;
+    let created = anoma_arm::resource::Resource {
+        value_ref: receiver.key_hash(),
+        quantity: consumed.quantity - fee,
+        nullifier_key_commitment: receiver.nullifier_key.commitment(),
+        rand_seed: anoma_arm::Fr::from(seed),
+        ..consumed
+    };
+    let mut witness = fixtures::action(
+        consumed,
+        owner.token_logic(),
+        owner.nullifier_key,
+        Membership::Persistent(path),
+        created,
+        Arc::new(TokenLogic::default()),
+        seed,
+    )?;
+    let mut payload = FeePayload {
+        logic_ref: token_logic_ref()?,
+        label_ref: issuer_key_hash,
+        quantity: fee,
+        rcv_total: Scalar::from(seed),
+    };
+    change(&mut payload);
+    let solver_keys = solver.secret_keys.public_keys();
+    for created in witness.created_mut() {
+        created.app_data = GrumpkinDiscovery.app_data(
+            &receiver_keys.public_keys(),
+            &created.resource.to_fields(),
+            DeletionCriterion::Never,
+        )?;
+        payload.add_to(&mut created.app_data, &GrumpkinDiscovery, &solver_keys)?;
+    }
+    Ok((
+        action::prove(fixtures::circuit_prover(), &witness)?.actions,
+        payload,
+    ))
 }
