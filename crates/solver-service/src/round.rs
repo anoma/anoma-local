@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use alloy::primitives::TxHash;
+use alloy::primitives::{Address, TxHash};
 use anoma_arm::Fr;
-use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_discovery::{GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 use anoma_intent_pool::{IntentPool, MinimumFee, PooledSubmission};
 use anoma_prover::root_proof_wrapper::RootProofWrapper;
 use anoma_prover::transaction;
@@ -17,6 +17,7 @@ use anoma_solver::{SkipReason, Solver, SurplusOwner};
 use anoma_token::TokenLogic;
 use anoma_wallet::Wallet;
 use anoma_wallet::chain::ChainReader;
+use anoma_wallet::identity::IdentifierString;
 use anoma_wallet::resolver::KeyStateReader;
 use anoma_wallet::store::{KeyEventRecord, WalletStore};
 
@@ -90,6 +91,16 @@ pub enum NotSent {
     Spent,
     /// The AnomaVerifier reverts the transaction.
     Reverts(Revert),
+}
+
+/// The identity of a solver, as a wallet chooses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolverIdentity {
+    /// The index of the identity in the wallet store of the solver.
+    pub index: u32,
+    pub identifier_string: IdentifierString,
+    pub payload_keys: GrumpkinPublicKeys,
+    pub gas_address: Address,
 }
 
 /// A sent transaction that is not in a block yet (data-model, State of the solver service.in_flight).
@@ -209,6 +220,21 @@ where
         }
         self.last_inputs = Some(inputs);
         Ok(report)
+    }
+
+    /// The identity of the solver: its identifier string, the payload keys of its current key event, and its gas
+    /// address. A wallet chooses the solver by them.
+    pub async fn identity(&mut self) -> Result<SolverIdentity, Error> {
+        let (current, _) = self.key_events()?;
+        Ok(SolverIdentity {
+            index: self.identity,
+            identifier_string: self.wallet.identifier_string(self.identity).await?,
+            payload_keys: current
+                .internal_identity
+                .grumpkin_secret_keys()
+                .public_keys(),
+            gas_address: self.submitter.submitter(),
+        })
     }
 
     /// The hashes of the sent transactions that are not in a block yet.

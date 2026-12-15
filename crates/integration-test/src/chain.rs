@@ -75,6 +75,16 @@ impl Chain {
             .erased()
     }
 
+    /// The HTTP URL of the RPC of anvil.
+    pub fn http_url(&self) -> String {
+        self.anvil.endpoint()
+    }
+
+    /// The WebSocket URL of the RPC of anvil.
+    pub fn ws_url(&self) -> String {
+        self.anvil.ws_endpoint()
+    }
+
     /// Executes actions with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
     pub async fn execute_unproved(&self, actions: &[Action]) -> anyhow::Result<TransactionReceipt> {
         self.execute(&self.unproved(actions.to_vec())).await

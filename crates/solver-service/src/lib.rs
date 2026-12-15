@@ -3,6 +3,7 @@
 //! its gas. The surplus and the fees go to the identity of the solver in its own wallet store (D7).
 
 pub mod checked;
+pub mod config;
 pub mod error;
 pub mod round;
 pub mod submitter;

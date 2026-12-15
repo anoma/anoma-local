@@ -7,6 +7,10 @@ edition = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
 
+[[bin]]
+name = "anoma-solver"
+path = "src/main.rs"
+
 [features]
 # The contract test suite of the transaction submitter, for the crates that implement it.
 testing = []
@@ -18,13 +22,17 @@ alloy = { workspace = true, features = ["signer-keystore"] }
 anoma-arm = { workspace = true }
 anoma-bindings = { workspace = true }
 anoma-discovery = { workspace = true }
+anoma-groth16-wrap = { workspace = true }
 anoma-intent-pool = { workspace = true }
+anoma-nostr-intent-pool = { workspace = true }
 anoma-prover = { workspace = true }
 anoma-solver = { workspace = true }
 anoma-token = { workspace = true }
 anoma-wallet = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["signal", "sync", "time"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
@@ -32,6 +40,7 @@ anoma-integration-test = { workspace = true }
 anyhow = { workspace = true }
 rand_core = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "process", "time"] }
 
 [[test]]
 name = "submitter"
