@@ -1,30 +1,26 @@
-import { createTestIndexer } from "envio";
+import { payload } from "ponder:schema";
+import type { Hex } from "viem";
 import { describe, expect, it } from "vitest";
 
+import { createTestIndexer } from "./indexer.js";
 import { bytes32, evmTransaction } from "./simulate.js";
-
-const CHAIN_ID = 31337;
 
 describe("the payload events", () => {
   it("store the kind of each payload", async () => {
     const indexer = createTestIndexer();
-    const params = (blob: `0x${string}`) => ({ tag: bytes32(0xc0), index: 0n, blob });
+    const args = (blob: Hex) => ({ tag: bytes32(0xc0), index: 0n, blob });
 
-    await indexer.process({
-      chains: {
-        [CHAIN_ID]: {
-          simulate: evmTransaction(2, [
-            { contract: "AnomaVerifier", event: "ResourcePayload", params: params("0x01") },
-            { contract: "AnomaVerifier", event: "DiscoveryPayload", params: params("0x02") },
-            { contract: "AnomaVerifier", event: "ExternalPayload", params: params("0x03") },
-            { contract: "AnomaVerifier", event: "ApplicationPayload", params: params("0x04") },
-          ]),
-        },
-      },
-    });
+    await indexer.process(
+      evmTransaction(2, [
+        { name: "ResourcePayload", args: args("0x01") },
+        { name: "DiscoveryPayload", args: args("0x02") },
+        { name: "ExternalPayload", args: args("0x03") },
+        { name: "ApplicationPayload", args: args("0x04") },
+      ])
+    );
 
-    const payloads = await indexer.Payload.getAll();
-    const kindOf = Object.fromEntries(payloads.map((entity) => [entity.blob, entity.kind]));
+    const payloads = indexer.getAll(payload);
+    const kindOf = Object.fromEntries(payloads.map((row) => [row.blob, row.kind]));
     expect(kindOf).toEqual({
       "0x01": "Resource",
       "0x02": "Discovery",

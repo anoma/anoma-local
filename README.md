@@ -25,7 +25,7 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 | `crates/account` | The client of the `P256Account`: key digests, rotation messages and signatures of a P-256 key |
 | `crates/belt-ffi` | The commitment tree of `crates/arm` as a command, which the differential contract tests run |
 | `crates/integration-test` | The fixtures and the anvil chain of the end-to-end tests |
-| `indexer/` | An Envio indexer of the events of the `AnomaVerifier`, which Anoma or a user can run |
+| `indexer/` | A Ponder indexer of the events of the `AnomaVerifier`: a public instance on Postgres, or a local instance with no database to install |
 
 ## Components
 
@@ -65,7 +65,7 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 - Rust (stable) and Go 1.26.8 or later.
 - Foundry 1.9 or later, and Bun for solhint.
 - nargo 1.0.0 and bb 6.1.0. Set `NARGO` and `BB` if they are not on the `PATH`.
-- Node.js 22.15 or later and pnpm 9.15.9 for the indexer. See [indexer/README.md](indexer/README.md).
+- Node.js 22.15 or later and pnpm 9.15.9 for the indexer, and Postgres only for a public instance of it. See [indexer/README.md](indexer/README.md).
 - OR-Tools 9.15 for the solver. `just crates-tooling` installs it on arm64 macOS and x86_64 Ubuntu 24.04 into `~/.ortools`. On other systems, install it and set `ORTOOLS_PREFIX`.
 
 ## Checks

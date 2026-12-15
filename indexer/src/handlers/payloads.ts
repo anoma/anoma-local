@@ -1,5 +1,5 @@
-import { indexer } from "envio";
-import type { Payload } from "envio";
+import { ponder } from "ponder:registry";
+import { payload } from "ponder:schema";
 
 import { eventId } from "./ids.js";
 import { eventMetadata } from "./metadata.js";
@@ -9,21 +9,21 @@ const PAYLOAD_KINDS = {
   DiscoveryPayload: "Discovery",
   ExternalPayload: "External",
   ApplicationPayload: "Application",
-} as const satisfies Record<string, Payload["kind"]>;
+} as const satisfies Record<string, (typeof payload.$inferInsert)["kind"]>;
 
-for (const event of Object.keys(PAYLOAD_KINDS) as (keyof typeof PAYLOAD_KINDS)[]) {
-  indexer.onEvent({ contract: "AnomaVerifier", event }, async ({ event, context }) => {
-    if (context.isPreload) {
-      return;
+for (const [eventName, kind] of Object.entries(PAYLOAD_KINDS)) {
+  ponder.on(
+    `AnomaVerifier:${eventName as keyof typeof PAYLOAD_KINDS}`,
+    async ({ event, context }) => {
+      const metadata = eventMetadata(event, context.chain.id);
+      await context.db.insert(payload).values({
+        id: eventId(metadata),
+        ...metadata,
+        kind,
+        tag: event.args.tag,
+        index: event.args.index,
+        blob: event.args.blob,
+      });
     }
-
-    context.Payload.set({
-      id: eventId(event),
-      ...eventMetadata(event),
-      kind: PAYLOAD_KINDS[event.eventName],
-      tag: event.params.tag,
-      index: event.params.index,
-      blob: event.params.blob,
-    });
-  });
+  );
 }

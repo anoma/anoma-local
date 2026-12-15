@@ -1,46 +1,38 @@
-import { indexer } from "envio";
+import { ponder } from "ponder:registry";
+import { executeCount, forwarderCall, transaction } from "ponder:schema";
 
 import { eventId, executeCountId, transactionId } from "./ids.js";
 import { eventMetadata } from "./metadata.js";
 
 // `execute` is `nonReentrant` and emits `TransactionExecuted` last, so the events of a verifier
 // between two `TransactionExecuted` events in one EVM transaction belong to one `execute` call.
-indexer.onEvent(
-  { contract: "AnomaVerifier", event: "TransactionExecuted" },
-  async ({ event, context }) => {
-    const id = executeCountId(event);
-    const executeCount = await context.ExecuteCount.get(id);
+ponder.on("AnomaVerifier:TransactionExecuted", async ({ event, context }) => {
+  const metadata = eventMetadata(event, context.chain.id);
+  const id = executeCountId(metadata);
+  const count = await context.db.find(executeCount, { id });
 
-    if (context.isPreload) {
-      return;
-    }
+  const executeIndex = count?.count ?? 0;
+  await context.db
+    .insert(executeCount)
+    .values({ id, count: executeIndex + 1 })
+    .onConflictDoUpdate({ count: executeIndex + 1 });
+  await context.db.insert(transaction).values({
+    id: transactionId(metadata, executeIndex),
+    ...metadata,
+    actionDigest: event.args.actionDigest,
+  });
+});
 
-    const executeIndex = executeCount?.count ?? 0;
-    context.ExecuteCount.set({ id, count: executeIndex + 1 });
-    context.Transaction.set({
-      id: transactionId(event, executeIndex),
-      ...eventMetadata(event),
-      actionDigest: event.params.actionDigest,
-    });
-  }
-);
+ponder.on("AnomaVerifier:ForwarderCallExecuted", async ({ event, context }) => {
+  const metadata = eventMetadata(event, context.chain.id);
+  const count = await context.db.find(executeCount, { id: executeCountId(metadata) });
 
-indexer.onEvent(
-  { contract: "AnomaVerifier", event: "ForwarderCallExecuted" },
-  async ({ event, context }) => {
-    const executeCount = await context.ExecuteCount.get(executeCountId(event));
-
-    if (context.isPreload) {
-      return;
-    }
-
-    context.ForwarderCall.set({
-      id: eventId(event),
-      ...eventMetadata(event),
-      transaction_id: transactionId(event, executeCount?.count ?? 0),
-      forwarder: event.params.untrustedForwarder,
-      input: event.params.input,
-      output: event.params.output,
-    });
-  }
-);
+  await context.db.insert(forwarderCall).values({
+    id: eventId(metadata),
+    ...metadata,
+    transactionId: transactionId(metadata, count?.count ?? 0),
+    forwarder: event.args.untrustedForwarder,
+    input: event.args.input,
+    output: event.args.output,
+  });
+});

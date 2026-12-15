@@ -1,33 +1,31 @@
-import { indexer } from "envio";
+import { ponder } from "ponder:registry";
+import { commitmentTree, commitmentTreeRoot } from "ponder:schema";
 
 import { commitmentTreeId, eventId } from "./ids.js";
 import { eventMetadata } from "./metadata.js";
 
 // The constructor emits the root of the empty tree, so the tree of a verifier exists from its
 // deployment block.
-indexer.onEvent(
-  { contract: "AnomaVerifier", event: "CommitmentTreeRootAdded" },
-  async ({ event, context }) => {
-    const treeId = commitmentTreeId(event);
-    const tree = await context.CommitmentTree.get(treeId);
+ponder.on("AnomaVerifier:CommitmentTreeRootAdded", async ({ event, context }) => {
+  const metadata = eventMetadata(event, context.chain.id);
+  const treeId = commitmentTreeId(metadata);
+  const tree = await context.db.find(commitmentTree, { id: treeId });
 
-    if (context.isPreload) {
-      return;
-    }
-
-    const leafCount = tree?.leafCount ?? 0n;
-    context.CommitmentTree.set({
+  const leafCount = tree?.leafCount ?? 0n;
+  await context.db
+    .insert(commitmentTree)
+    .values({
       id: treeId,
-      chainId: event.chainId,
-      verifier: event.srcAddress,
+      chainId: metadata.chainId,
+      verifier: metadata.verifier,
       leafCount,
-      latestRoot: event.params.root,
-    });
-    context.CommitmentTreeRoot.set({
-      id: eventId(event),
-      ...eventMetadata(event),
-      root: event.params.root,
-      leafCount,
-    });
-  }
-);
+      latestRoot: event.args.root,
+    })
+    .onConflictDoUpdate({ latestRoot: event.args.root });
+  await context.db.insert(commitmentTreeRoot).values({
+    id: eventId(metadata),
+    ...metadata,
+    root: event.args.root,
+    leafCount,
+  });
+});
