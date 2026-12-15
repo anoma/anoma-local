@@ -152,7 +152,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             .collect();
         let intent = plaintexts
             .iter()
-            .filter_map(|fields| IntentPayload::<D::PublicKeys>::from_fields(fields))
+            .filter_map(|fields| IntentPayload::<D::PublicKeys>::from_fields(fields).ok())
             .filter(|payload| {
                 payload.offer.logic_ref == token_logic_ref
                     && payload.terms.want_logic_ref == token_logic_ref

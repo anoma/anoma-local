@@ -199,8 +199,9 @@ pub fn mint(issuer: &Party, created: Resource, rcv: u64) -> anyhow::Result<Actio
     )?)
 }
 
-/// The proved action of `owner` that gives up `token` for an intent with `terms`. The intent carries the payload for the
-/// solver, encrypted to its keys; `seed` makes the intent key and the rcv of the action.
+/// The proved action of `owner` that gives up `token` for an intent with `terms` and no explicit fee. The intent carries
+/// the payload for the solver, encrypted to its keys and kept out of the events of the verifier; `seed` makes the intent
+/// key and the rcv of the action.
 pub fn propose(
     token: Resource,
     owner: &Party,
@@ -221,6 +222,7 @@ pub fn propose(
             label_ref: token.label_ref,
             quantity: token.quantity,
         },
+        fee: None,
         rcv_total: Scalar::from(seed),
         receiver,
     };
@@ -234,8 +236,11 @@ pub fn propose(
         seed,
     )?;
     for created in witness.created_mut() {
-        created.app_data =
-            GrumpkinDiscovery.app_data(solver, &payload.to_fields(), DeletionCriterion::Never)?;
+        created.app_data = GrumpkinDiscovery.app_data(
+            solver,
+            &payload.to_fields(),
+            DeletionCriterion::Immediately,
+        )?;
     }
     Ok(action::prove(circuit_prover(), &witness)?.actions)
 }
