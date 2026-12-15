@@ -27,8 +27,8 @@ use crate::chain::{ChainCursor, ChainReader};
 use crate::identity::{ExternalIdentity, IdentifierString, InternalIdentity};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    KeyEventRecord, KeyEventState, ResourceRecord, ResourceState, StoreTx, TransactionKind,
-    TransactionRecord, TransactionState, WalletStore,
+    IntentState, KeyEventRecord, KeyEventState, ResourceRecord, ResourceState, StoreTx,
+    TransactionKind, TransactionRecord, TransactionState, WalletStore,
 };
 use crate::{Error, Stop, TokenKind, Wallet, transact};
 
@@ -278,7 +278,6 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         fee: Fee,
     ) -> Result<SentTransfer<P::SubmissionId>, Error> {
         let receiver = self.resolve(to).await?.external_identity;
-        let start = ChainCursor::start(self.parts.deployment.deployment_block);
         let plan = transact(&mut self.store, |tx| {
             plan_transfer(tx, from, kind, quantity, fee)
         })?;
@@ -313,6 +312,39 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             .map(|spend| spend.resource.commitment())
             .collect();
         let created: Vec<Fr> = partial.created.iter().map(Resource::commitment).collect();
+        let (transaction, pool_id) = self
+            .submit_partial(
+                TransactionKind::Transfer,
+                &consumed,
+                &created,
+                fee,
+                partial.actions,
+            )
+            .await?;
+        Ok(SentTransfer {
+            transaction,
+            pool_id,
+            created,
+        })
+    }
+
+    /// The transactions of the wallet, by ID.
+    pub fn transactions(&mut self) -> Result<Vec<TransactionRecord>, Error> {
+        transact(&mut self.store, |tx| Ok(tx.transactions()?))
+    }
+
+    /// Keeps the partial transaction as proved and reserves its consumed resources, then puts its actions in the
+    /// intent pool. The wallet keeps the expiry of the pool entry. If the pool does not take it, the transaction fails
+    /// and its consumed resources are free again. Returns the ID in the store and the ID in the pool.
+    async fn submit_partial(
+        &mut self,
+        kind: TransactionKind,
+        consumed: &[Fr],
+        created: &[Fr],
+        fee: Fee,
+        actions: Vec<ProvedAction>,
+    ) -> Result<(u64, P::SubmissionId), Error> {
+        let start = ChainCursor::start(self.parts.deployment.deployment_block);
         let mut record = transact(&mut self.store, |tx| {
             let record = TransactionRecord {
                 id: tx
@@ -321,42 +353,65 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                     .map(|transaction| transaction.id.saturating_add(1))
                     .max()
                     .unwrap_or(0),
-                kind: TransactionKind::Transfer,
-                consumed: consumed.clone(),
-                created: created.clone(),
+                kind,
+                consumed: consumed.to_vec(),
+                created: created.to_vec(),
                 fee_kind: fee.kind,
                 fee_quantity: fee.quantity,
                 sent_at_block: tx.chain_cursor()?.unwrap_or(start).next_block,
-                // The intent pool of spec 002 states the lifetime of its entries; this pool keeps each entry.
-                expires_at: u64::MAX,
+                // The pool states the expiry when it takes the transaction.
+                expires_at: 0,
                 state: TransactionState::Proved,
             };
             tx.put_transaction(&record)?;
-            set_states(tx, &consumed, ResourceState::Reserved)?;
+            set_states(tx, consumed, ResourceState::Reserved)?;
             Ok(record)
         })?;
-        let submitted = self
-            .parts
-            .pool
-            .submit(&Submission::new(partial.actions))
-            .await;
-        record.state = match submitted {
-            Ok(_) => TransactionState::InPool,
-            Err(_) => TransactionState::Failed,
-        };
+        let submitted = self.parts.pool.submit(&Submission::new(actions)).await;
+        match &submitted {
+            Ok(receipt) => {
+                record.state = TransactionState::InPool;
+                record.expires_at = receipt.expires_at;
+            }
+            Err(_) => record.state = TransactionState::Failed,
+        }
         transact(&mut self.store, |tx| {
             tx.put_transaction(&record)?;
             if record.state == TransactionState::Failed {
-                set_states(tx, &consumed, ResourceState::Unspent)?;
+                release(tx, consumed)?;
             }
             Ok(())
         })?;
-        Ok(SentTransfer {
-            transaction: record.id,
-            pool_id: submitted.map_err(Error::pool)?.id,
-            created,
-        })
+        Ok((record.id, submitted.map_err(Error::pool)?.id))
     }
+}
+
+/// Sets the resources unspent again, except those that another proved transaction, another transaction in the pool or
+/// an open intent consumes.
+fn release<T: StoreTx>(tx: &mut T, commitments: &[Fr]) -> Result<(), Stop<T::Error>> {
+    let mut reserving: Vec<Fr> = tx
+        .transactions()?
+        .into_iter()
+        .filter(|transaction| {
+            matches!(
+                transaction.state,
+                TransactionState::Proved | TransactionState::InPool
+            )
+        })
+        .flat_map(|transaction| transaction.consumed)
+        .collect();
+    reserving.extend(
+        tx.intents()?
+            .into_iter()
+            .filter(|intent| intent.state == IntentState::Open)
+            .flat_map(|intent| intent.offered),
+    );
+    let freed: Vec<Fr> = commitments
+        .iter()
+        .copied()
+        .filter(|commitment| !reserving.contains(commitment))
+        .collect();
+    set_states(tx, &freed, ResourceState::Unspent)
 }
 
 /// The resources that a transfer consumes, the change of each kind, and the keys of the change.
