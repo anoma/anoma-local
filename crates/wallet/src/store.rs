@@ -287,6 +287,26 @@ pub struct SubmissionRecord {
     pub carries: Carried,
 }
 
+impl SubmissionRecord {
+    /// The locator of each pool that the submission left at the Unix time `now`: the time is after the expiry of each
+    /// of its receipts for that pool. Each locator comes once, in the order of the receipts.
+    pub fn left_pools(&self, now: u64) -> Vec<&str> {
+        let mut left: Vec<&str> = Vec::new();
+        for receipt in &self.receipts {
+            let pool = receipt.pool.as_str();
+            let has_left = self
+                .receipts
+                .iter()
+                .filter(|other| other.pool == pool)
+                .all(|other| now > other.expires_at);
+            if has_left && !left.contains(&pool) {
+                left.push(pool);
+            }
+        }
+        left
+    }
+}
+
 /// The state of a submission (data-model, Submission record, State transitions).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmissionState {

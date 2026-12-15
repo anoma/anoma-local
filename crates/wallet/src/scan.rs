@@ -78,7 +78,7 @@ pub struct PendingTransaction {
     pub id: u64,
     /// The number of blocks of the settlement chain since the wallet sent it.
     pub age: u64,
-    /// Whether its pool entry has expired. The user can then send it again.
+    /// Whether it left each pool. The user can then put it in the pools again with `resend_submission`.
     pub expired: bool,
 }
 

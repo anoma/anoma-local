@@ -6,7 +6,7 @@ use anoma_arm::Fr;
 use crate::TokenKind;
 use crate::derivation::{DerivationError, PhraseError};
 use crate::identity::{ExternalIdentityError, Identifier, IdentifierStringError};
-use crate::store::IdentityKind;
+use crate::store::{IdentityKind, SubmissionState};
 
 /// The error of a part of the wallet: its store, a chain, the pool, the prover or the submitter.
 pub type PartError = Box<dyn std::error::Error + Send + Sync>;
@@ -134,6 +134,14 @@ pub enum Error {
         alloy::hex::encode(blob_hash)
     )]
     UnknownSubmission { blob_hash: [u8; 32] },
+    #[error(
+        "the submission with the blob hash {} is {state:?}, so no solver can fill it",
+        alloy::hex::encode(blob_hash)
+    )]
+    SubmissionClosed {
+        blob_hash: [u8; 32],
+        state: SubmissionState,
+    },
     #[error(
         "the {role:?} chain of the wallet has the chain ID {expected}, and its RPC has the chain ID {found}"
     )]

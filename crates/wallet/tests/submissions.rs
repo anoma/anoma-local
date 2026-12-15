@@ -4,7 +4,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anoma_arm::Fr;
 use anoma_arm::app_data::DeletionCriterion;
@@ -12,7 +12,7 @@ use anoma_arm::resource::Resource;
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_intent::IntentPayload;
 use anoma_intent_pool::{
-    IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Receipt,
+    IntentPool, ManualClock, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Receipt,
     SolverAnnouncement, Submission, SubmissionType,
 };
 use anoma_prover::action::ProvedAction;
@@ -20,8 +20,10 @@ use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::intents::{CreatedIntent, Tokens};
 use anoma_wallet::resolver::MemoryKeyStateReader;
+use anoma_wallet::scan::ScanReport;
 use anoma_wallet::store::{Carried, MemoryStore, SubmissionRecord, SubmissionState};
 use anoma_wallet::submissions::{Disclosed, open_disclosure};
+use anoma_wallet::transaction::Fee;
 use anoma_wallet::{Error, SolverChoice, SolverRef, TokenKind, Wallet};
 use anyhow::Context;
 use common::RecordingProver;
@@ -482,11 +484,247 @@ fn open_disclosure_of_a_fee_payload_names_the_fee_and_no_terms() {
     );
 }
 
-/// A memory pool that takes each submission or refuses each one.
+#[tokio::test]
+async fn resend_submission_puts_the_same_blob_in_each_pool_and_keeps_the_new_receipts()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let blob_hash = setup.intent(&choice).await?.submission.blob_hash;
+    setup.wallet.withdraw_submission(blob_hash).await?;
+    assert_eq!(
+        setup.pooled().await?,
+        [vec![], vec![]],
+        "the premise is that each pool dropped the submission"
+    );
+    let earlier = setup.record(blob_hash)?.receipts;
+
+    let resent = setup.wallet.resend_submission(blob_hash).await?;
+
+    assert_eq!((resent.blob_hash, resent.refused), (blob_hash, vec![]));
+    let record = setup.record(blob_hash)?;
+    for pooled in setup.pooled().await? {
+        let [copy] = pooled.as_slice() else {
+            anyhow::bail!("each pool has one copy")
+        };
+        assert_eq!(copy.submission.to_blob(), record.blob);
+    }
+    assert_eq!(
+        record.receipts.len(),
+        2 * earlier.len(),
+        "a new receipt for each pool"
+    );
+    assert_eq!(
+        record.receipts[..earlier.len()],
+        earlier,
+        "the record keeps the earlier receipts"
+    );
+    assert_eq!(
+        record.receipts[earlier.len()..]
+            .iter()
+            .map(|receipt| receipt.expires_at)
+            .max(),
+        Some(resent.expires_at)
+    );
+    assert_eq!(record.state, SubmissionState::Open);
+    Ok(())
+}
+
+#[tokio::test]
+async fn resend_submission_of_a_transfer_moves_the_expiry_of_the_transaction() -> anyhow::Result<()>
+{
+    let lifetime = common::POOL_LIFETIME;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    // The pool time is one lifetime behind, so the first copy expires now.
+    let clock = ManualClock::new(now.saturating_sub(lifetime).as_secs());
+    let mut setup = Setup::new(vec![TestPool {
+        pool: MemoryIntentPool::with_clock(lifetime, clock.clone()),
+        ..TestPool::taking()
+    }])
+    .await?;
+    let choice = setup.choice();
+    let to = setup.wallet.identifier_string(0).await?;
+    let sent = setup
+        .wallet
+        .transfer(
+            0,
+            &to,
+            apple(),
+            1,
+            Fee {
+                kind: apple(),
+                quantity: 1,
+            },
+            &choice,
+        )
+        .await?;
+    let expired = |report: &ScanReport| {
+        report
+            .pending
+            .iter()
+            .find(|pending| pending.id == sent.transaction)
+            .map(|pending| pending.expired)
+    };
+    assert_eq!(
+        expired(&setup.wallet.scan().await?),
+        Some(true),
+        "the premise"
+    );
+
+    clock.advance(lifetime);
+    setup
+        .wallet
+        .resend_submission(sent.submission.blob_hash)
+        .await?;
+
+    assert_eq!(expired(&setup.wallet.scan().await?), Some(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn resend_submission_of_a_settled_or_a_void_submission_gives_submission_closed()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let settled = setup.intent(&choice).await?.submission.blob_hash;
+    let actions = setup.actions(settled).await?;
+    common::execute(
+        &setup.chain,
+        &actions
+            .into_iter()
+            .map(|proved| proved.action)
+            .collect::<Vec<_>>(),
+    );
+    setup.wallet.scan().await?;
+    let mut setup_void = Setup::two_pools().await?;
+    let void = setup_void.intent(&choice).await?.submission.blob_hash;
+    let nullifier = setup_void.actions(void).await?[0]
+        .action
+        .nullifiers()
+        .next()
+        .context("the intent consumes the token")?;
+    common::spend(&setup_void.chain, nullifier);
+    setup_void.wallet.scan().await?;
+
+    for (setup, blob_hash, state) in [
+        (&mut setup, settled, SubmissionState::Settled),
+        (&mut setup_void, void, SubmissionState::Void),
+    ] {
+        assert_eq!(setup.record(blob_hash)?.state, state, "the premise");
+        let resent = setup.wallet.resend_submission(blob_hash).await;
+        assert!(
+            matches!(resent, Err(Error::SubmissionClosed { blob_hash: closed, state: got }) if closed == blob_hash && got == state),
+            "{resent:?}"
+        );
+        assert!(
+            setup
+                .wallet
+                .parts()
+                .pools
+                .iter()
+                .all(|pool| pool.submits == 1),
+            "the wallet puts it in no pool again"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resend_and_withdraw_of_an_unknown_blob_hash_give_unknown_submission() -> anyhow::Result<()>
+{
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let mut unknown = setup.intent(&choice).await?.submission.blob_hash;
+    unknown[0] ^= 0xff;
+
+    let resent = setup.wallet.resend_submission(unknown).await;
+    let withdrawn = setup.wallet.withdraw_submission(unknown).await;
+
+    for result in [resent.map(|_| ()), withdrawn.map(|_| ())] {
+        assert!(
+            matches!(result, Err(Error::UnknownSubmission { blob_hash }) if blob_hash == unknown),
+            "{result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_submission_asks_each_pool_to_drop_it_and_keeps_it_open() -> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let blob_hash = setup.intent(&choice).await?.submission.blob_hash;
+    let before = setup.record(blob_hash)?;
+
+    let failed = setup.wallet.withdraw_submission(blob_hash).await?;
+
+    assert_eq!(failed, []);
+    assert_eq!(setup.pooled().await?, [vec![], vec![]]);
+    assert_eq!(
+        setup.record(blob_hash)?,
+        before,
+        "the record keeps its state and its receipts"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_submission_left_a_pool_after_the_expiry_of_each_of_its_receipts_for_that_pool()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let blob_hash = setup.intent(&choice).await?.submission.blob_hash;
+    let record = setup.record(blob_hash)?;
+    let expires_at = record
+        .receipts
+        .iter()
+        .map(|receipt| receipt.expires_at)
+        .max()
+        .context("the record has receipts")?;
+    let pools: Vec<&str> = record
+        .receipts
+        .iter()
+        .map(|receipt| receipt.pool.as_str())
+        .collect();
+
+    assert_eq!(record.left_pools(expires_at), Vec::<&str>::new());
+    let mut each_pool = pools.clone();
+    each_pool.dedup();
+    assert_eq!(record.left_pools(expires_at + 1), each_pool);
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_operation_but_resend_submission_puts_a_submission_in_a_pool_again() -> anyhow::Result<()>
+{
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let blob_hash = setup.intent(&choice).await?.submission.blob_hash;
+
+    setup.wallet.scan().await?;
+    setup.wallet.withdraw_submission(blob_hash).await?;
+    setup.wallet.scan().await?;
+
+    let submits = |setup: &Setup| -> Vec<usize> {
+        setup
+            .wallet
+            .parts()
+            .pools
+            .iter()
+            .map(|pool| pool.submits)
+            .collect()
+    };
+    assert_eq!(submits(&setup), [1, 1]);
+    setup.wallet.resend_submission(blob_hash).await?;
+    assert_eq!(submits(&setup), [2, 2]);
+    Ok(())
+}
+
+/// A memory pool that takes each submission or refuses each one, and counts the calls of `submit`.
 #[derive(Debug)]
 struct TestPool {
     pool: MemoryIntentPool,
     refuses: bool,
+    submits: usize,
 }
 
 impl TestPool {
@@ -494,6 +732,7 @@ impl TestPool {
         Self {
             pool: MemoryIntentPool::new(common::POOL_LIFETIME),
             refuses: false,
+            submits: 0,
         }
     }
 
@@ -525,6 +764,7 @@ impl IntentPool for TestPool {
         &mut self,
         submission: &Submission,
     ) -> Result<Receipt<MemorySubmissionId>, std::io::Error> {
+        self.submits += 1;
         if self.refuses {
             return Err(std::io::Error::other(REFUSAL));
         }

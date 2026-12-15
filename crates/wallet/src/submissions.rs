@@ -81,6 +81,102 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         transact(&mut self.store, |tx| Ok(tx.submissions()?))
     }
 
+    /// Puts the blob of the open submission `blob_hash` again in each pool of the wallet, and adds the receipt of each
+    /// pool that takes it to the record. The state does not change (FR-003). If no pool takes it, the record does not
+    /// change and the error of the first pool comes back.
+    pub async fn resend_submission(
+        &mut self,
+        blob_hash: [u8; 32],
+    ) -> Result<SentSubmission, Error> {
+        let mut record = self.submission(blob_hash)?;
+        if record.state != SubmissionState::Open {
+            return Err(Error::SubmissionClosed {
+                blob_hash,
+                state: record.state,
+            });
+        }
+        let submission = Submission::from_blob(&record.blob).ok_or_else(|| {
+            Error::Store(
+                format!(
+                    "the stored blob of the submission {} does not decode",
+                    alloy::hex::encode(blob_hash)
+                )
+                .into(),
+            )
+        })?;
+        let (receipts, refused) = self.put_in_pools(&submission).await?;
+        let expires_at = receipts
+            .iter()
+            .map(|receipt| receipt.expires_at)
+            .max()
+            .unwrap_or_default();
+        record
+            .receipts
+            .extend(receipts.into_iter().map(stored_receipt::<P>));
+        transact(&mut self.store, |tx| {
+            tx.put_submission(&record)?;
+            if let Carried::Transaction(id) = record.carries
+                && let Some(mut transaction) = tx
+                    .transactions()?
+                    .into_iter()
+                    .find(|transaction| transaction.id == id)
+            {
+                transaction.expires_at = transaction.expires_at.max(expires_at);
+                tx.put_transaction(&transaction)?;
+            }
+            Ok(())
+        })?;
+        Ok(SentSubmission {
+            blob_hash,
+            expires_at,
+            refused: refused
+                .into_iter()
+                .map(|(pool, error)| (pool, error.to_string()))
+                .collect(),
+        })
+    }
+
+    /// Asks each pool of the wallet to drop the submission `blob_hash`, with each receipt of its record. A solver that
+    /// has the submission can still fill it, and the state does not change (FR-005). Gives the index and the error of
+    /// each pool that fails.
+    pub async fn withdraw_submission(
+        &mut self,
+        blob_hash: [u8; 32],
+    ) -> Result<Vec<(usize, String)>, Error> {
+        let record = self.submission(blob_hash)?;
+        let receipts: Vec<Receipt<P::SubmissionId>> = record
+            .receipts
+            .iter()
+            .filter_map(|receipt| {
+                Some(Receipt {
+                    pool: receipt.pool.clone(),
+                    id: P::id_from_bytes(&receipt.id)?,
+                    expires_at: receipt.expires_at,
+                    withdrawal_token: receipt.withdrawal_token.clone(),
+                })
+            })
+            .collect();
+        let mut failed = Vec::new();
+        for (index, pool) in self.parts.pools.iter_mut().enumerate() {
+            for receipt in &receipts {
+                // A pool does nothing with a receipt of another pool.
+                if let Err(error) = pool.withdraw(receipt).await {
+                    failed.push((index, Error::pool(error).to_string()));
+                    break;
+                }
+            }
+        }
+        Ok(failed)
+    }
+
+    /// The record of the submission `blob_hash`.
+    fn submission(&mut self, blob_hash: [u8; 32]) -> Result<SubmissionRecord, Error> {
+        transact(&mut self.store, |tx| Ok(tx.submissions()?))?
+            .into_iter()
+            .find(|record| record.blob_hash == blob_hash)
+            .ok_or(Error::UnknownSubmission { blob_hash })
+    }
+
     /// Puts the submission in each pool and writes its record, with the receipt of each pool that takes it. If no pool
     /// takes it, it writes no record and gives the error of the first pool.
     pub(crate) async fn send(
@@ -103,15 +199,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             submission_type,
             is_open: choice.open,
             solvers: choice.solvers.clone(),
-            receipts: receipts
-                .into_iter()
-                .map(|receipt| Receipt {
-                    id: P::id_to_bytes(&receipt.id),
-                    pool: receipt.pool,
-                    expires_at: receipt.expires_at,
-                    withdrawal_token: receipt.withdrawal_token,
-                })
-                .collect(),
+            receipts: receipts.into_iter().map(stored_receipt::<P>).collect(),
             state: SubmissionState::Open,
             created_at: unix_now(),
             settlement: None,
@@ -149,6 +237,16 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                 .map_or(Error::NoPool, |(_, error)| error));
         }
         Ok((receipts, refused))
+    }
+}
+
+/// The receipt as the wallet store keeps it, with the id as bytes.
+fn stored_receipt<P: IntentPool>(receipt: Receipt<P::SubmissionId>) -> Receipt<Vec<u8>> {
+    Receipt {
+        id: P::id_to_bytes(&receipt.id),
+        pool: receipt.pool,
+        expires_at: receipt.expires_at,
+        withdrawal_token: receipt.withdrawal_token,
     }
 }
 
