@@ -20,8 +20,8 @@ use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::scan::KeyEventId;
 use anoma_wallet::store::{
-    IdentityKind, IdentityRecord, IntentState, KeyEventRecord, KeyEventState, MemoryStore, StoreTx,
-    TransactionKind, TransactionState, WalletStore,
+    IntentState, KeyEventRecord, KeyEventState, MemoryStore, StoreTx, TransactionKind,
+    TransactionState, WalletStore,
 };
 use anoma_wallet::submit::{KeyEventSubmitter, MemoryKeyEventSubmitter, SubmitError};
 use anoma_wallet::transaction::{Balance, Fee, Move, UnmovedReason, UnmovedResource};
@@ -253,47 +253,6 @@ async fn rotate_with_a_wrong_phrase_gives_wrong_phrase_before_any_write() -> any
         ),
         before,
         "the wallet keeps nothing"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn rotate_of_an_issuer_identity_gives_issuer_cannot_rotate_before_any_write()
--> anyhow::Result<()> {
-    let setup = Setup::new().await?;
-    let mut store = setup.wallet.store().clone();
-    store.transaction(|tx| {
-        let owner = tx
-            .identities()?
-            .into_iter()
-            .next()
-            .context("the wallet has identity 0")?;
-        tx.put_identity(&IdentityRecord {
-            index: 1,
-            kind: IdentityKind::Issuer,
-            ..owner
-        })?;
-        anyhow::Ok(())
-    })?;
-    let mut parts = common::parts(
-        Arc::new(RecordingProver::default()),
-        setup.solver.public_keys(),
-    );
-    parts.key_states = setup.home.clone();
-    let mut wallet = Wallet::open(store, parts).await?;
-    let before = wallet.identities()?;
-
-    let result = wallet.rotate(1, &setup.phrase, RotationReason::Planned);
-
-    assert!(
-        matches!(result, Err(Error::IssuerCannotRotate { identity: 1 })),
-        "{result:?}"
-    );
-    assert_eq!(wallet.identities()?, before, "the wallet keeps nothing");
-    assert_eq!(
-        wallet.store().clone().transaction(|tx| tx.key_events(1))?,
-        [],
-        "the wallet keeps no key event of the issuer identity"
     );
     Ok(())
 }

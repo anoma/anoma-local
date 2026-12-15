@@ -200,7 +200,7 @@ description: "Task list of the feature Identity and Keys"
 ### Tests for User Story 5
 
 - [X] T068 [P] [US5] Write the end-to-end test `crates/integration-test/tests/wallet_issuer.rs` (`slow-tests`): create an issuer, mint at two times, and check that both mints have one kind (SC-006); a rotation of the issuer account reverts with `NextKeyMismatch`.
-- [ ] T069 [P] [US5] Write the unit tests `crates/wallet/tests/issuer.rs`: the issuer key comes from role 5 at index 0; an owner phrase never gives it; the next key digest is zero; `create_issuer` returns the warning of FR-019; `rotate` of an issuer gives `IssuerCannotRotate`; `restore` with the kind issuer restores the issuer identity. Done: all tests except two. Left: the test of `rotate` waits for `Wallet::rotate` (T058, US3), and the test of `restore` waits for `Wallet::restore` (T066, T071, US4).
+- [ ] T069 [P] [US5] Write the unit tests `crates/wallet/tests/issuer.rs`: the issuer key comes from role 5 at index 0; an owner phrase never gives it; the next key digest is zero; `create_issuer` returns the warning of FR-019; `rotate` of an issuer gives `IssuerCannotRotate`; `restore` with the kind issuer restores the issuer identity. Done: all tests except one. Left: the test of `restore` waits for `Wallet::restore` with the kind issuer (T071).
 
 ### Implementation for User Story 5
 
