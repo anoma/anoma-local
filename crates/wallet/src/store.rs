@@ -111,6 +111,14 @@ pub trait StoreTx {
     fn submissions(&self) -> Result<Vec<SubmissionRecord>, Self::Error>;
     /// Keyed by the blob hash.
     fn put_submission(&mut self, submission: &SubmissionRecord) -> Result<(), Self::Error>;
+
+    /// The sequence number of the last solver announcement of the identity.
+    fn announcement_sequence_number(&self, identity: u32) -> Result<Option<u64>, Self::Error>;
+    fn set_announcement_sequence_number(
+        &mut self,
+        identity: u32,
+        sequence_number: u64,
+    ) -> Result<(), Self::Error>;
 }
 
 /// The chains of the wallet, set at its creation.
@@ -353,6 +361,7 @@ pub struct MemoryTables {
     commitments: Vec<(u64, Fr)>,
     nullifiers: BTreeMap<Fr, u64>,
     submissions: BTreeMap<[u8; 32], SubmissionRecord>,
+    announcement_sequence_numbers: BTreeMap<u32, u64>,
 }
 
 impl WalletStore for MemoryStore {
@@ -518,6 +527,20 @@ impl StoreTx for MemoryTables {
     fn put_submission(&mut self, submission: &SubmissionRecord) -> Result<(), Infallible> {
         self.submissions
             .insert(submission.blob_hash, submission.clone());
+        Ok(())
+    }
+
+    fn announcement_sequence_number(&self, identity: u32) -> Result<Option<u64>, Infallible> {
+        Ok(self.announcement_sequence_numbers.get(&identity).copied())
+    }
+
+    fn set_announcement_sequence_number(
+        &mut self,
+        identity: u32,
+        sequence_number: u64,
+    ) -> Result<(), Infallible> {
+        self.announcement_sequence_numbers
+            .insert(identity, sequence_number);
         Ok(())
     }
 }

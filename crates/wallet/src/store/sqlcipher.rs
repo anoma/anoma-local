@@ -175,6 +175,10 @@ CREATE TABLE submission_receipts (
     withdrawal_token BLOB NOT NULL,
     PRIMARY KEY (blob_hash, position)
 ) STRICT;
+CREATE TABLE announcements (
+    identity INTEGER PRIMARY KEY,
+    sequence_number BLOB NOT NULL
+) STRICT;
 ";
 
 /// A wallet store in an encrypted SQLite file.
@@ -1143,6 +1147,30 @@ impl StoreTx for SqlTx<'_> {
             )?;
         }
         Ok(())
+    }
+
+    fn announcement_sequence_number(
+        &self,
+        identity: u32,
+    ) -> Result<Option<u64>, SqlCipherStoreError> {
+        let mut rows = self.rows(
+            "announcements",
+            "SELECT sequence_number FROM announcements WHERE identity = ?1",
+            [identity],
+            |row| number(row, 0),
+        )?;
+        Ok(rows.pop())
+    }
+
+    fn set_announcement_sequence_number(
+        &mut self,
+        identity: u32,
+        sequence_number: u64,
+    ) -> Result<(), SqlCipherStoreError> {
+        self.execute(
+            "INSERT OR REPLACE INTO announcements (identity, sequence_number) VALUES (?1, ?2)",
+            params![identity, sequence_number.to_be_bytes()],
+        )
     }
 }
 

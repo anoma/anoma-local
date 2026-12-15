@@ -374,6 +374,8 @@ pub struct StoreRecords {
     pub fee_policy: FeePolicy,
     /// A settled submission with two solvers and two receipts.
     pub submission: SubmissionRecord,
+    /// Of identity 0.
+    pub announcement_sequence_number: u64,
 }
 
 impl StoreRecords {
@@ -514,6 +516,7 @@ impl StoreRecords {
                 }),
                 carries: Carried::Transaction(4),
             },
+            announcement_sequence_number: 7,
             key_events,
         })
     }
@@ -529,9 +532,10 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
             tx.resources()?.len(),
             tx.chain_cursor()?,
             tx.submissions()?.len(),
+            tx.announcement_sequence_number(0)?,
         ))
     })?;
-    assert_eq!(empty, (None, 0, 0, None, 0), "a new store is empty");
+    assert_eq!(empty, (None, 0, 0, None, 0, None), "a new store is empty");
 
     write_records(store, &records)?;
     check_records(store, &records)?;
@@ -578,6 +582,13 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
         store.transaction(|tx| tx.submissions())?,
         [open],
         "a put replaces the solvers and the receipts of the record"
+    );
+    let next = records.announcement_sequence_number + 1;
+    store.transaction(|tx| tx.set_announcement_sequence_number(0, next))?;
+    assert_eq!(
+        store.transaction(|tx| tx.announcement_sequence_number(0))?,
+        Some(next),
+        "a set replaces the sequence number"
     );
 
     store.transaction(|tx| -> Result<(), S::Error> {
@@ -638,7 +649,8 @@ pub fn write_records<S: WalletStore>(
         tx.put_intent(&records.intent)?;
         tx.put_transaction(&records.transaction)?;
         tx.put_fee_policy(&records.fee_policy)?;
-        tx.put_submission(&records.submission)
+        tx.put_submission(&records.submission)?;
+        tx.set_announcement_sequence_number(0, records.announcement_sequence_number)
     })
 }
 
@@ -665,6 +677,11 @@ pub fn check_records<S: WalletStore>(
         );
         assert_eq!(tx.fee_policies()?, [records.fee_policy]);
         assert_eq!(tx.submissions()?, std::slice::from_ref(&records.submission));
+        assert_eq!(
+            tx.announcement_sequence_number(0)?,
+            Some(records.announcement_sequence_number)
+        );
+        assert_eq!(tx.announcement_sequence_number(1)?, None);
         Ok(())
     })
 }

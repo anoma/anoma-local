@@ -285,10 +285,10 @@ fn sqlcipher_store_migrates_a_store_of_schema_1_and_keeps_its_records() -> Resul
     let mut store = SqlCipherStore::create(&path, SECRET)?;
     testing::write_records(&mut store, &records)?;
     drop(store);
-    // Schema 2 adds only the tables of the submission records.
+    // Schema 2 adds only the tables of the submission records and of the announcements.
     keyed_connection(&path)?.execute_batch(
         "DROP TABLE submissions; DROP TABLE submission_solvers; DROP TABLE submission_receipts;
-         PRAGMA user_version = 1;",
+         DROP TABLE announcements; PRAGMA user_version = 1;",
     )?;
 
     let mut store = SqlCipherStore::open(&path, SECRET)?;
@@ -299,7 +299,10 @@ fn sqlcipher_store_migrates_a_store_of_schema_1_and_keeps_its_records() -> Resul
         (identities, submissions),
         (vec![records.identity.clone()], Vec::new())
     );
-    store.transaction(|tx| tx.put_submission(&records.submission))?;
+    store.transaction(|tx| -> Result<(), SqlCipherStoreError> {
+        tx.put_submission(&records.submission)?;
+        tx.set_announcement_sequence_number(0, records.announcement_sequence_number)
+    })?;
     testing::check_records(&mut store, &records)?;
     drop(store);
     let version: i64 =
