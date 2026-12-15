@@ -3,7 +3,7 @@ import tsPlugin from "@typescript-eslint/eslint-plugin";
 import prettier from "eslint-config-prettier";
 
 export default [
-  { ignores: ["node_modules/", "generated/", "build/", ".envio/", "**/*.js", "**/*.mjs"] },
+  { ignores: ["node_modules/", "generated/", "build/", ".ponder/", "**/*.js", "**/*.mjs"] },
   js.configs.recommended,
   ...tsPlugin.configs["flat/recommended-type-checked"],
   prettier,

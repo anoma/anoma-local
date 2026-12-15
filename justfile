@@ -320,7 +320,7 @@ crates-check: crates-fmt-check crates-build crates-lint crates-test
 indexer-deps:
     cd indexer && {{ pnpm }} install --frozen-lockfile
 
-# Generate the indexer types from config.yaml and schema.graphql
+# Generate the ABI module of the indexer from the IAnomaVerifier bindings
 indexer-codegen:
     cd indexer && {{ pnpm }} codegen
 
@@ -347,6 +347,6 @@ indexer-fmt-check:
 # Run every indexer check that CI runs
 indexer-check: indexer-fmt-check indexer-typecheck indexer-lint indexer-test
 
-# Index the chain of indexer/config.yaml into Postgres and serve it on GraphQL; needs Docker
-indexer-dev:
+# Index the chain into PGlite, or into the Postgres of DATABASE_URL, and serve it; reloads on each change of the code
+indexer-dev: indexer-codegen
     cd indexer && {{ pnpm }} dev

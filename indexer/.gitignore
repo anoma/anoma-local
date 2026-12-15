@@ -1,7 +1,8 @@
 node_modules/
-.envio/
+.ponder/
 build/
 generated/
 .env
+.env.local
 # pnpm 10 writes this file, and the pinned pnpm 9 then fails with "packages field missing or empty".
 pnpm-workspace.yaml
