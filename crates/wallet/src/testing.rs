@@ -5,11 +5,15 @@
 use std::future::Future;
 
 use alloy::primitives::{Address, B256, Bytes};
+use alloy::signers::SignerSync;
+use alloy::signers::local::PrivateKeySigner;
 use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_discovery::GrumpkinSecretKeys;
-use anoma_intent_pool::{Receipt, SubmissionType, WithdrawalToken};
+use anoma_intent_pool::{
+    ANNOUNCEMENT_VERSION, MinimumFee, Receipt, SolverAnnouncement, SubmissionType, WithdrawalToken,
+};
 use ark_ff::UniformRand;
 use rand_core::OsRng;
 
@@ -18,7 +22,7 @@ use crate::chain::{
     PayloadKind, ReadError,
 };
 use crate::derivation::RecoveryPhrase;
-use crate::identity::{Identifier, InternalIdentity, KeyEvent, SignedKeyEvent};
+use crate::identity::{Identifier, IdentifierString, InternalIdentity, KeyEvent, SignedKeyEvent};
 use crate::resolver::KeyStateReader;
 use crate::store::{
     Carried, FeePolicy, IdentityKind, IdentityRecord, IntentRecord, IntentState, KeyEventRecord,
@@ -79,6 +83,85 @@ impl TestIdentity {
             self.key_event(sequence_number)?,
             &self.internal_identity(sequence_number)?,
         )?)
+    }
+}
+
+/// A solver identity of a new phrase and its gas key, which sign the announcements of the solver.
+pub struct TestSolver {
+    pub identity: TestIdentity,
+    pub gas_key: PrivateKeySigner,
+    pub logic_refs: Vec<Fr>,
+    pub minimum_fees: Vec<MinimumFee>,
+}
+
+impl TestSolver {
+    /// Identity 0 of a new phrase on the home chain of `home`, with a new gas key, the logics and the minimum fees.
+    pub fn new(
+        home: &HomeDeployment,
+        logic_refs: Vec<Fr>,
+        minimum_fees: Vec<MinimumFee>,
+    ) -> Result<Self, SuiteError> {
+        Ok(Self {
+            identity: TestIdentity::new(home)?,
+            gas_key: PrivateKeySigner::random(),
+            logic_refs,
+            minimum_fees,
+        })
+    }
+
+    /// The identifier string with the inception, which resolves before the account exists.
+    pub fn identifier_string(&self) -> Result<IdentifierString, SuiteError> {
+        Ok(IdentifierString {
+            home_chain_id: self.identity.home.chain_id,
+            identifier: self.identity.identifier,
+            inception: Some(self.identity.key_event(0)?),
+        })
+    }
+
+    /// The announcement of key event `key_event` for the deployment, with the sequence number and a creation time of
+    /// 0, signed by the keys of that key event.
+    pub fn announcement(
+        &self,
+        deployment: &Deployment,
+        key_event: u64,
+        sequence_number: u64,
+    ) -> Result<SolverAnnouncement, SuiteError> {
+        let mut announcement = SolverAnnouncement {
+            version: ANNOUNCEMENT_VERSION,
+            identifier: self.identifier_string()?.to_string(),
+            key_event_sequence_number: key_event,
+            payload_keys: self
+                .identity
+                .internal_identity(key_event)?
+                .grumpkin_secret_keys()
+                .public_keys(),
+            settlement_chain: deployment.verifier.chain_id,
+            verifier: Address::from(deployment.verifier.verifier),
+            submitter: self.gas_key.address(),
+            logic_refs: self.logic_refs.clone(),
+            minimum_fees: self.minimum_fees.clone(),
+            sequence_number,
+            created_at: 0,
+            owner_signature: Default::default(),
+            submitter_signature: Default::default(),
+        };
+        self.sign(&mut announcement, key_event)?;
+        Ok(announcement)
+    }
+
+    /// Signs the digest of the announcement with the owner key of key event `key_event` and with the gas key.
+    pub fn sign(
+        &self,
+        announcement: &mut SolverAnnouncement,
+        key_event: u64,
+    ) -> Result<(), SuiteError> {
+        let digest = announcement.digest();
+        let owner = self.identity.internal_identity(key_event)?;
+        announcement.owner_signature = anoma_account::sign_hash(owner.owner_signing_key(), digest)?
+            .as_ref()
+            .try_into()?;
+        announcement.submitter_signature = self.gas_key.sign_hash_sync(&digest)?.as_bytes().into();
+        Ok(())
     }
 }
 
