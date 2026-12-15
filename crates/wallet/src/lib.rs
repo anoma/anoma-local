@@ -10,6 +10,7 @@ pub mod resolver;
 pub mod restore;
 pub mod rotation;
 pub mod scan;
+pub mod state;
 pub mod store;
 pub mod submit;
 #[cfg(feature = "testing")]
