@@ -1,51 +1,59 @@
-//! The trait of an intent pool, which holds submissions until the chain executes a transaction that fills them, and a
-//! pool in memory. A submission is the proved actions of an unbalanced partial transaction. A pool checks no proof and
-//! no payload; a solver checks what it takes.
+//! The trait of an intent pool, which holds submissions and solver announcements for its lifetime, and a pool in
+//! memory. A submission is the proved actions of an intent or of a partial transaction that leaves a fee. A pool checks
+//! no proof, no payload and no signature; the solver and the wallet check what they read.
 
 mod announcement;
 mod encoding;
 mod memory;
+mod receipt;
 mod submission;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 use std::fmt::Debug;
 use std::future::Future;
-
-use anoma_prover::action::ProvedAction;
+use std::time::Duration;
 
 pub use announcement::{
     ANNOUNCEMENT_VERSION, AnnouncementError, MinimumFee, SolverAnnouncement, SubmissionType,
 };
-pub use memory::{MemoryIntentPool, MemorySubmissionId};
+pub use memory::{ManualClock, MemoryIntentPool, MemorySubmissionId};
+pub use receipt::{Receipt, WithdrawalToken};
 pub use submission::{SUBMISSION_VERSION, Submission};
 
-/// A submission in a pool: its id in the pool, and its proved actions.
+/// A submission as a pool lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PooledSubmission<Id> {
+    /// Unique in the pool.
     pub id: Id,
-    pub actions: Vec<ProvedAction>,
+    pub submission: Submission,
+    /// The end of its pool lifetime, in Unix seconds.
+    pub expires_at: u64,
 }
 
-/// Holds the submissions that parties make, for the solvers.
+/// Holds the submissions of the creators for the solvers, for the lifetime of the pool.
 pub trait IntentPool {
-    type SubmissionId: Copy + Ord + Debug;
+    type SubmissionId: Clone + Ord + Debug + Send;
     type Error: std::error::Error + Send + Sync + 'static;
 
+    /// How long the pool keeps a submission.
+    fn lifetime(&self) -> Duration;
+
+    /// Puts a submission in the pool. The receipt holds the withdrawal token, a secret of the creator.
     fn submit(
         &mut self,
-        actions: Vec<ProvedAction>,
-    ) -> impl Future<Output = Result<Self::SubmissionId, Self::Error>> + Send;
+        submission: &Submission,
+    ) -> impl Future<Output = Result<Receipt<Self::SubmissionId>, Self::Error>> + Send;
 
-    /// All submissions of the pool, in the order of submission.
+    /// The live submissions: not expired, not withdrawn, and with a blob that decodes, oldest first.
     fn submissions(
         &self,
     ) -> impl Future<Output = Result<Vec<PooledSubmission<Self::SubmissionId>>, Self::Error>> + Send;
 
-    /// Removes a submission, once the chain executes a transaction that fills it. The removal of an unknown submission
-    /// does nothing.
-    fn remove(
+    /// Asks the pool to drop the submission of the receipt. A solver that has it can still fill it. A receipt of another
+    /// pool, or a second withdrawal, does nothing.
+    fn withdraw(
         &mut self,
-        id: Self::SubmissionId,
+        receipt: &Receipt<Self::SubmissionId>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }

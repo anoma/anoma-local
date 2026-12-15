@@ -9,12 +9,10 @@ homepage = { workspace = true }
 
 [dependencies]
 anoma-intent-pool = { workspace = true }
-anoma-prover = { workspace = true }
 blossom-rs = { workspace = true, features = ["client"] }
 hex = { workspace = true }
 nostr = { workspace = true }
 nostr-sdk = { workspace = true }
-sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

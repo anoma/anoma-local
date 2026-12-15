@@ -13,7 +13,7 @@ use anoma_arm::resource::Resource;
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
 use anoma_intent::FeePayload;
-use anoma_intent_pool::IntentPool;
+use anoma_intent_pool::{IntentPool, Submission};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
@@ -180,13 +180,13 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             fee,
             &self.parts.solver,
         )?;
-        let id = self
+        let receipt = self
             .parts
             .pool
-            .submit(partial.actions.clone())
+            .submit(&Submission::new(partial.actions.clone()))
             .await
             .map_err(Error::pool)?;
-        Ok((id, partial))
+        Ok((receipt.id, partial))
     }
 }
 
@@ -313,7 +313,11 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             set_states(tx, &consumed, ResourceState::Reserved)?;
             Ok(record)
         })?;
-        let submitted = self.parts.pool.submit(partial.actions).await;
+        let submitted = self
+            .parts
+            .pool
+            .submit(&Submission::new(partial.actions))
+            .await;
         record.state = match submitted {
             Ok(_) => TransactionState::InPool,
             Err(_) => TransactionState::Failed,
@@ -327,7 +331,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         })?;
         Ok(SentTransfer {
             transaction: record.id,
-            pool_id: submitted.map_err(Error::pool)?,
+            pool_id: submitted.map_err(Error::pool)?.id,
             created,
         })
     }

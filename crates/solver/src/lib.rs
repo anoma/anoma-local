@@ -140,6 +140,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         intent_logic_ref: Fr,
     ) -> Option<Candidate<Id, D::PublicKeys>> {
         let plaintexts: Vec<Vec<Fr>> = pooled
+            .submission
             .actions
             .iter()
             .flat_map(|proved| &proved.action.resources)
@@ -158,7 +159,9 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
                     && payload.terms.want_logic_ref == token_logic_ref
             })
             .find_map(|payload| {
-                let partial = payload.check(&pooled.actions, intent_logic_ref).ok()?;
+                let partial = payload
+                    .check(&pooled.submission.actions, intent_logic_ref)
+                    .ok()?;
                 Some(Candidate {
                     id: pooled.id,
                     order: order(&payload),
@@ -172,7 +175,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
                 .filter_map(|fields| FeePayload::from_fields(fields).ok())
                 .filter(|fee| fee.logic_ref == token_logic_ref)
                 .find_map(|fee| {
-                    let partial = fee.check(&pooled.actions).ok()?;
+                    let partial = fee.check(&pooled.submission.actions).ok()?;
                     Some(Candidate {
                         id: pooled.id,
                         order: fee_order(&fee),

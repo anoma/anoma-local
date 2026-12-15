@@ -179,7 +179,7 @@ impl Setup {
             .ok_or_else(|| anyhow::anyhow!("the pool has the intent"))?;
         let mut actions = Vec::new();
         let mut payloads = Vec::new();
-        for proved in &intent.actions {
+        for proved in &intent.submission.actions {
             actions.push(ExecutedAction {
                 block: 0,
                 nullifiers: proved.action.nullifiers().collect(),

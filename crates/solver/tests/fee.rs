@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anoma_arm::Scalar;
 use anoma_arm::app_data::DeletionCriterion;
@@ -16,7 +17,7 @@ use anoma_integration_test::fixtures::{
     self, Party, belt, received, received_token, token, token_logic_ref,
 };
 use anoma_intent::FeePayload;
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledSubmission};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledSubmission, Submission};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction};
 use anoma_prover::transaction;
 use anoma_solver::Solver;
@@ -27,6 +28,9 @@ use tempfile::TempDir;
 
 /// The apples of Alice.
 const APPLES: u128 = 4;
+
+/// The lifetime of the pool, longer than each test.
+const POOL_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// The apples that Alice moves to Bob.
 const MOVED: u128 = 3;
@@ -73,8 +77,8 @@ async fn solve_takes_the_fee_with_its_surplus_action_and_the_chain_executes_the_
         FEE,
         101,
     )?;
-    let mut pool = MemoryIntentPool::default();
-    let id = pool.submit(actions).await?;
+    let mut pool = MemoryIntentPool::new(POOL_LIFETIME);
+    let id = pool.submit(&Submission::new(actions)).await?.id;
 
     let solution = solver
         .solve(prover, &pool.submissions().await?, belt.root())?
@@ -130,7 +134,7 @@ fn solve_skips_a_partial_transaction_whose_delta_is_not_its_fee() -> anyhow::Res
             101,
             change,
         )?;
-        let pooled = [PooledSubmission { id: name, actions }];
+        let pooled = [pooled(name, actions)];
         let solution = solver.solve(fixtures::circuit_prover(), &pooled, belt.root())?;
         assert!(solution.is_none(), "{name}: the solver takes the fee");
     }
@@ -158,10 +162,7 @@ fn solve_skips_a_fee_payload_for_another_solver() -> anyhow::Result<()> {
         101,
     )?;
 
-    let pooled = [PooledSubmission {
-        id: "alice",
-        actions,
-    }];
+    let pooled = [pooled("alice", actions)];
     let solution = solver.solve(fixtures::circuit_prover(), &pooled, belt.root())?;
     assert!(
         solution.is_none(),
@@ -248,8 +249,17 @@ async fn actions_of(
         .await?
         .into_iter()
         .find(|pooled| pooled.id == id)
-        .map(|pooled| pooled.actions)
+        .map(|pooled| pooled.submission.actions)
         .context("the pool has no such partial transaction")
+}
+
+/// The submission of a partial transaction that a test names, as a pool gives it.
+fn pooled(name: &'static str, actions: Vec<ProvedAction>) -> PooledSubmission<&'static str> {
+    PooledSubmission {
+        id: name,
+        submission: Submission::new(actions),
+        expires_at: u64::MAX,
+    }
 }
 
 /// A solver with new keys that trades tokens of the token logic and keeps its surplus for `owner`.

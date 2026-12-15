@@ -6,13 +6,16 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anoma_arm::Fr;
 use anoma_arm::belt::MembershipPath;
 use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, belt, received, received_token, token};
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission};
+use anoma_intent_pool::{
+    IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Submission,
+};
 use anoma_prover::action::{self, ActionWitness, ProvedAction};
 use anoma_prover::transaction;
 use anoma_solver::Solver;
@@ -54,9 +57,9 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
     let belt = belt(&mints)?;
 
     // Each party proves the action that gives up its minted token for an intent, and submits it to the pool.
-    let mut pool = MemoryIntentPool::default();
+    let mut pool = MemoryIntentPool::new(Duration::from_secs(3600));
     let alice_intent = pool
-        .submit(propose(
+        .submit(&Submission::new(propose(
             &mints[0],
             belt.path(0)?,
             &alice,
@@ -64,10 +67,10 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
             &alice_keys,
             &solver,
             101,
-        )?)
+        )?))
         .await?;
     let bob_intent = pool
-        .submit(propose(
+        .submit(&Submission::new(propose(
             &mints[1],
             belt.path(1)?,
             &bob,
@@ -75,10 +78,10 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
             &bob_keys,
             &solver,
             102,
-        )?)
+        )?))
         .await?;
     let carol_intent = pool
-        .submit(propose(
+        .submit(&Submission::new(propose(
             &mints[2],
             belt.path(2)?,
             &carol,
@@ -86,16 +89,16 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
             &carol_keys,
             &solver,
             103,
-        )?)
+        )?))
         .await?;
 
     let solution = solver
         .solve(prover, &pool.submissions().await?, belt.root())?
         .context("the solver fills no intent")?;
-    assert_eq!(solution.filled, [alice_intent, bob_intent]);
+    assert_eq!(solution.filled, [alice_intent.id, bob_intent.id]);
     assert_eq!(
         ids(&pool).await?,
-        [alice_intent, bob_intent, carol_intent],
+        [alice_intent.id, bob_intent.id, carol_intent.id],
         "the filled intents stay in the pool until the chain executes the settlement"
     );
 
@@ -112,10 +115,10 @@ async fn solve_settles_the_intents_that_balance_together_and_leaves_the_others_i
 
     let settlement = transaction::prove(prover, &wrapper, &solution.partial, &chain.deployment)?;
     chain.execute(&settlement).await?;
-    for &id in &solution.filled {
-        pool.remove(id).await?;
+    for receipt in [&alice_intent, &bob_intent] {
+        pool.withdraw(receipt).await?;
     }
-    assert_eq!(ids(&pool).await?, [carol_intent]);
+    assert_eq!(ids(&pool).await?, [carol_intent.id]);
     assert_eq!(
         received(&settlement.actions, &alice_keys),
         [received_token(&banana, 4, &alice)]
@@ -312,7 +315,11 @@ fn solve_skips_an_intent_whose_payload_is_for_another_solver() -> anyhow::Result
 
 /// The submission of an intent that a test names, as a pool gives it.
 fn intent(name: &'static str, actions: Vec<ProvedAction>) -> PooledSubmission<&'static str> {
-    PooledSubmission { id: name, actions }
+    PooledSubmission {
+        id: name,
+        submission: Submission::new(actions),
+        expires_at: u64::MAX,
+    }
 }
 
 /// The ids of the intents in the pool.

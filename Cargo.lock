@@ -1087,11 +1087,13 @@ dependencies = [
  "anoma-prover",
  "anyhow",
  "ark-ec",
+ "rand_core 0.6.4",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1100,13 +1102,11 @@ version = "0.1.0"
 dependencies = [
  "anoma-integration-test",
  "anoma-intent-pool",
- "anoma-prover",
  "anyhow",
  "blossom-rs",
  "hex",
  "nostr",
  "nostr-sdk",
- "sha2 0.11.1",
  "thiserror 2.0.21",
  "tokio",
 ]

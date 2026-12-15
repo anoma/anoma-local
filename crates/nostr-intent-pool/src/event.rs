@@ -1,8 +1,10 @@
-//! The Nostr events of the pool. A submission event has no content: an `x` tag names the SHA-256 hash of its blob, and
-//! a NIP-40 tag its expiration. A NIP-09 deletion request of its author withdraws it.
+//! The Nostr events of the pool (contracts/formats.md, Nostr events). A submission event has no content: an `x` tag names
+//! the SHA-256 hash of its blob, a `v` tag the version of the blob, and a NIP-40 tag its expiration. A NIP-09 deletion
+//! request of its author withdraws it.
 
 use std::collections::BTreeSet;
 
+use anoma_intent_pool::SUBMISSION_VERSION;
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
 use nostr::filter::{Filter, SingleLetterTag};
 use nostr::key::{Keys, PublicKey};
@@ -15,16 +17,21 @@ pub const SUBMISSION_KIND: Kind = Kind::Custom(4_211);
 /// The tag of the blob hash, as Blossom and NIP-94 name it.
 const BLOB_HASH: &str = "x";
 
+/// The tag of the version of the blob.
+const VERSION: &str = "v";
+
 /// The tag of the kinds that a deletion request withdraws.
 const KIND: &str = "k";
 
 pub(crate) fn submission(
     keys: &Keys,
     blob_hash: [u8; 32],
+    version: u8,
     expiration: Timestamp,
 ) -> Result<Event, nostr::error::Error> {
     EventBuilder::new(SUBMISSION_KIND, "")
         .tag(Tag::custom(BLOB_HASH, [hex::encode(blob_hash)]))
+        .tag(Tag::custom(VERSION, [version.to_string()]))
         .tag(Tag::expiration(expiration))
         .finalize(keys)
 }
@@ -39,43 +46,85 @@ pub(crate) fn deletion(keys: &Keys, id: EventId) -> Result<Event, nostr::error::
 
 /// The filters of the submission events and of the deletion requests that withdraw submission events.
 pub(crate) fn filters() -> [Filter; 2] {
+    [Filter::new().kind(SUBMISSION_KIND), deletions_filter()]
+}
+
+/// The filters of one submission event of the author, and of the deletion requests of the author.
+pub(crate) fn filters_of(id: EventId, author: PublicKey) -> [Filter; 2] {
     [
-        Filter::new().kind(SUBMISSION_KIND),
-        Filter::new().kind(Kind::EventDeletion).custom_tag(
-            SingleLetterTag::LOWERCASE_K,
-            SUBMISSION_KIND.as_u16().to_string(),
-        ),
+        Filter::new().kind(SUBMISSION_KIND).id(id).author(author),
+        deletions_filter().author(author),
     ]
 }
 
-/// The submission events that are not expired at `now` and that no deletion request of their author names, oldest
-/// first.
-pub(crate) fn live(events: impl IntoIterator<Item = Event>, now: Timestamp) -> Vec<Event> {
-    let (submissions, deletions): (Vec<Event>, Vec<Event>) = events
-        .into_iter()
-        .partition(|event| event.kind == SUBMISSION_KIND);
-    let deleted: BTreeSet<(PublicKey, EventId)> = deletions
-        .iter()
-        .filter(|deletion| deletion.kind == Kind::EventDeletion)
-        .flat_map(|deletion| deletion.tags.event_ids().map(|id| (deletion.pubkey, id)))
-        .collect();
-    let mut live: Vec<Event> = submissions
+/// The submission events of version 1 that are not expired at `now` and that no deletion request of their author names,
+/// oldest first, with their expirations.
+pub(crate) fn live(
+    events: impl IntoIterator<Item = Event>,
+    now: Timestamp,
+) -> Vec<(Event, Timestamp)> {
+    let (submissions, deleted) = split(events);
+    let mut live: Vec<(Event, Timestamp)> = submissions
         .into_iter()
         .filter(|submission| {
-            !submission.is_expired_at(now) && !deleted.contains(&(submission.pubkey, submission.id))
+            version(submission) == Some(SUBMISSION_VERSION)
+                && !deleted.contains(&(submission.pubkey, submission.id))
+        })
+        .filter_map(|submission| {
+            let expiration = submission.tags.expiration()?;
+            (now <= expiration).then_some((submission, expiration))
         })
         .collect();
-    live.sort_by_key(|submission| (submission.created_at, submission.id));
+    live.sort_by_key(|(submission, _)| (submission.created_at, submission.id));
     live
+}
+
+/// The submission event that no deletion request of its author names, if the events hold it.
+pub(crate) fn not_withdrawn(events: impl IntoIterator<Item = Event>, id: EventId) -> Option<Event> {
+    let (submissions, deleted) = split(events);
+    submissions
+        .into_iter()
+        .find(|submission| submission.id == id && !deleted.contains(&(submission.pubkey, id)))
 }
 
 /// The blob hash of a submission event, if it has one `x` tag with 64 hexadecimal digits.
 pub(crate) fn blob_hash(submission: &Event) -> Option<[u8; 32]> {
-    let mut tags = submission.tags.iter().filter(|tag| tag.kind() == BLOB_HASH);
-    let (Some(tag), None) = (tags.next(), tags.next()) else {
-        return None;
-    };
+    let tag = single(submission, BLOB_HASH)?;
     let mut hash = [0; 32];
     hex::decode_to_slice(tag.content()?, &mut hash).ok()?;
     Some(hash)
+}
+
+fn deletions_filter() -> Filter {
+    Filter::new().kind(Kind::EventDeletion).custom_tag(
+        SingleLetterTag::LOWERCASE_K,
+        SUBMISSION_KIND.as_u16().to_string(),
+    )
+}
+
+/// The submission events, and the pairs of author and event id that a deletion request of the author names.
+fn split(events: impl IntoIterator<Item = Event>) -> (Vec<Event>, BTreeSet<(PublicKey, EventId)>) {
+    let (submissions, deletions): (Vec<Event>, Vec<Event>) = events
+        .into_iter()
+        .partition(|event| event.kind == SUBMISSION_KIND);
+    let deleted = deletions
+        .iter()
+        .filter(|deletion| deletion.kind == Kind::EventDeletion)
+        .flat_map(|deletion| deletion.tags.event_ids().map(|id| (deletion.pubkey, id)))
+        .collect();
+    (submissions, deleted)
+}
+
+/// The version that the one `v` tag of a submission event names.
+fn version(submission: &Event) -> Option<u8> {
+    single(submission, VERSION)?.content()?.parse().ok()
+}
+
+/// The tag of the kind, if the event has exactly one.
+fn single<'event>(event: &'event Event, kind: &str) -> Option<&'event Tag> {
+    let mut tags = event.tags.iter().filter(|tag| tag.kind() == kind);
+    match (tags.next(), tags.next()) {
+        (Some(tag), None) => Some(tag),
+        _ => None,
+    }
 }

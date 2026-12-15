@@ -11,9 +11,8 @@ use anoma_arm::Fr;
 use anoma_arm::field::from_bytes;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys, GrumpkinSecretKeys};
-use anoma_intent_pool::{IntentPool, PooledSubmission};
+use anoma_intent_pool::{IntentPool, PooledSubmission, Receipt, Submission};
 use anoma_nostr_intent_pool::NostrIntentPool;
-use anoma_prover::action::ProvedAction;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
@@ -109,9 +108,16 @@ impl IntentPool for CliPool {
     type SubmissionId = PoolId;
     type Error = PartError;
 
-    async fn submit(&mut self, actions: Vec<ProvedAction>) -> Result<PoolId, PartError> {
+    fn lifetime(&self) -> Duration {
         match self {
-            Self::Nostr(pool) => Ok(pool.submit(actions).await?),
+            Self::Nostr(pool) => pool.lifetime(),
+            Self::None => Duration::ZERO,
+        }
+    }
+
+    async fn submit(&mut self, submission: &Submission) -> Result<Receipt<PoolId>, PartError> {
+        match self {
+            Self::Nostr(pool) => Ok(pool.submit(submission).await?),
             Self::None => Err(PartError::Missing("--pool-relay")),
         }
     }
@@ -123,9 +129,9 @@ impl IntentPool for CliPool {
         }
     }
 
-    async fn remove(&mut self, id: PoolId) -> Result<(), PartError> {
+    async fn withdraw(&mut self, receipt: &Receipt<PoolId>) -> Result<(), PartError> {
         match self {
-            Self::Nostr(pool) => Ok(pool.remove(id).await?),
+            Self::Nostr(pool) => Ok(pool.withdraw(receipt).await?),
             Self::None => Ok(()),
         }
     }

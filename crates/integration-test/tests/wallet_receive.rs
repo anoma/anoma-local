@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use alloy::providers::Provider;
 use anoma_arm::Fr;
@@ -46,6 +47,9 @@ const TRANSFERRED: u128 = 6;
 
 /// The tokens that the sender leaves for the solver.
 const FEE: u128 = 1;
+
+/// The lifetime of the pool, longer than the test.
+const POOL_LIFETIME: Duration = Duration::from_secs(3600);
 
 type RpcWallet = Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
 
@@ -206,7 +210,7 @@ async fn wallet(
     let parts = WalletParts {
         key_states: RpcKeyStateReader::new(chain.provider(), 0, BLOCK_RANGE),
         chain: RpcChainReader::new(chain.provider(), *chain.verifier.address(), BLOCK_RANGE),
-        pool: MemoryIntentPool::default(),
+        pool: MemoryIntentPool::new(POOL_LIFETIME),
         prover: Arc::new(SharedCliProver(fixtures::circuit_prover())),
         home: chain.home,
         deployment: Deployment {

@@ -4,6 +4,7 @@
 #![allow(dead_code, reason = "each test file uses a part of the helpers")]
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use alloy::primitives::address;
 use anoma_arm::Fr;
@@ -30,6 +31,9 @@ pub const DEPLOYMENT: Deployment = Deployment {
     },
     deployment_block: 0,
 };
+
+/// The lifetime of the pool, longer than each test.
+pub const POOL_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// The logic ref of the token logic, as the key hash that `RecordingProver` gives.
 pub fn token_logic_ref() -> Fr {
@@ -100,7 +104,7 @@ pub fn parts(prover: Arc<RecordingProver>, solver: GrumpkinPublicKeys) -> Parts 
     WalletParts {
         key_states: MemoryKeyStateReader::new(HOME.chain_id),
         chain: MemoryChainReader::new(DEPLOYMENT.verifier.chain_id),
-        pool: MemoryIntentPool::default(),
+        pool: MemoryIntentPool::new(POOL_LIFETIME),
         prover,
         home: HOME,
         deployment: DEPLOYMENT,

@@ -1,79 +1,108 @@
-use anoma_arm::action::{Action, ResourceInstance};
-use anoma_arm::app_data::AppData;
-use anoma_arm::{Fr, Point};
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, PooledSubmission};
-use anoma_prover::action::{LogicProof, ProvedAction};
-use anoma_prover::circuit_prover::Proof;
+//! The contract tests of `IntentPool` for the memory pool, with a clock that the tests move.
 
-/// An action with the nullifier `nullifier` and empty proofs: the pool checks no proof.
-fn action(nullifier: u64) -> ProvedAction {
-    let resource = |is_consumed, tag: u64, logic_ref: u64| ResourceInstance {
-        is_consumed,
-        tag: Fr::from(tag),
-        logic_ref: Fr::from(logic_ref),
-        commitment_tree_root: Fr::from(0u64),
-        app_data: AppData::default(),
-    };
-    ProvedAction {
-        action: Action {
-            resources: vec![resource(true, nullifier, 2), resource(false, 3, 4)],
-        },
-        delta: Point::default(),
-        compliance_proof: Proof::default(),
-        logic_proofs: vec![LogicProof::default(); 2],
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anoma_intent_pool::testing::{self, Pools, SuiteError, action};
+use anoma_intent_pool::{IntentPool, ManualClock, MemoryIntentPool, Submission};
+
+/// The time at the start of each test, in Unix seconds.
+const START: u64 = 1_796_100_000;
+
+/// Memory pools that read one manual clock.
+struct MemoryPools {
+    clock: ManualClock,
+}
+
+impl Pools for MemoryPools {
+    type Pool = MemoryIntentPool;
+
+    async fn pool(&mut self, lifetime: Duration) -> Result<MemoryIntentPool, SuiteError> {
+        Ok(MemoryIntentPool::with_clock(lifetime, self.clock.clone()))
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    async fn pass(&mut self, duration: Duration) {
+        self.clock.advance(duration);
+    }
+}
+
+fn pools() -> MemoryPools {
+    MemoryPools {
+        clock: ManualClock::new(START),
     }
 }
 
 #[tokio::test]
-async fn submissions_gives_the_submissions_in_the_order_of_submission() -> anyhow::Result<()> {
-    let mut pool = MemoryIntentPool::default();
-    let first = pool.submit(vec![action(1)]).await?;
-    let second = pool.submit(vec![action(2), action(3)]).await?;
+async fn submit_gives_a_receipt_that_expires_after_the_lifetime() -> Result<(), SuiteError> {
+    testing::submit_gives_a_receipt_that_expires_after_the_lifetime(&mut pools()).await
+}
 
-    let submissions = pool.submissions().await?;
+#[tokio::test]
+async fn submit_gives_each_submission_another_withdrawal_token() -> Result<(), SuiteError> {
+    testing::submit_gives_each_submission_another_withdrawal_token(&mut pools()).await
+}
 
-    assert_eq!(
-        submissions,
-        [
-            PooledSubmission {
-                id: first,
-                actions: vec![action(1)],
-            },
-            PooledSubmission {
-                id: second,
-                actions: vec![action(2), action(3)],
-            },
-        ]
+#[tokio::test]
+async fn submissions_gives_each_submitted_blob_back_once() -> Result<(), SuiteError> {
+    testing::submissions_gives_each_submitted_blob_back_once(&mut pools()).await
+}
+
+#[tokio::test]
+async fn submissions_leaves_out_a_submission_after_its_expiry() -> Result<(), SuiteError> {
+    testing::submissions_leaves_out_a_submission_after_its_expiry(&mut pools()).await
+}
+
+#[tokio::test]
+async fn submissions_leaves_out_a_blob_with_another_version() -> Result<(), SuiteError> {
+    testing::submissions_leaves_out_a_blob_with_another_version(&mut pools()).await
+}
+
+#[tokio::test]
+async fn withdraw_drops_the_submission_and_a_second_withdraw_does_nothing() -> Result<(), SuiteError>
+{
+    testing::withdraw_drops_the_submission_and_a_second_withdraw_does_nothing(&mut pools()).await
+}
+
+#[tokio::test]
+async fn withdraw_with_a_receipt_of_another_pool_does_nothing() -> Result<(), SuiteError> {
+    testing::withdraw_with_a_receipt_of_another_pool_does_nothing(&mut pools()).await
+}
+
+#[tokio::test]
+async fn submissions_lists_a_submission_at_its_expiry() -> Result<(), SuiteError> {
+    let clock = ManualClock::new(START);
+    let lifetime = Duration::from_secs(60);
+    let mut pool = MemoryIntentPool::with_clock(lifetime, clock.clone());
+    let receipt = pool.submit(&Submission::new(vec![action(0)])).await?;
+
+    clock.advance(lifetime);
+
+    assert_eq!(clock.now(), receipt.expires_at, "the time is the expiry");
+    assert_eq!(pool.submissions().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_reads_the_system_clock() -> Result<(), SuiteError> {
+    let lifetime = Duration::from_secs(60);
+    let mut pool = MemoryIntentPool::new(lifetime);
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|time| time.as_secs())
+    };
+
+    let before = now()?;
+    let receipt = pool.submit(&Submission::new(vec![action(0)])).await?;
+    let after = now()?;
+
+    assert!(
+        (before + lifetime.as_secs()..=after + lifetime.as_secs()).contains(&receipt.expires_at),
+        "the receipt expires at {}, and the pool took the submission between {before} and {after}",
+        receipt.expires_at
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn remove_removes_only_the_submission_with_the_id() -> anyhow::Result<()> {
-    let mut pool = MemoryIntentPool::default();
-    let removed = pool.submit(vec![action(1)]).await?;
-    let kept = pool.submit(vec![action(2)]).await?;
-
-    pool.remove(removed).await?;
-
-    let ids: Vec<_> = pool
-        .submissions()
-        .await?
-        .iter()
-        .map(|submission| submission.id)
-        .collect();
-    assert_eq!(ids, [kept]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn submit_gives_a_new_id_to_a_copy_of_a_submission() -> anyhow::Result<()> {
-    let mut pool = MemoryIntentPool::default();
-    let original = pool.submit(vec![action(1)]).await?;
-    pool.remove(original).await?;
-
-    let copy = pool.submit(vec![action(1)]).await?;
-
-    assert_ne!(copy, original);
     Ok(())
 }

@@ -1,4 +1,5 @@
-//! The pool against a relay and a Blossom server in this process.
+//! The pool against a relay and a Blossom server in this process: the contract tests of `IntentPool`, and the events
+//! and the blobs of the Nostr pool.
 
 mod common;
 
@@ -6,134 +7,246 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anoma_integration_test::pool::{RELAY_EVENT_LIMIT, blossom, false_blossom, relay};
-use anoma_intent_pool::testing::action;
-use anoma_intent_pool::{IntentPool, Submission};
+use anoma_intent_pool::testing::{self, Pools, SuiteError, action};
+use anoma_intent_pool::{IntentPool, Receipt, SUBMISSION_VERSION, Submission, WithdrawalToken};
 use anoma_nostr_intent_pool::{NostrIntentPool, SUBMISSION_KIND};
 use blossom_rs::{BlossomClient, Signer};
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
 use nostr::filter::Filter;
-use nostr::key::Keys;
+use nostr::key::{Keys, SecretKey};
 use nostr::nips::nip09::EventDeletionRequest;
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
-use sha2::{Digest, Sha256};
+use nostr_sdk::local_relay::LocalRelay;
+
+/// Nostr pools, each on a relay and a Blossom server of its own, that read the system clock.
+#[derive(Default)]
+struct NostrPools {
+    relays: Vec<LocalRelay>,
+}
+
+impl Pools for NostrPools {
+    type Pool = NostrIntentPool;
+
+    async fn pool(&mut self, lifetime: Duration) -> Result<NostrIntentPool, SuiteError> {
+        let relay = relay().await?;
+        let pool =
+            NostrIntentPool::connect(&[relay.url().await], blossom().await?, lifetime).await?;
+        self.relays.push(relay);
+        Ok(pool)
+    }
+
+    fn now(&self) -> u64 {
+        Timestamp::now().as_secs()
+    }
+
+    async fn pass(&mut self, duration: Duration) {
+        tokio::time::sleep(duration).await;
+    }
+}
 
 #[tokio::test]
-async fn submissions_lists_the_submissions_with_their_actions() -> anyhow::Result<()> {
+async fn submit_gives_a_receipt_that_expires_after_the_lifetime() -> Result<(), SuiteError> {
+    testing::submit_gives_a_receipt_that_expires_after_the_lifetime(&mut NostrPools::default())
+        .await
+}
+
+#[tokio::test]
+async fn submit_gives_each_submission_another_withdrawal_token() -> Result<(), SuiteError> {
+    testing::submit_gives_each_submission_another_withdrawal_token(&mut NostrPools::default()).await
+}
+
+#[tokio::test]
+async fn submissions_gives_each_submitted_blob_back_once() -> Result<(), SuiteError> {
+    testing::submissions_gives_each_submitted_blob_back_once(&mut NostrPools::default()).await
+}
+
+#[tokio::test]
+async fn submissions_leaves_out_a_submission_after_its_expiry() -> Result<(), SuiteError> {
+    testing::submissions_leaves_out_a_submission_after_its_expiry(&mut NostrPools::default()).await
+}
+
+#[tokio::test]
+async fn submissions_leaves_out_a_blob_with_another_version() -> Result<(), SuiteError> {
+    testing::submissions_leaves_out_a_blob_with_another_version(&mut NostrPools::default()).await
+}
+
+#[tokio::test]
+async fn withdraw_drops_the_submission_and_a_second_withdraw_does_nothing() -> Result<(), SuiteError>
+{
+    testing::withdraw_drops_the_submission_and_a_second_withdraw_does_nothing(
+        &mut NostrPools::default(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn withdraw_with_a_receipt_of_another_pool_does_nothing() -> Result<(), SuiteError> {
+    testing::withdraw_with_a_receipt_of_another_pool_does_nothing(&mut NostrPools::default()).await
+}
+
+#[tokio::test]
+async fn submissions_lists_the_submissions_that_another_pool_put_on_the_relays()
+-> anyhow::Result<()> {
     let relay = relay().await?;
     let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
     let solver = common::pool(&relay, &blossom).await?;
-    let actions = [vec![action(0)], vec![action(1), action(2)]];
-    let base64_length = Submission::new(actions[0].clone())
-        .to_blob()
-        .len()
-        .div_ceil(3)
-        * 4;
+    let submissions = [
+        Submission::new(vec![action(0)]),
+        Submission::new(vec![action(1), action(2)]),
+    ];
+    let base64_length = submissions[0].to_blob().len().div_ceil(3) * 4;
     assert!(
         base64_length > RELAY_EVENT_LIMIT,
         "one action in base64 is larger than the relay takes in an event"
     );
 
     let mut submitted = BTreeMap::new();
-    for submission in &actions {
-        submitted.insert(party.submit(submission.clone()).await?, submission.clone());
+    for submission in &submissions {
+        submitted.insert(party.submit(submission).await?.id, submission.clone());
     }
 
     let listed: BTreeMap<_, _> = solver
         .submissions()
         .await?
         .into_iter()
-        .map(|submission| (submission.id, submission.actions))
+        .map(|pooled| (pooled.id, pooled.submission))
         .collect();
     assert_eq!(listed, submitted);
     Ok(())
 }
 
 #[tokio::test]
-async fn submit_signs_each_submission_with_a_new_key_and_names_only_the_blob_hash()
+async fn submit_signs_each_submission_with_the_key_of_its_token_and_tags_only_the_blob()
 -> anyhow::Result<()> {
     let relay = relay().await?;
     let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
-    let actions = vec![action(0)];
-
-    let ids = [
-        party.submit(actions.clone()).await?,
-        party.submit(actions.clone()).await?,
-    ];
+    let submission = Submission::new(vec![action(0)]);
+    let receipts: BTreeMap<EventId, Receipt<EventId>> = [
+        party.submit(&submission).await?,
+        party.submit(&submission).await?,
+    ]
+    .into_iter()
+    .map(|receipt| (receipt.id, receipt))
+    .collect();
 
     let events = client(&relay)
         .await?
         .fetch_events(Filter::new().kind(SUBMISSION_KIND))
         .await?;
-    assert_eq!(
-        events.iter().map(|event| event.id).collect::<BTreeSet<_>>(),
-        BTreeSet::from(ids)
-    );
+
+    assert_eq!(events.len(), receipts.len());
     let authors: BTreeSet<_> = events.iter().map(|event| event.pubkey).collect();
-    assert_eq!(authors.len(), ids.len(), "no two submissions share a key");
-    let blob_hash = hex::encode(Sha256::digest(Submission::new(actions.clone()).to_blob()));
+    assert_eq!(
+        authors.len(),
+        receipts.len(),
+        "no two submissions share a key"
+    );
+    let blob_hash = hex::encode(submission.blob_hash());
+    let version = SUBMISSION_VERSION.to_string();
     for event in &events {
-        assert_eq!(event.content, "");
-        let tags: Vec<&str> = event.tags.iter().map(Tag::kind).collect();
-        assert_eq!(tags, ["x", "expiration"]);
+        let receipt = &receipts[&event.id];
         assert_eq!(
-            event.tags.iter().next().and_then(Tag::content),
-            Some(blob_hash.as_str())
+            event.pubkey,
+            key(&receipt.withdrawal_token)?.public_key(),
+            "the withdrawal token is the key of the event"
+        );
+        assert_eq!(event.content, "");
+        let tags: Vec<(&str, Option<&str>)> = event
+            .tags
+            .iter()
+            .map(|tag| (tag.kind(), tag.content()))
+            .collect();
+        let expiration = receipt.expires_at.to_string();
+        assert_eq!(
+            tags,
+            [
+                ("x", Some(blob_hash.as_str())),
+                ("v", Some(version.as_str())),
+                ("expiration", Some(expiration.as_str())),
+            ]
         );
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn remove_withdraws_a_submission_of_this_pool_from_all_pools() -> anyhow::Result<()> {
+async fn withdraw_with_a_receipt_of_an_earlier_run_withdraws_from_all_pools_and_deletes_the_blob()
+-> anyhow::Result<()> {
     let relay = relay().await?;
     let blossom = blossom().await?;
-    let mut party = common::pool(&relay, &blossom).await?;
     let solver = common::pool(&relay, &blossom).await?;
-    let withdrawn_actions = vec![action(0)];
-    let withdrawn = party.submit(withdrawn_actions.clone()).await?;
-    let kept = party.submit(vec![action(1)]).await?;
+    let withdrawn_submission = Submission::new(vec![action(0)]);
+    let (withdrawn, kept) = {
+        let mut earlier_run = common::pool(&relay, &blossom).await?;
+        (
+            earlier_run.submit(&withdrawn_submission).await?,
+            earlier_run
+                .submit(&Submission::new(vec![action(1)]))
+                .await?,
+        )
+    };
     assert_eq!(
         listed(&solver).await?,
-        [withdrawn, kept].into(),
+        [withdrawn.id, kept.id].into(),
         "the solver lists both submissions"
     );
 
-    party.remove(withdrawn).await?;
+    common::pool(&relay, &blossom)
+        .await?
+        .withdraw(&withdrawn)
+        .await?;
 
-    assert_eq!(listed(&solver).await?, [kept].into());
-    assert_eq!(listed(&party).await?, [kept].into());
-    let blob_hash = hex::encode(Sha256::digest(
-        Submission::new(withdrawn_actions.clone()).to_blob(),
-    ));
-    let blob_store = BlossomClient::new(vec![blossom], Signer::generate());
+    assert_eq!(listed(&solver).await?, [kept.id].into());
     assert!(
-        !blob_store
-            .exists(&blob_hash)
-            .await
-            .map_err(anyhow::Error::msg)?,
+        !blob_exists(&blossom, &withdrawn_submission).await?,
         "the blob is deleted"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn remove_hides_a_submission_of_another_pool_from_this_pool_only() -> anyhow::Result<()> {
+async fn withdraw_with_a_token_that_is_not_the_key_of_the_submission_does_nothing()
+-> anyhow::Result<()> {
     let relay = relay().await?;
     let blossom = blossom().await?;
     let mut party = common::pool(&relay, &blossom).await?;
-    let mut solver = common::pool(&relay, &blossom).await?;
-    let id = party.submit(vec![action(0)]).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+    let forged = Receipt {
+        withdrawal_token: WithdrawalToken::from_bytes(
+            Keys::generate().secret_key().to_secret_bytes(),
+        ),
+        ..receipt.clone()
+    };
 
-    solver.remove(id).await?;
+    common::pool(&relay, &blossom)
+        .await?
+        .withdraw(&forged)
+        .await?;
 
-    assert_eq!(listed(&solver).await?, BTreeSet::new());
-    assert_eq!(
-        listed(&common::pool(&relay, &blossom).await?).await?,
-        [id].into()
-    );
+    assert_eq!(listed(&party).await?, [receipt.id].into());
+    assert!(blob_exists(&blossom, &submission).await?, "the blob stays");
+    Ok(())
+}
+
+#[tokio::test]
+async fn submissions_leaves_out_an_event_with_another_version_tag() -> anyhow::Result<()> {
+    let relay = relay().await?;
+    let blossom = blossom().await?;
+    let pool = common::pool(&relay, &blossom).await?;
+    let blob = Submission::new(vec![action(0)]).to_blob();
+    upload(&blossom, &blob).await?;
+    let current = submission(&Keys::generate(), &blob)?;
+    let other_version = submission_of_version(&Keys::generate(), &blob, SUBMISSION_VERSION + 1)?;
+
+    for event in [&current, &other_version] {
+        client(&relay).await?.send_event(event).await?;
+    }
+
+    assert_eq!(listed(&pool).await?, [current.id].into());
     Ok(())
 }
 
@@ -144,10 +257,7 @@ async fn submissions_skips_a_submission_that_a_deletion_request_on_another_relay
     let blossom = blossom().await?;
     let keys = Keys::generate();
     let blob = Submission::new(vec![action(0)]).to_blob();
-    BlossomClient::new(vec![blossom.clone()], Signer::generate())
-        .upload(&blob, "application/octet-stream")
-        .await
-        .map_err(anyhow::Error::msg)?;
+    upload(&blossom, &blob).await?;
     let submission = submission(&keys, &blob)?;
     for relay in [&keeping, &deleting] {
         client(relay).await?.send_event(&submission).await?;
@@ -185,7 +295,7 @@ async fn submissions_ignores_a_deletion_request_of_another_key() -> anyhow::Resu
     let (holding, other) = (relay().await?, relay().await?);
     let blossom = blossom().await?;
     let mut party = common::pool(&holding, &blossom).await?;
-    let id = party.submit(vec![action(0)]).await?;
+    let id = party.submit(&Submission::new(vec![action(0)])).await?.id;
     let relays = [holding.url().await, other.url().await];
     let solver = NostrIntentPool::connect(&relays, blossom, common::LIFETIME).await?;
 
@@ -204,26 +314,6 @@ async fn submissions_ignores_a_deletion_request_of_another_key() -> anyhow::Resu
         "a relay of the solver holds the deletion request"
     );
     assert_eq!(listed(&solver).await?, [id].into());
-    Ok(())
-}
-
-#[tokio::test]
-async fn submissions_skips_an_expired_submission() -> anyhow::Result<()> {
-    let relay = relay().await?;
-    let blossom = blossom().await?;
-    let lifetime = Duration::from_secs(1);
-    let mut party = NostrIntentPool::connect(&[relay.url().await], blossom, lifetime).await?;
-    let id = party.submit(vec![action(0)]).await?;
-    assert_eq!(
-        listed(&party).await?,
-        [id].into(),
-        "the pool lists the submission before it expires"
-    );
-
-    // The expiration of the submission is in whole seconds, so it passes within two lifetimes.
-    tokio::time::sleep(2 * lifetime).await;
-
-    assert_eq!(listed(&party).await?, BTreeSet::new());
     Ok(())
 }
 
@@ -254,8 +344,16 @@ async fn submissions_skips_a_submission_whose_blob_does_not_have_its_hash() -> a
 
 /// A submission event of the keys that names the blob, as the pool publishes it.
 fn submission(keys: &Keys, blob: &[u8]) -> anyhow::Result<Event> {
+    submission_of_version(keys, blob, SUBMISSION_VERSION)
+}
+
+/// A submission event of the keys that names the blob, with the version in its `v` tag.
+fn submission_of_version(keys: &Keys, blob: &[u8], version: u8) -> anyhow::Result<Event> {
+    let submission =
+        Submission::from_blob(blob).ok_or_else(|| anyhow::anyhow!("the blob does not decode"))?;
     Ok(EventBuilder::new(SUBMISSION_KIND, "")
-        .tag(Tag::custom("x", [hex::encode(Sha256::digest(blob))]))
+        .tag(Tag::custom("x", [hex::encode(submission.blob_hash())]))
+        .tag(Tag::custom("v", [version.to_string()]))
         .tag(Tag::expiration(Timestamp::now() + common::LIFETIME))
         .finalize(keys)?)
 }
@@ -269,8 +367,28 @@ fn deletion(keys: &Keys, id: EventId) -> anyhow::Result<Event> {
         .finalize(keys)?)
 }
 
+/// The Nostr key of a withdrawal token.
+fn key(token: &WithdrawalToken) -> anyhow::Result<Keys> {
+    Ok(Keys::new(SecretKey::from_slice(token.as_bytes())?))
+}
+
+async fn upload(blossom: &str, blob: &[u8]) -> anyhow::Result<()> {
+    BlossomClient::new(vec![blossom.to_owned()], Signer::generate())
+        .upload(blob, "application/octet-stream")
+        .await
+        .map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+async fn blob_exists(blossom: &str, submission: &Submission) -> anyhow::Result<bool> {
+    BlossomClient::new(vec![blossom.to_owned()], Signer::generate())
+        .exists(&hex::encode(submission.blob_hash()))
+        .await
+        .map_err(anyhow::Error::msg)
+}
+
 /// A client of the relay with no key of its own.
-async fn client(relay: &nostr_sdk::local_relay::LocalRelay) -> anyhow::Result<Client> {
+async fn client(relay: &LocalRelay) -> anyhow::Result<Client> {
     let client = Client::default();
     client.add_relay(relay.url().await).await?;
     client.connect().and_wait(Duration::from_secs(10)).await;
