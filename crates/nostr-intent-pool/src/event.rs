@@ -1,10 +1,11 @@
 //! The Nostr events of the pool (contracts/formats.md, Nostr events). A submission event has no content: an `x` tag names
 //! the SHA-256 hash of its blob, a `v` tag the version of the blob, and a NIP-40 tag its expiration. A NIP-09 deletion
-//! request of its author withdraws it.
+//! request of its author withdraws it. An announcement event holds the JSON of the announcement, with a `d` tag of its
+//! identifier, a `v` tag of its version and a NIP-40 tag.
 
 use std::collections::BTreeSet;
 
-use anoma_intent_pool::SUBMISSION_VERSION;
+use anoma_intent_pool::{SUBMISSION_VERSION, SolverAnnouncement};
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
 use nostr::filter::{Filter, SingleLetterTag};
 use nostr::key::{Keys, PublicKey};
@@ -14,10 +15,14 @@ use nostr::types::Timestamp;
 /// The kind of a submission event. It is a regular kind, so a relay keeps each event, and no NIP assigns it.
 pub const SUBMISSION_KIND: Kind = Kind::Custom(4_211);
 
+/// The kind of an announcement event. It is an addressable kind, so a relay keeps the latest event of each key and `d`
+/// tag.
+pub const ANNOUNCEMENT_KIND: Kind = Kind::Custom(34_211);
+
 /// The tag of the blob hash, as Blossom and NIP-94 name it.
 const BLOB_HASH: &str = "x";
 
-/// The tag of the version of the blob.
+/// The tag of the version of the blob or of the announcement.
 const VERSION: &str = "v";
 
 /// The tag of the kinds that a deletion request withdraws.
@@ -32,6 +37,18 @@ pub(crate) fn submission(
     EventBuilder::new(SUBMISSION_KIND, "")
         .tag(Tag::custom(BLOB_HASH, [hex::encode(blob_hash)]))
         .tag(Tag::custom(VERSION, [version.to_string()]))
+        .tag(Tag::expiration(expiration))
+        .finalize(keys)
+}
+
+pub(crate) fn announcement(
+    keys: &Keys,
+    announcement: &SolverAnnouncement,
+    expiration: Timestamp,
+) -> Result<Event, nostr::error::Error> {
+    EventBuilder::new(ANNOUNCEMENT_KIND, announcement.to_json())
+        .tag(Tag::identifier(&announcement.identifier))
+        .tag(Tag::custom(VERSION, [announcement.version.to_string()]))
         .tag(Tag::expiration(expiration))
         .finalize(keys)
 }
@@ -77,6 +94,33 @@ pub(crate) fn live(
         .collect();
     live.sort_by_key(|(submission, _)| (submission.created_at, submission.id));
     live
+}
+
+/// The announcements of the events that are not expired at `now`, whose content is an announcement of version 1, and
+/// whose `d` tag is its identifier, oldest first.
+pub(crate) fn announcements(
+    events: impl IntoIterator<Item = Event>,
+    now: Timestamp,
+) -> Vec<SolverAnnouncement> {
+    let mut events: Vec<Event> = events
+        .into_iter()
+        .filter(|event| {
+            event.kind == ANNOUNCEMENT_KIND
+                && event
+                    .tags
+                    .expiration()
+                    .is_some_and(|expiration| now <= expiration)
+        })
+        .collect();
+    events.sort_by_key(|event| (event.created_at, event.id));
+    events
+        .into_iter()
+        .filter_map(|event| {
+            let announcement = SolverAnnouncement::from_json(&event.content).ok()?;
+            (event.tags.identifier().as_deref() == Some(announcement.identifier.as_str()))
+                .then_some(announcement)
+        })
+        .collect()
 }
 
 /// The submission event that no deletion request of its author names, if the events hold it.

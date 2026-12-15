@@ -7,14 +7,19 @@ use std::future::Future;
 use std::slice;
 use std::time::Duration;
 
+use alloy_primitives::{Address, FixedBytes};
 use anoma_arm::action::{Action, ResourceInstance};
 use anoma_arm::app_data::{AppData, Blob, DeletionCriterion};
 use anoma_arm::{Fr, Point};
+use anoma_discovery::GrumpkinSecretKeys;
 use anoma_prover::action::{LogicProof, ProvedAction};
 use anoma_prover::circuit_prover::{Proof, VerificationKey};
 use ark_ec::AffineRepr;
 
-use crate::{IntentPool, SUBMISSION_VERSION, Submission};
+use crate::{
+    ANNOUNCEMENT_VERSION, IntentPool, MinimumFee, SUBMISSION_VERSION, SolverAnnouncement,
+    Submission, SubmissionType,
+};
 
 /// The error of a contract test: an error of the pool under test.
 pub type SuiteError = Box<dyn std::error::Error + Send + Sync>;
@@ -167,6 +172,61 @@ pub async fn withdraw_with_a_receipt_of_another_pool_does_nothing<P: Pools>(
     assert_eq!(ids(&pool).await?, [receipt.id]);
     assert_eq!(ids(&other).await?, [own.id]);
     Ok(())
+}
+
+pub async fn announcements_gives_an_announcement_back<P: Pools>(
+    pools: &mut P,
+) -> Result<(), SuiteError> {
+    let mut pool = pools.pool(LIFETIME).await?;
+    let announcement = announcement(1);
+
+    pool.announce(&announcement).await?;
+
+    assert_eq!(pool.announcements().await?, [announcement]);
+    Ok(())
+}
+
+pub async fn announcements_leaves_out_an_announcement_after_the_lifetime<P: Pools>(
+    pools: &mut P,
+) -> Result<(), SuiteError> {
+    let mut pool = pools.pool(SHORT_LIFETIME).await?;
+    pool.announce(&announcement(1)).await?;
+    assert_eq!(
+        pool.announcements().await?.len(),
+        1,
+        "the pool lists the announcement before the end of its lifetime"
+    );
+
+    // The end of the lifetime is in whole seconds, so it passes within one more second.
+    pools.pass(SHORT_LIFETIME + Duration::from_secs(1)).await;
+
+    assert_eq!(pool.announcements().await?, []);
+    Ok(())
+}
+
+/// An announcement of a solver with new payload keys. The pool checks no signature, so the signatures are not valid.
+pub fn announcement(sequence_number: u64) -> SolverAnnouncement {
+    let logic_ref = Fr::from(1);
+    SolverAnnouncement {
+        version: ANNOUNCEMENT_VERSION,
+        identifier: "anoma:1:eip155:31337:0x70997970C51812dc3A010C7d01b50e0d17dc79C8".into(),
+        key_event_sequence_number: 0,
+        payload_keys: GrumpkinSecretKeys::random().public_keys(),
+        settlement_chain: 31_337,
+        verifier: Address::repeat_byte(0x11),
+        submitter: Address::repeat_byte(0x22),
+        logic_refs: vec![logic_ref],
+        minimum_fees: vec![MinimumFee {
+            submission_type: SubmissionType::Intent,
+            logic_ref,
+            label_ref: Fr::from(2),
+            quantity: 0,
+        }],
+        sequence_number,
+        created_at: 1_796_100_000,
+        owner_signature: FixedBytes::repeat_byte(0x33),
+        submitter_signature: FixedBytes::repeat_byte(0x44),
+    }
 }
 
 /// A submission of one action.

@@ -11,7 +11,7 @@ use anoma_arm::Fr;
 use anoma_arm::field::from_bytes;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys, GrumpkinSecretKeys};
-use anoma_intent_pool::{IntentPool, PooledSubmission, Receipt, Submission};
+use anoma_intent_pool::{IntentPool, PooledSubmission, Receipt, SolverAnnouncement, Submission};
 use anoma_nostr_intent_pool::NostrIntentPool;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
@@ -133,6 +133,20 @@ impl IntentPool for CliPool {
         match self {
             Self::Nostr(pool) => Ok(pool.withdraw(receipt).await?),
             Self::None => Ok(()),
+        }
+    }
+
+    async fn announce(&mut self, announcement: &SolverAnnouncement) -> Result<(), PartError> {
+        match self {
+            Self::Nostr(pool) => Ok(pool.announce(announcement).await?),
+            Self::None => Err(PartError::Missing("--pool-relay")),
+        }
+    }
+
+    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, PartError> {
+        match self {
+            Self::Nostr(pool) => Ok(pool.announcements().await?),
+            Self::None => Ok(Vec::new()),
         }
     }
 }

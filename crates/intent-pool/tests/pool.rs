@@ -72,6 +72,32 @@ async fn withdraw_with_a_receipt_of_another_pool_does_nothing() -> Result<(), Su
 }
 
 #[tokio::test]
+async fn announcements_gives_an_announcement_back() -> Result<(), SuiteError> {
+    testing::announcements_gives_an_announcement_back(&mut pools()).await
+}
+
+#[tokio::test]
+async fn announcements_leaves_out_an_announcement_after_the_lifetime() -> Result<(), SuiteError> {
+    testing::announcements_leaves_out_an_announcement_after_the_lifetime(&mut pools()).await
+}
+
+#[tokio::test]
+async fn announce_replaces_the_earlier_announcement_of_the_identifier() -> Result<(), SuiteError> {
+    let mut pool = MemoryIntentPool::new(Duration::from_secs(60));
+    let (earlier, later) = (testing::announcement(1), testing::announcement(2));
+    assert_eq!(
+        earlier.identifier, later.identifier,
+        "both announcements are of one identifier"
+    );
+
+    pool.announce(&earlier).await?;
+    pool.announce(&later).await?;
+
+    assert_eq!(pool.announcements().await?, [later]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn submissions_lists_a_submission_at_its_expiry() -> Result<(), SuiteError> {
     let clock = ManualClock::new(START);
     let lifetime = Duration::from_secs(60);

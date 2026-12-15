@@ -31,12 +31,12 @@ pub struct PooledSubmission<Id> {
     pub expires_at: u64,
 }
 
-/// Holds the submissions of the creators for the solvers, for the lifetime of the pool.
+/// Holds the submissions of the creators and the announcements of the solvers, for the lifetime of the pool.
 pub trait IntentPool {
     type SubmissionId: Clone + Ord + Debug + Send;
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// How long the pool keeps a submission.
+    /// How long the pool keeps a submission or an announcement.
     fn lifetime(&self) -> Duration;
 
     /// Puts a submission in the pool. The receipt holds the withdrawal token, a secret of the creator.
@@ -56,4 +56,15 @@ pub trait IntentPool {
         &mut self,
         receipt: &Receipt<Self::SubmissionId>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Puts an announcement in the pool, in place of the earlier ones of the same identifier where the transport can.
+    fn announce(
+        &mut self,
+        announcement: &SolverAnnouncement,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// The live announcements as the pool has them, with no check of their signatures.
+    fn announcements(
+        &self,
+    ) -> impl Future<Output = Result<Vec<SolverAnnouncement>, Self::Error>> + Send;
 }

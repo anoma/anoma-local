@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rand_core::{OsRng, RngCore};
 use zeroize::Zeroize;
 
-use crate::{IntentPool, PooledSubmission, Receipt, Submission, WithdrawalToken};
+use crate::{
+    IntentPool, PooledSubmission, Receipt, SolverAnnouncement, Submission, WithdrawalToken,
+};
 
 /// The locator in each receipt of a memory pool. Two memory pools tell their receipts apart by the withdrawal token.
 const LOCATOR: &str = "memory";
@@ -18,13 +20,16 @@ const LOCATOR: &str = "memory";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MemorySubmissionId(u64);
 
-/// A pool that keeps the blob of each submission until the end of its pool lifetime, or until its withdrawal.
+/// A pool that keeps the blob of each submission until the end of its pool lifetime, or until its withdrawal, and the
+/// latest announcement of each identifier until the end of its pool lifetime.
 #[derive(Clone, Debug)]
 pub struct MemoryIntentPool {
     lifetime: Duration,
     clock: Clock,
     submissions: BTreeMap<MemorySubmissionId, Stored>,
     next_id: u64,
+    /// The latest announcement of each identifier, with the end of its pool lifetime.
+    announcements: BTreeMap<String, (SolverAnnouncement, u64)>,
 }
 
 /// A Unix time in seconds that the caller sets. The clones share the time.
@@ -105,6 +110,26 @@ impl IntentPool for MemoryIntentPool {
         }
         Ok(())
     }
+
+    async fn announce(&mut self, announcement: &SolverAnnouncement) -> Result<(), Infallible> {
+        let expires_at = self.clock.now().saturating_add(self.lifetime.as_secs());
+        self.announcements.insert(
+            announcement.identifier.clone(),
+            (announcement.clone(), expires_at),
+        );
+        Ok(())
+    }
+
+    /// The latest announcement of each identifier, until the time is after the end of its pool lifetime.
+    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, Infallible> {
+        let now = self.clock.now();
+        Ok(self
+            .announcements
+            .values()
+            .filter(|(_, expires_at)| now <= *expires_at)
+            .map(|(announcement, _)| announcement.clone())
+            .collect())
+    }
 }
 
 impl MemoryIntentPool {
@@ -124,6 +149,7 @@ impl MemoryIntentPool {
             clock,
             submissions: BTreeMap::new(),
             next_id: 0,
+            announcements: BTreeMap::new(),
         }
     }
 }

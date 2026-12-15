@@ -8,8 +8,11 @@ use std::time::Duration;
 
 use anoma_integration_test::pool::{RELAY_EVENT_LIMIT, blossom, false_blossom, relay};
 use anoma_intent_pool::testing::{self, Pools, SuiteError, action};
-use anoma_intent_pool::{IntentPool, Receipt, SUBMISSION_VERSION, Submission, WithdrawalToken};
-use anoma_nostr_intent_pool::{NostrIntentPool, SUBMISSION_KIND};
+use anoma_intent_pool::{
+    ANNOUNCEMENT_VERSION, IntentPool, Receipt, SUBMISSION_VERSION, Submission, WithdrawalToken,
+};
+use anoma_nostr_intent_pool::{ANNOUNCEMENT_KIND, Error, NostrIntentPool, SUBMISSION_KIND};
+use anyhow::Context;
 use blossom_rs::{BlossomClient, Signer};
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
 use nostr::filter::Filter;
@@ -30,8 +33,9 @@ impl Pools for NostrPools {
 
     async fn pool(&mut self, lifetime: Duration) -> Result<NostrIntentPool, SuiteError> {
         let relay = relay().await?;
-        let pool =
-            NostrIntentPool::connect(&[relay.url().await], blossom().await?, lifetime).await?;
+        let pool = NostrIntentPool::connect(&[relay.url().await], blossom().await?, lifetime)
+            .await?
+            .with_announcement_keys(Keys::generate());
         self.relays.push(relay);
         Ok(pool)
     }
@@ -83,6 +87,135 @@ async fn withdraw_drops_the_submission_and_a_second_withdraw_does_nothing() -> R
 #[tokio::test]
 async fn withdraw_with_a_receipt_of_another_pool_does_nothing() -> Result<(), SuiteError> {
     testing::withdraw_with_a_receipt_of_another_pool_does_nothing(&mut NostrPools::default()).await
+}
+
+#[tokio::test]
+async fn announcements_gives_an_announcement_back() -> Result<(), SuiteError> {
+    testing::announcements_gives_an_announcement_back(&mut NostrPools::default()).await
+}
+
+#[tokio::test]
+async fn announcements_leaves_out_an_announcement_after_the_lifetime() -> Result<(), SuiteError> {
+    testing::announcements_leaves_out_an_announcement_after_the_lifetime(&mut NostrPools::default())
+        .await
+}
+
+#[tokio::test]
+async fn announce_publishes_an_addressable_event_of_the_announcement_keys() -> anyhow::Result<()> {
+    let relay = relay().await?;
+    let keys = Keys::generate();
+    let mut pool = common::pool(&relay, &blossom().await?)
+        .await?
+        .with_announcement_keys(keys.clone());
+    let announcement = testing::announcement(1);
+
+    let before = Timestamp::now();
+    pool.announce(&announcement).await?;
+    let after = Timestamp::now();
+
+    let events = client(&relay)
+        .await?
+        .fetch_events(Filter::new().kind(ANNOUNCEMENT_KIND))
+        .await?;
+    assert_eq!(events.len(), 1);
+    let event = events
+        .iter()
+        .next()
+        .context("the relay holds the announcement")?;
+    assert!(ANNOUNCEMENT_KIND.is_addressable());
+    assert_eq!(event.pubkey, keys.public_key());
+    assert_eq!(event.content, announcement.to_json());
+    let tags: Vec<(&str, Option<&str>)> = event
+        .tags
+        .iter()
+        .map(|tag| (tag.kind(), tag.content()))
+        .collect();
+    assert_eq!(tags.len(), 3, "{tags:?}");
+    assert_eq!(tags[0], ("d", Some(announcement.identifier.as_str())));
+    assert_eq!(
+        tags[1],
+        ("v", Some(ANNOUNCEMENT_VERSION.to_string().as_str()))
+    );
+    let expiration = event.tags.expiration().context("the event expires")?;
+    assert!(
+        (before + common::LIFETIME..=after + common::LIFETIME).contains(&expiration),
+        "the announcement expires at the end of the pool lifetime"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn announce_replaces_the_earlier_announcement_of_the_identifier_and_the_key()
+-> anyhow::Result<()> {
+    let relay = relay().await?;
+    let blossom = blossom().await?;
+    let keys = Keys::generate();
+    let (earlier, later) = (testing::announcement(1), testing::announcement(2));
+    common::pool(&relay, &blossom)
+        .await?
+        .with_announcement_keys(keys.clone())
+        .announce(&earlier)
+        .await?;
+    // A relay keeps the addressable event with the later creation time, which is in whole seconds.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    common::pool(&relay, &blossom)
+        .await?
+        .with_announcement_keys(keys)
+        .announce(&later)
+        .await?;
+
+    assert_eq!(
+        common::pool(&relay, &blossom)
+            .await?
+            .announcements()
+            .await?,
+        [later]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn announce_without_announcement_keys_fails() -> anyhow::Result<()> {
+    let relay = relay().await?;
+    let mut pool = common::pool(&relay, &blossom().await?).await?;
+
+    let result = pool.announce(&testing::announcement(1)).await;
+
+    assert!(
+        matches!(result, Err(Error::NoAnnouncementKeys)),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn announcements_skips_an_event_that_is_not_an_announcement_of_its_identifier()
+-> anyhow::Result<()> {
+    let relay = relay().await?;
+    let pool = common::pool(&relay, &blossom().await?).await?;
+    let announcement = testing::announcement(1);
+    let expiration = Timestamp::now() + common::LIFETIME;
+    let event = |content: String, identifier: &str| {
+        EventBuilder::new(ANNOUNCEMENT_KIND, content)
+            .tag(Tag::identifier(identifier))
+            .tag(Tag::custom("v", [ANNOUNCEMENT_VERSION.to_string()]))
+            .tag(Tag::expiration(expiration))
+            .finalize(&Keys::generate())
+    };
+    let other_identifier = "anoma:1:eip155:31337:0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+    assert_ne!(announcement.identifier, other_identifier);
+
+    for event in [
+        event(announcement.to_json(), &announcement.identifier)?,
+        event(announcement.to_json(), other_identifier)?,
+        event("{}".into(), &announcement.identifier)?,
+    ] {
+        client(&relay).await?.send_event(&event).await?;
+    }
+
+    assert_eq!(pool.announcements().await?, [announcement]);
+    Ok(())
 }
 
 #[tokio::test]

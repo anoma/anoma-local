@@ -6,6 +6,9 @@
 //! The secret key of a submission event is the withdrawal token, so the pool keeps no state of its submissions. A
 //! withdrawal deletes the blob and publishes a NIP-09 deletion request. Neither a withdrawal nor an expiration stops a
 //! solver that holds the actions: only the nullifiers on the chain do.
+//!
+//! An announcement is an addressable event of a Nostr key that the solver keeps, so a relay keeps only the latest
+//! announcement of each key and identifier.
 
 mod blossom;
 mod event;
@@ -13,14 +16,17 @@ mod event;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use anoma_intent_pool::{IntentPool, PooledSubmission, Receipt, Submission, WithdrawalToken};
+use anoma_intent_pool::{
+    IntentPool, PooledSubmission, Receipt, SolverAnnouncement, Submission, WithdrawalToken,
+};
 use blossom_rs::BlossomClient;
 use nostr::event::{Event, EventId};
+use nostr::filter::Filter;
 use nostr::key::{Keys, SecretKey};
 use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
 
-pub use event::SUBMISSION_KIND;
+pub use event::{ANNOUNCEMENT_KIND, SUBMISSION_KIND};
 
 /// How long the pool waits for a relay to connect, to answer a query, or to accept an event.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,9 +49,11 @@ pub enum Error {
     Upload { blob_hash: String, reason: String },
     #[error("the Blossom server does not delete blob {blob_hash}: {reason}")]
     Delete { blob_hash: String, reason: String },
+    #[error("the pool has no Nostr key to sign an announcement")]
+    NoAnnouncementKeys,
 }
 
-/// The relays and the Blossom server of the pool.
+/// The relays and the Blossom server of the pool, and the key of the announcements.
 pub struct NostrIntentPool {
     client: Client,
     /// The relays, separated by commas, then `@` and the Blossom server.
@@ -54,6 +62,7 @@ pub struct NostrIntentPool {
     /// Downloads with one new key, which the Blossom server sees in each request of this pool.
     downloader: BlossomClient,
     lifetime: Duration,
+    announcement_keys: Option<Keys>,
 }
 
 impl IntentPool for NostrIntentPool {
@@ -133,6 +142,28 @@ impl IntentPool for NostrIntentPool {
             .map_err(|reason| Error::Delete { blob_hash, reason })?;
         self.publish(&event::deletion(&keys, receipt.id)?).await
     }
+
+    /// Publishes an addressable event of the announcement keys. It fails if the pool has none.
+    async fn announce(&mut self, announcement: &SolverAnnouncement) -> Result<(), Error> {
+        let keys = self
+            .announcement_keys
+            .as_ref()
+            .ok_or(Error::NoAnnouncementKeys)?;
+        let expiration = Timestamp::now() + self.lifetime;
+        self.publish(&event::announcement(keys, announcement, expiration)?)
+            .await
+    }
+
+    /// The announcements on the relays that are not expired and that read as an announcement of version 1, oldest
+    /// first.
+    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, Error> {
+        let events = self
+            .client
+            .fetch_events(Filter::new().kind(ANNOUNCEMENT_KIND))
+            .timeout(TIMEOUT)
+            .await?;
+        Ok(event::announcements(events, Timestamp::now()))
+    }
 }
 
 impl NostrIntentPool {
@@ -154,7 +185,14 @@ impl NostrIntentPool {
             downloader: blossom::client(&blossom_server, Keys::generate()),
             blossom_server,
             lifetime,
+            announcement_keys: None,
         })
+    }
+
+    /// The pool, with the Nostr key that signs its announcements.
+    pub fn with_announcement_keys(mut self, keys: Keys) -> Self {
+        self.announcement_keys = Some(keys);
+        self
     }
 
     /// Sends the event to all relays, and fails if no relay accepts it.
