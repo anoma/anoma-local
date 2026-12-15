@@ -21,8 +21,8 @@ use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party};
 use anoma_intent::IntentPayload;
-use anoma_intent_pool::{IntentPool, MemorySubmissionId, PooledSubmission};
-use anoma_prover::{PartialTransaction, action, transaction};
+use anoma_intent_pool::MemorySubmissionId;
+use anoma_prover::{PartialTransaction, action};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::{Solver, SurplusOwner};
 use anoma_token::TokenLogic;
@@ -110,7 +110,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
         )?;
         mints = mints.compose(action::prove(fixtures::circuit_prover(), &mint)?);
     }
-    settle_partial(&chain, &wrapper, &mints).await?;
+    common::settle(&chain, &wrapper, &mints).await?;
     assert_eq!(
         wallet.scan().await?.found.len(),
         KINDS + 1,
@@ -316,51 +316,18 @@ async fn solve(
     wallet: &RpcWallet,
     pool_ids: &[MemorySubmissionId],
 ) -> anyhow::Result<Vec<MemorySubmissionId>> {
-    let pooled = pooled(wallet, pool_ids).await?;
+    let pooled = common::pooled(wallet, pool_ids).await?;
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
     let solution = solver.solve(fixtures::circuit_prover(), &pooled, root, &BTreeSet::new())?;
     let partial = solution
         .partial
         .context("the solver fills the partial transactions")?;
-    settle_partial(chain, wrapper, &partial).await?;
+    common::settle(chain, wrapper, &partial).await?;
     Ok(pooled
         .iter()
         .filter(|pooled| solution.filled.contains(&pooled.submission.blob_hash()))
         .map(|pooled| pooled.id)
         .collect())
-}
-
-/// Proves a balanced partial transaction and executes it.
-async fn settle_partial(
-    chain: &Chain,
-    wrapper: &Groth16Wrapper,
-    partial: &PartialTransaction,
-) -> anyhow::Result<()> {
-    let settlement = transaction::prove(
-        fixtures::circuit_prover(),
-        wrapper,
-        partial,
-        &chain.deployment,
-    )?;
-    chain.execute(&settlement).await?;
-    Ok(())
-}
-
-/// The pooled partial transactions `pool_ids` of the wallet, in this order.
-async fn pooled(
-    wallet: &RpcWallet,
-    pool_ids: &[MemorySubmissionId],
-) -> anyhow::Result<Vec<PooledSubmission<MemorySubmissionId>>> {
-    let pool = wallet.parts().pool.submissions().await?;
-    pool_ids
-        .iter()
-        .map(|id| {
-            pool.iter()
-                .find(|pooled| pooled.id == *id)
-                .cloned()
-                .with_context(|| format!("the pool has no partial transaction {id:?}"))
-        })
-        .collect()
 }
 
 /// The payload of a pooled intent, as the solver decrypts it.
@@ -369,7 +336,7 @@ async fn payload(
     pool_id: MemorySubmissionId,
     solver: &GrumpkinSecretKeys,
 ) -> anyhow::Result<IntentPayload<GrumpkinPublicKeys>> {
-    pooled(wallet, &[pool_id])
+    common::pooled(wallet, &[pool_id])
         .await?
         .iter()
         .flat_map(|pooled| &pooled.submission.actions)

@@ -2,6 +2,9 @@
 
 use std::process::{Command, Output};
 
+use alloy::primitives::{Address, B256};
+use anoma_wallet::derivation::RecoveryPhrase;
+use anoma_wallet::identity::{Identifier, KeyEvent, SignedKeyEvent};
 use anyhow::{Context, Result, ensure};
 
 fn wallet(arguments: &[&str], environment: &[(&str, &str)]) -> Result<Output> {
@@ -15,7 +18,7 @@ fn wallet(arguments: &[&str], environment: &[(&str, &str)]) -> Result<Output> {
 
 #[test]
 fn exits_with_the_code_of_the_contract() -> Result<()> {
-    let cases: [(&str, &[&str], i32); 7] = [
+    let cases: [(&str, &[&str], i32); 12] = [
         ("help", &["--help"], 0),
         ("version", &["--version"], 0),
         (
@@ -57,6 +60,39 @@ fn exits_with_the_code_of_the_contract() -> Result<()> {
                 "--want",
                 "anoma:1:eip155:31337:0x0000000000000000000000000000000000000003:1",
             ],
+            2,
+        ),
+        (
+            "rotate with an unknown reason",
+            &["rotate", "0", "--reason", "boredom"],
+            2,
+        ),
+        (
+            "key-event submit with no account for the gas",
+            &["key-event", "submit", "key-event.json"],
+            2,
+        ),
+        (
+            "key-event submit with a keystore and a private key",
+            &[
+                "key-event",
+                "submit",
+                "key-event.json",
+                "--keystore",
+                "keystore.json",
+                "--private-key-file",
+                "key",
+            ],
+            2,
+        ),
+        (
+            "move send with no resource",
+            &["move", "send", "--fee", "1"],
+            2,
+        ),
+        (
+            "move send of a resource that is not a commitment",
+            &["move", "send", "0x12", "--fee", "1"],
             2,
         ),
     ];
@@ -393,6 +429,82 @@ fn intent_list_shows_no_intent_in_a_new_store() -> Result<()> {
 }
 
 #[test]
+fn move_list_shows_no_move_and_no_exposed_resource_in_a_new_store() -> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    let moves = store.json(&["move", "list"])?;
+    ensure!(
+        moves == serde_json::json!({ "moves": [], "exposed": [], "spentByOther": [] }),
+        "{moves}"
+    );
+    Ok(())
+}
+
+#[test]
+fn key_event_submit_needs_no_store_and_names_the_rpc_of_the_home_chain() -> Result<()> {
+    let store = Store::new()?;
+    let phrase = RecoveryPhrase::generate();
+    let owner = phrase.internal_identity(0, 1)?;
+    let signed = SignedKeyEvent::sign(
+        31337,
+        Identifier(Address::repeat_byte(1)),
+        None,
+        KeyEvent::new(1, &owner.external_identity(), B256::ZERO),
+        &owner,
+    )?;
+    std::fs::write(store.path("key-event.json"), signed.to_json())?;
+    std::fs::write(store.path("key"), format!("0x{}\n", "11".repeat(32)))?;
+    let (key_event, key) = (store.path("key-event.json"), store.path("key"));
+
+    let line = error_line(&wallet(
+        &[
+            "key-event",
+            "submit",
+            &key_event,
+            "--private-key-file",
+            &key,
+        ],
+        &[],
+    )?)?;
+    ensure!(line.contains("--home-rpc-url"), "{line}");
+    ensure!(
+        !std::fs::exists(store.path("wallet"))?,
+        "the command opens no store"
+    );
+
+    let missing = store.path("missing.json");
+    let line = error_line(&wallet(
+        &["key-event", "submit", &missing, "--private-key-file", &key],
+        &[],
+    )?)?;
+    ensure!(line.contains(&missing), "the error names the file: {line}");
+
+    std::fs::write(store.path("not-a-key"), "not a key")?;
+    let not_a_key = store.path("not-a-key");
+    let line = error_line(&wallet(
+        &[
+            "--home-rpc-url",
+            "http://127.0.0.1:1",
+            "key-event",
+            "submit",
+            &key_event,
+            "--private-key-file",
+            &not_a_key,
+        ],
+        &[],
+    )?)?;
+    ensure!(
+        line.contains(&not_a_key),
+        "the error names the file: {line}"
+    );
+    ensure!(
+        !line.contains("not a key"),
+        "the error shows no part of the key: {line}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_error_is_one_line_that_names_the_item() -> Result<()> {
     let store = Store::new()?;
     let line = error_line(&store.run(&["identity", "list"])?)?;
@@ -402,7 +514,10 @@ fn an_error_is_one_line_that_names_the_item() -> Result<()> {
     );
 
     store.json(&["identity", "new"])?;
-    let cases: [(&[&str], &str); 5] = [
+    std::fs::write(store.path("other"), OTHER_PHRASE)?;
+    let other_file = store.path("other");
+    let resource = format!("0x{}", "0".repeat(63) + "1");
+    let cases: [(&[&str], &str); 10] = [
         (&["identity", "show", "5"], "5"),
         (&["scan"], "--rpc-url"),
         (&["balance", "5"], "5"),
@@ -435,6 +550,34 @@ fn an_error_is_one_line_that_names_the_item() -> Result<()> {
             ],
             "--pool-relay",
         ),
+        (
+            &[
+                "rotate",
+                "0",
+                "--reason",
+                "theft",
+                "--phrase-file",
+                &other_file,
+            ],
+            "--pool-relay",
+        ),
+        (
+            &["identity", "follow", "0", "--phrase-file", &other_file],
+            "identity 0",
+        ),
+        (&["move", "send", &resource, "--fee", "1"], "--pool-relay"),
+        (
+            &[
+                "fee-policy",
+                "set",
+                "--kind",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002",
+                "--fee",
+                "1",
+            ],
+            "--rpc-url",
+        ),
+        (&["intent", "cancel", "3", "--fee", "1"], "--pool-relay"),
     ];
     for (command, item) in cases {
         let line = error_line(&store.run(command)?)?;
@@ -455,10 +598,16 @@ fn no_option_and_no_environment_variable_takes_a_secret() -> Result<()> {
     for command in [
         &["--help"][..],
         &["identity", "add", "--help"],
+        &["identity", "follow", "--help"],
         &["intent", "new", "--help"],
+        &["intent", "cancel", "--help"],
         &["issuer", "new", "--help"],
         &["mint", "--help"],
         &["restore", "--help"],
+        &["rotate", "--help"],
+        &["key-event", "submit", "--help"],
+        &["move", "send", "--help"],
+        &["fee-policy", "set", "--help"],
     ] {
         let output = wallet(command, &[])?;
         ensure!(output.status.success(), "{output:?}");

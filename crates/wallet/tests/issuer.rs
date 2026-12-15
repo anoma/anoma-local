@@ -23,6 +23,7 @@ use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{IdentifierString, InternalIdentity, KeyEvent};
 use anoma_wallet::issuer::{ISSUER_WARNING, NewIssuer};
 use anoma_wallet::resolver::MemoryKeyStateReader;
+use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::store::{
     IdentityKind, KeyEventState, MemoryStore, StoreTx, TransactionKind, TransactionRecord,
     TransactionState, WalletStore,
@@ -205,6 +206,34 @@ async fn create_issuer_returns_the_warning_of_fr_019() -> anyhow::Result<()> {
             "the warning says {words:?}: {ISSUER_WARNING}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rotate_of_an_issuer_identity_gives_issuer_cannot_rotate_before_any_write()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let phrase = RecoveryPhrase::generate();
+    let issuer = setup.wallet.create_issuer(&phrase)?;
+    let key_events = |wallet: &MemoryWallet| -> anyhow::Result<_> {
+        let mut store = wallet.store().clone();
+        Ok(store.transaction(|tx| tx.key_events(issuer.index))?)
+    };
+    let before = (key_events(&setup.wallet)?, setup.wallet.identities()?);
+
+    let result = setup
+        .wallet
+        .rotate(issuer.index, &phrase, RotationReason::Theft);
+
+    assert!(
+        matches!(result, Err(Error::IssuerCannotRotate { identity }) if identity == issuer.index),
+        "{result:?}"
+    );
+    assert_eq!(
+        (key_events(&setup.wallet)?, setup.wallet.identities()?),
+        before,
+        "the wallet keeps nothing"
+    );
     Ok(())
 }
 

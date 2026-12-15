@@ -151,25 +151,27 @@ impl IntentPool for CliPool {
     }
 }
 
-/// The prover of a command with no `--circuits`: each proof fails with an error that names the option.
-struct NoProver;
+/// The prover of a command that proves nothing: each proof fails with an error that names the missing option.
+struct NoProver {
+    option: &'static str,
+}
 
 impl NoProver {
-    fn error(circuit: &str) -> CircuitError {
+    fn error(&self, circuit: &str) -> CircuitError {
         CircuitError::Failed {
             circuit: circuit.to_owned(),
-            source: "the command needs --circuits".into(),
+            source: format!("the command needs {}", self.option).into(),
         }
     }
 }
 
 impl CircuitProver for NoProver {
     fn verification_key(&self, circuit: &str) -> Result<VerificationKey, CircuitError> {
-        Err(Self::error(circuit))
+        Err(self.error(circuit))
     }
 
     fn prove(&self, circuit: &str, _: &CircuitInputs, _: Target) -> Result<Proof, CircuitError> {
-        Err(Self::error(circuit))
+        Err(self.error(circuit))
     }
 
     fn verify(
@@ -180,7 +182,7 @@ impl CircuitProver for NoProver {
         _: &[Fr],
         _: Target,
     ) -> Result<(), CircuitError> {
-        Err(Self::error(circuit))
+        Err(self.error(circuit))
     }
 }
 
@@ -191,10 +193,13 @@ pub enum Use {
     Local,
     /// The command sends a partial transaction: it needs the pool and the solver.
     Send,
+    /// The command sends the moves that it finds only if each option of a command that sends is given. Else it proves
+    /// nothing and connects to no relay.
+    SendIfGiven,
 }
 
 /// Fails if an option of a command that sends a partial transaction is missing.
-fn require_sending(global: &GlobalOptions) -> Result<(), PartError> {
+pub fn require_sending(global: &GlobalOptions) -> Result<(), PartError> {
     if global.pool_relay.is_empty() {
         return Err(PartError::Missing("--pool-relay"));
     }
@@ -221,9 +226,11 @@ pub async fn wallet_parts(
     store_directory: &Path,
     use_: Use,
 ) -> Result<WalletParts<CliKeyStates, CliChain, CliPool>, CliError> {
-    if use_ == Use::Send {
-        require_sending(global)?;
-    }
+    let sending = match use_ {
+        Use::Local => Ok(false),
+        Use::Send => require_sending(global).map(|()| true),
+        Use::SendIfGiven => Ok(require_sending(global).is_ok()),
+    }?;
     let settlement_provider = match &global.rpc_url {
         Some(url) => Some(provider(url).await?),
         None => None,
@@ -260,8 +267,8 @@ pub async fn wallet_parts(
             },
         },
     };
-    let pool = match (use_, &global.pool_blossom, global.pool_lifetime) {
-        (Use::Send, Some(blossom), Some(lifetime)) => {
+    let pool = match (sending, &global.pool_blossom, global.pool_lifetime) {
+        (true, Some(blossom), Some(lifetime)) => {
             let relays = global
                 .pool_relay
                 .iter()
@@ -278,12 +285,18 @@ pub async fn wallet_parts(
         }
         _ => CliPool::None,
     };
-    let prover: SharedProver = match &global.circuits {
-        Some(circuits) => Arc::new(CliProver::from_env(
+    let prover: SharedProver = match (&global.circuits, require_sending(global)) {
+        // A command that sends only if each option is given proves nothing without them.
+        (_, Err(PartError::Missing(option))) if use_ == Use::SendIfGiven => {
+            Arc::new(NoProver { option })
+        }
+        (Some(circuits), _) => Arc::new(CliProver::from_env(
             circuits.clone(),
             store_directory.join("prover"),
         )),
-        None => Arc::new(NoProver),
+        (None, _) => Arc::new(NoProver {
+            option: "--circuits",
+        }),
     };
     let solver = match &global.solver {
         Some(keys) => solver_keys(keys)?,

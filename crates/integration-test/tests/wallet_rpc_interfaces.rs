@@ -4,20 +4,17 @@
 
 #![cfg(feature = "slow-tests")]
 
-use alloy::primitives::{Address, U256};
-use alloy::providers::{DynProvider, Provider};
+use alloy::primitives::U256;
+use alloy::providers::Provider;
 use anoma_arm::Fr;
 use anoma_arm::action::{Action, ResourceInstance};
 use anoma_arm::app_data::{AppData, Blob, DeletionCriterion};
 use anoma_arm::field::from_bytes;
 use anoma_bindings::deployments::Deployment;
-use anoma_bindings::generated::p256_account::P256Account;
-use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_wallet::chain::RpcChainReader;
-use anoma_wallet::identity::SignedKeyEvent;
 use anoma_wallet::resolver::RpcKeyStateReader;
-use anoma_wallet::submit::{KeyEventSubmission, KeyEventSubmitter, SubmitError};
+use anoma_wallet::submit::EthereumKeyEventSubmitter;
 use anoma_wallet::testing::{self, SettlementChain, SuiteError};
 use ark_ff::UniformRand;
 use rand_core::OsRng;
@@ -31,11 +28,18 @@ async fn rpc_key_state_reader_passes_the_key_state_reader_suite() -> Result<(), 
     let work = TempDir::new()?;
     let chain = Chain::deploy_with_mock_verifier(work.path(), ANVIL_CHAIN_ID).await?;
     let reader = RpcKeyStateReader::new(chain.provider(), 0, BLOCK_RANGE);
-    let submitter = AnvilSubmitter {
-        provider: chain.provider(),
-        factory: chain.home.factory,
-    };
+    let submitter = EthereumKeyEventSubmitter::new(chain.provider(), chain.home);
     testing::key_state_reader(&reader, &submitter, &chain.home).await
+}
+
+#[tokio::test]
+async fn ethereum_key_event_submitter_passes_the_key_event_submitter_suite()
+-> Result<(), SuiteError> {
+    let work = TempDir::new()?;
+    let chain = Chain::deploy_with_mock_verifier(work.path(), ANVIL_CHAIN_ID).await?;
+    let reader = RpcKeyStateReader::new(chain.provider(), 0, BLOCK_RANGE);
+    let submitter = EthereumKeyEventSubmitter::new(chain.provider(), chain.home);
+    testing::key_event_submitter(&reader, &submitter, &chain.home).await
 }
 
 #[tokio::test]
@@ -49,66 +53,6 @@ async fn rpc_chain_reader_passes_the_chain_reader_suite() -> Result<(), SuiteErr
         snapshots: Vec::new(),
     };
     testing::chain_reader(&mut settlement).await
-}
-
-/// Puts key events on anvil with `createAccount` of the factory and `rotate` of the account. It has no checks of its
-/// own: the account checks each key event.
-struct AnvilSubmitter {
-    provider: DynProvider,
-    factory: Address,
-}
-
-impl KeyEventSubmitter for AnvilSubmitter {
-    type Error = SubmitError;
-
-    async fn submit(&self, signed: &SignedKeyEvent) -> Result<KeyEventSubmission, SubmitError> {
-        let transport = |error: alloy::contract::Error| SubmitError::Transport(Box::new(error));
-        let pending = |error: alloy::providers::PendingTransactionError| {
-            SubmitError::Transport(Box::new(error))
-        };
-        let mut submission = KeyEventSubmission::default();
-        let code = self
-            .provider
-            .get_code_at(signed.identifier.0)
-            .await
-            .map_err(|error| SubmitError::Transport(Box::new(error)))?;
-        if code.is_empty() {
-            let inception = signed.inception.as_ref().ok_or(SubmitError::NoAccount)?;
-            let receipt = P256AccountFactory::new(self.factory, self.provider.clone())
-                .createAccount(
-                    anoma_account::factory_external_identity(&inception.external_identity),
-                    inception.next_key_digest,
-                )
-                .send()
-                .await
-                .map_err(transport)?
-                .get_receipt()
-                .await
-                .map_err(pending)?;
-            submission.account_created = true;
-            submission.transactions.push(receipt.transaction_hash);
-        }
-        let key_event = &signed.key_event;
-        let receipt = P256Account::new(signed.identifier.0, self.provider.clone())
-            .rotate(
-                key_event.external_identity.clone(),
-                key_event.next_key_digest,
-                signed.signature.clone(),
-            )
-            .send()
-            .await
-            .map_err(transport)?
-            .get_receipt()
-            .await
-            .map_err(pending)?;
-        if !receipt.status() {
-            return Err(SubmitError::Transport(
-                format!("the rotation {} reverted", receipt.transaction_hash).into(),
-            ));
-        }
-        submission.transactions.push(receipt.transaction_hash);
-        Ok(submission)
-    }
 }
 
 /// The AnomaVerifier on anvil, which executes an action with random tags in each new block. Anvil mines a block for

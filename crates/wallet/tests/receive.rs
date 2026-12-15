@@ -583,6 +583,17 @@ async fn transfer_settles_with_the_token_for_the_receiver_and_the_change_for_the
         .await?;
 
     assert_eq!(sent.created.len(), 2, "the token and the change");
+    let pooled = setup.wallet.parts().pool.submissions().await?;
+    assert_eq!(
+        setup
+            .wallet
+            .transactions()?
+            .iter()
+            .map(|record| (record.id, record.expires_at))
+            .collect::<Vec<_>>(),
+        [(sent.transaction, pooled[0].expires_at)],
+        "the wallet keeps the expiry of the pool entry"
+    );
     let report = setup.wallet.scan().await?;
     assert_eq!(
         report

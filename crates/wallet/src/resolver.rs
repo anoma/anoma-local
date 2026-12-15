@@ -69,6 +69,13 @@ impl MemoryKeyStateReader {
             .push(key_event);
     }
 
+    /// Removes the key events of the account from the sequence number on, as a reorg of the home chain does.
+    pub fn remove_from(&self, identifier: Identifier, sequence_number: u64) {
+        if let Some(events) = self.lock().accounts.get_mut(&identifier) {
+            events.retain(|event| event.key_event.sequence_number < sequence_number);
+        }
+    }
+
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, MemoryHomeChain> {
         self.chain.lock().unwrap_or_else(PoisonError::into_inner)
     }

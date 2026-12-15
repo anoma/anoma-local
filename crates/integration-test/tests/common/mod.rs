@@ -1,30 +1,40 @@
-//! The wallet of the end-to-end tests of the wallet, on the anvil chain with a pool in memory.
+//! The wallet of the end-to-end tests of the wallet, on the anvil chain with a pool in memory, and the steps of the
+//! solver that settle its partial transactions.
 
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use alloy::network::TransactionResponse;
+use alloy::primitives::Address;
+use alloy::providers::Provider;
 use anoma_arm::Fr;
 use anoma_arm::app_data::DeletionCriterion;
+use anoma_arm::field::from_bytes;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::Deployment;
-use anoma_discovery::{Discovery, GrumpkinDiscovery};
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::Chain;
 use anoma_integration_test::fixtures::{self, Party};
-use anoma_intent_pool::MemoryIntentPool;
+use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission};
 use anoma_prover::action::ActionWitness;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
 use anoma_prover::cli_prover::CliProver;
-use anoma_solver::Solver;
+use anoma_prover::{PartialTransaction, Transaction, transaction};
 use anoma_solver::cp_sat::CpSatMatcher;
+use anoma_solver::{Solver, SurplusOwner};
+use anoma_token::TokenLogic;
 use anoma_wallet::chain::RpcChainReader;
 use anoma_wallet::identity::ExternalIdentity;
 use anoma_wallet::resolver::RpcKeyStateReader;
 use anoma_wallet::store::MemoryStore;
 use anoma_wallet::{TokenKind, Wallet, WalletParts};
+use anyhow::{Context, ensure};
 
 /// The block range of the readers.
 const BLOCK_RANGE: u64 = 1_000;
@@ -34,24 +44,117 @@ const POOL_LIFETIME: Duration = Duration::from_secs(3600);
 
 pub type RpcWallet = Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
 
+pub type RpcParts = WalletParts<RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
+
+pub type TestSolver = Solver<GrumpkinDiscovery, CpSatMatcher>;
+
 /// A wallet with a store in memory on the anvil chain, and a pool in memory for the solver.
-pub async fn wallet(
-    chain: &Chain,
-    solver: &Solver<GrumpkinDiscovery, CpSatMatcher>,
-) -> anyhow::Result<RpcWallet> {
-    let parts = WalletParts {
-        key_states: RpcKeyStateReader::new(chain.provider(), 0, BLOCK_RANGE),
-        chain: RpcChainReader::new(chain.provider(), *chain.verifier.address(), BLOCK_RANGE),
+pub async fn wallet(chain: &Chain, solver: &TestSolver) -> anyhow::Result<RpcWallet> {
+    Ok(Wallet::create(MemoryStore::default(), parts(chain, chain, solver)).await?)
+}
+
+/// The parts of a wallet with the factory of `home` and the verifier of `settlement`, and a new pool in memory.
+pub fn parts(home: &Chain, settlement: &Chain, solver: &TestSolver) -> RpcParts {
+    WalletParts {
+        key_states: RpcKeyStateReader::new(home.provider(), 0, BLOCK_RANGE),
+        chain: RpcChainReader::new(
+            settlement.provider(),
+            *settlement.verifier.address(),
+            BLOCK_RANGE,
+        ),
         pool: MemoryIntentPool::new(POOL_LIFETIME),
         prover: Arc::new(SharedCliProver(fixtures::circuit_prover())),
-        home: chain.home,
+        home: home.home,
         deployment: Deployment {
-            verifier: chain.deployment,
+            verifier: settlement.deployment,
             deployment_block: 0,
         },
         solver: solver.secret_keys.public_keys(),
-    };
-    Ok(Wallet::create(MemoryStore::default(), parts).await?)
+    }
+}
+
+/// A solver with new keys that gives each surplus to `surplus_owner`.
+pub fn solver(surplus_owner: &Party) -> TestSolver {
+    let secret_keys = GrumpkinSecretKeys::random();
+    Solver {
+        discovery: GrumpkinDiscovery,
+        matcher: CpSatMatcher,
+        surplus_owner: SurplusOwner {
+            owner_key_hash: surplus_owner.key_hash(),
+            nullifier_key_commitment: surplus_owner.nullifier_key.commitment(),
+            public_keys: secret_keys.public_keys(),
+        },
+        secret_keys,
+        token_logic: Arc::new(TokenLogic::default()),
+    }
+}
+
+/// The pooled partial transactions `pool_ids` of the wallet, in this order.
+pub async fn pooled(
+    wallet: &RpcWallet,
+    pool_ids: &[MemorySubmissionId],
+) -> anyhow::Result<Vec<PooledSubmission<MemorySubmissionId>>> {
+    let pool = wallet.parts().pool.submissions().await?;
+    pool_ids
+        .iter()
+        .map(|id| {
+            pool.iter()
+                .find(|pooled| pooled.id == *id)
+                .cloned()
+                .with_context(|| format!("the pool has no partial transaction {id:?}"))
+        })
+        .collect()
+}
+
+/// The balanced partial transaction of the solver that fills each of the pooled partial transactions.
+pub async fn solve(
+    chain: &Chain,
+    solver: &TestSolver,
+    pooled: &[PooledSubmission<MemorySubmissionId>],
+) -> anyhow::Result<PartialTransaction> {
+    let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
+    let solution = solver.solve(fixtures::circuit_prover(), pooled, root, &BTreeSet::new())?;
+    ensure!(
+        solution.filled.len() == pooled.len(),
+        "the solver fills {} of {} partial transactions and skips {:?}",
+        solution.filled.len(),
+        pooled.len(),
+        solution.skipped
+    );
+    solution
+        .partial
+        .context("the solver fills the partial transactions")
+}
+
+/// The sender of each transaction on the chain.
+pub async fn senders(chain: &Chain) -> anyhow::Result<BTreeSet<Address>> {
+    let provider = chain.provider();
+    let mut senders = BTreeSet::new();
+    for number in 0..=provider.get_block_number().await? {
+        let block = provider
+            .get_block_by_number(number.into())
+            .full()
+            .await?
+            .with_context(|| format!("the chain has block {number}"))?;
+        senders.extend(block.transactions.txns().map(TransactionResponse::from));
+    }
+    Ok(senders)
+}
+
+/// Proves a balanced partial transaction and executes it.
+pub async fn settle(
+    chain: &Chain,
+    wrapper: &Groth16Wrapper,
+    partial: &PartialTransaction,
+) -> anyhow::Result<Transaction> {
+    let settlement = transaction::prove(
+        fixtures::circuit_prover(),
+        wrapper,
+        partial,
+        &chain.deployment,
+    )?;
+    chain.execute(&settlement).await?;
+    Ok(settlement)
 }
 
 /// A token of `quantity` of `kind` for the external identity. The action that creates it sets its nonce.

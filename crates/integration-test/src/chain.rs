@@ -38,7 +38,7 @@ const BYTECODE_SETTINGS: [&str; 7] = [
 
 /// An anvil chain, which stops when this drops, and the AnomaVerifier and the P256AccountFactory on it.
 pub struct Chain {
-    _anvil: AnvilInstance,
+    anvil: AnvilInstance,
     pub verifier: AnomaVerifierInstance<DynProvider>,
     /// The chain ID and the address of the verifier, to which the proofs of its transactions are bound.
     pub deployment: Deployment,
@@ -64,6 +64,14 @@ impl Chain {
     /// The provider of the chain, with the signer of the first anvil account.
     pub fn provider(&self) -> DynProvider {
         self.verifier.provider().clone()
+    }
+
+    /// A provider of the chain with another signer, as a party with its own account.
+    pub fn provider_with(&self, signer: PrivateKeySigner) -> DynProvider {
+        ProviderBuilder::new()
+            .wallet(signer)
+            .connect_http(self.anvil.endpoint_url())
+            .erased()
     }
 
     /// Executes actions with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
@@ -125,7 +133,7 @@ impl Chain {
             implementation: factory.IMPLEMENTATION().call().await?,
         };
         Ok(Self {
-            _anvil: anvil,
+            anvil,
             verifier,
             deployment,
             home,
