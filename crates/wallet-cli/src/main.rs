@@ -23,6 +23,7 @@ use anoma_wallet::intents::Tokens;
 use anoma_wallet::restore::{GAP_LIMIT, RestoreReport};
 use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::scan::{KeyEventId, ScanReport};
+use anoma_wallet::solvers::FeeWarning;
 use anoma_wallet::store::{
     Carried, IdentityKind, IntentState, ResourceRecord, ResourceState, SqlCipherStore, StoreHeader,
     StoreTx, SubmissionState, TransactionKind, TransactionState, WalletStore,
@@ -30,7 +31,7 @@ use anoma_wallet::store::{
 use anoma_wallet::submissions::{Disclosed, open_disclosure};
 use anoma_wallet::submit::{EthereumKeyEventSubmitter, KeyEventSubmitter};
 use anoma_wallet::transaction::{Fee, Move, SentMove, UnmovedReason, UnmovedResource};
-use anoma_wallet::{Error, TokenKind, Wallet};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -102,9 +103,14 @@ struct GlobalOptions {
     )]
     pool_lifetime: Option<u64>,
 
-    /// The discovery key and the encryption key of a solver, in the hexadecimal form of `to_fields`. Give it once for
-    /// each solver.
-    #[arg(long, env = "ANOMA_SOLVER", value_name = "KEYS", value_delimiter = ' ')]
+    /// A solver: the identifier string of an announced solver, or its discovery key and encryption key in the
+    /// hexadecimal form of `to_fields`. Give it once for each solver.
+    #[arg(
+        long,
+        env = "ANOMA_SOLVER",
+        value_name = "SOLVER",
+        value_delimiter = ' '
+    )]
     solver: Vec<String>,
 
     /// Makes the submission open: each party that reads the pools reads its payload, and any solver can fill it. The
@@ -112,7 +118,7 @@ struct GlobalOptions {
     #[arg(long)]
     open: bool,
 
-    /// Skips the confirmation of --open.
+    /// Skips the confirmations of --open and of a fee below the minimum fee of a chosen solver.
     #[arg(long)]
     yes: bool,
 
@@ -494,24 +500,51 @@ fn check_sending(global: &GlobalOptions, sends_moves: bool) {
     Cli::command().error(kind, message).exit()
 }
 
-/// With `--open`, shows on standard error what the payload discloses, and asks for a confirmation unless `--yes` is
-/// given (FR-025).
-fn confirm_open(global: &GlobalOptions, disclosed: &Disclosed) -> Result<(), CliError> {
-    if !global.open {
+/// Shows on standard error each chosen solver that does not take the fee and, with `--open`, what the payload
+/// discloses. Then asks for a confirmation unless `--yes` is given (FR-025, FR-028).
+async fn confirm_send(
+    global: &GlobalOptions,
+    wallet: &CliWallet,
+    choice: &SolverChoice,
+    disclosed: &Disclosed,
+    submission_type: SubmissionType,
+    fee: Tokens,
+) -> Result<(), CliError> {
+    let warnings = wallet.fee_warnings(choice, submission_type, fee).await?;
+    for warning in &warnings {
+        eprintln!("{}", fee_warning_line(warning, fee));
+    }
+    if global.open {
+        eprint!("{}", open_disclosure(disclosed));
+    }
+    if global.yes || (warnings.is_empty() && !global.open) {
         return Ok(());
     }
-    eprint!("{}", open_disclosure(disclosed));
-    if global.yes {
-        return Ok(());
+    if !io::stdin().is_terminal() {
+        return Err("the submission needs a confirmation on a terminal, or --yes".into());
     }
-    eprint!("Send the open submission? [y/N] ");
+    eprint!("Send the submission? [y/N] ");
     let mut answer = String::new();
     io::stdin()
         .read_line(&mut answer)
         .map_err(|error| format!("cannot read the confirmation: {error}"))?;
     match answer.trim().to_lowercase().as_str() {
         "y" | "yes" => Ok(()),
-        _ => Err("the open submission is not confirmed".into()),
+        _ => Err("the submission is not confirmed".into()),
+    }
+}
+
+/// The line of a fee warning: the solver does not fill a submission with this fee.
+fn fee_warning_line(warning: &FeeWarning, fee: Tokens) -> String {
+    match warning.minimum {
+        Some(minimum) => format!(
+            "warning: the solver {} takes a fee of at least {minimum} of {}, and the fee is {}",
+            warning.solver, fee.kind, fee.quantity
+        ),
+        None => format!(
+            "warning: the solver {} takes no fee of {} for this submission",
+            warning.solver, fee.kind
+        ),
     }
 }
 
@@ -727,16 +760,22 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             quantity,
             fee,
         } => {
-            let mut wallet = open(global, Use::Send).await?;
             let choice = parts::solver_choice(global)?;
+            let mut wallet = open(global, Use::Send).await?;
             let kind = wallet.token_kind(&kind).await?;
-            confirm_open(
+            let fee_tokens = Tokens {
+                kind,
+                quantity: fee,
+            };
+            confirm_send(
                 global,
-                &Disclosed::Fee(Tokens {
-                    kind,
-                    quantity: fee,
-                }),
-            )?;
+                &wallet,
+                &choice,
+                &Disclosed::Fee(fee_tokens),
+                SubmissionType::Fee,
+                fee_tokens,
+            )
+            .await?;
             let sent = wallet
                 .transfer(
                     from,
@@ -769,19 +808,22 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             quantity,
             fee,
         } => {
-            let mut wallet = open(global, Use::Send).await?;
             let choice = parts::solver_choice(global)?;
-            if global.open {
-                let issuer_string = wallet.identifier_string(issuer).await?;
-                let kind = wallet.token_kind(&issuer_string).await?;
-                confirm_open(
-                    global,
-                    &Disclosed::Fee(Tokens {
-                        kind,
-                        quantity: fee,
-                    }),
-                )?;
-            }
+            let mut wallet = open(global, Use::Send).await?;
+            let issuer_string = wallet.identifier_string(issuer).await?;
+            let fee_tokens = Tokens {
+                kind: wallet.token_kind(&issuer_string).await?,
+                quantity: fee,
+            };
+            confirm_send(
+                global,
+                &wallet,
+                &choice,
+                &Disclosed::Fee(fee_tokens),
+                SubmissionType::Fee,
+                fee_tokens,
+            )
+            .await?;
             let sent = wallet.mint(issuer, &to, quantity, fee, &choice).await?;
             Ok(Output {
                 text: format!(
@@ -804,6 +846,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             want,
             fee,
         }) => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
             let offer = Tokens {
                 kind: wallet.token_kind(&give.issuer).await?,
@@ -820,8 +863,20 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 }),
                 None => None,
             };
-            let choice = parts::solver_choice(global)?;
-            confirm_open(global, &Disclosed::Intent { offer, want, fee })?;
+            // The solver applies the minimum fee of the offer kind to an intent with no fee.
+            let fee_or_none = fee.unwrap_or(Tokens {
+                kind: offer.kind,
+                quantity: 0,
+            });
+            confirm_send(
+                global,
+                &wallet,
+                &choice,
+                &Disclosed::Intent { offer, want, fee },
+                SubmissionType::Intent,
+                fee_or_none,
+            )
+            .await?;
             let created = wallet
                 .create_intent(from, offer, want, fee, None, &choice)
                 .await?;

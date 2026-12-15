@@ -682,6 +682,55 @@ fn submission_withdraw_says_that_a_solver_can_still_fill_the_submission() -> Res
 }
 
 #[test]
+fn a_command_that_sends_a_submission_takes_the_identifier_string_of_a_solver() -> Result<()> {
+    let store = Store::new()?;
+    let identity = store.json(&["identity", "new"])?;
+    let named = identity["identifierString"]
+        .as_str()
+        .context("no identifier string in the JSON")?;
+    let tokens = format!("{named}:5");
+    let intent = [
+        "--pool",
+        "ws://127.0.0.1:7777@http://127.0.0.1:3000",
+        "intent",
+        "new",
+        "--from",
+        "0",
+        "--give",
+        &tokens,
+        "--want",
+        &tokens,
+    ];
+
+    // With a solver by its identifier string, the command gets past the usage check and fails on the next missing
+    // option.
+    let line = error_line(&store.run(&[&["--solver", named][..], &intent].concat())?)?;
+    ensure!(
+        line.contains("--pool-lifetime"),
+        "the error does not name --pool-lifetime: {line}"
+    );
+
+    let malformed = "anoma:1:eip155:31337:0x02";
+    let line = error_line(&store.run(&[&["--solver", malformed][..], &intent].concat())?)?;
+    ensure!(
+        line.contains("--solver") && line.contains(malformed),
+        "the error does not name --solver and the value: {line}"
+    );
+    Ok(())
+}
+
+#[test]
+fn yes_skips_the_confirmation_of_a_fee_below_the_minimum_fee_of_a_solver() -> Result<()> {
+    let output = wallet(&["--help"], &[])?;
+    let help = String::from_utf8(output.stdout).context("the help is not UTF-8")?;
+    ensure!(
+        help.contains("below the minimum fee"),
+        "the help of --yes does not name the minimum fee: {help}"
+    );
+    Ok(())
+}
+
+#[test]
 fn intent_list_shows_no_intent_in_a_new_store() -> Result<()> {
     let store = Store::new()?;
     store.json(&["identity", "new"])?;

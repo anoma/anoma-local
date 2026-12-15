@@ -287,7 +287,7 @@ pub fn solver_choice(global: &GlobalOptions) -> Result<SolverChoice, CliError> {
         solvers: global
             .solver
             .iter()
-            .map(|keys| Ok(SolverRef::Keys(solver_keys(keys)?)))
+            .map(|solver| solver_ref(solver))
             .collect::<Result<_, CliError>>()?,
         open: global.open,
     })
@@ -311,10 +311,23 @@ pub async fn chain_id(url: &str) -> Result<u64, CliError> {
         .map_err(|error| format!("the RPC {url} does not give its chain ID: {error}").into())
 }
 
+/// A solver of `--solver`: an identifier string, which starts with `anoma:`, or payload keys.
+fn solver_ref(solver: &str) -> Result<SolverRef, CliError> {
+    if solver.starts_with("anoma:") {
+        let identifier_string = solver
+            .parse()
+            .map_err(|error| format!("--solver {solver} is not an identifier string: {error}"))?;
+        return Ok(SolverRef::Identifier(identifier_string));
+    }
+    Ok(SolverRef::Keys(solver_keys(solver)?))
+}
+
 /// The keys of `--solver`: `0x` and 256 hexadecimal digits, the four field elements of `to_fields`.
 fn solver_keys(keys: &str) -> Result<GrumpkinPublicKeys, CliError> {
     let invalid = || {
-        format!("--solver is not 0x and {SOLVER_DIGITS} hexadecimal digits of two Grumpkin points")
+        format!(
+            "--solver is not an identifier string, or 0x and {SOLVER_DIGITS} hexadecimal digits of two Grumpkin points"
+        )
     };
     let digits = keys.strip_prefix("0x").ok_or_else(invalid)?;
     if digits.len() != SOLVER_DIGITS {
