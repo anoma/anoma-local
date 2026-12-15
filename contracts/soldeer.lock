@@ -24,8 +24,9 @@ integrity = "fa706c8a7caf3426c90f75e6aafa3224b0a6c899b490800cf6944e4ec42f9344"
 [[dependencies]]
 name = "merkle-accumulators"
 version = "0.1.0"
-git = "https://github.com/heueristik/merkle-accumulators.git"
-rev = "ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad"
+url = "https://soldeer-revisions.s3.amazonaws.com/merkle-accumulators/0_1_0_11-12-2026_15:38:33_contracts.zip"
+checksum = "969cb5c6f850d146aba06db370673fff6bcd139efa1b2a395c5e7737c51f4063"
+integrity = "aa9331e0841c182274c33c5a368723affc6003600a2c4b60f6dcf65e6f6e746b"
 
 [[dependencies]]
 name = "solady"

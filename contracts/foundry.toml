@@ -43,7 +43,7 @@ ignore = [
 "@openzeppelin-contracts" = "5.7.0"
 "anoma-forwarder-bases" = "3.1.1"
 "forge-std" = "1.17.0"
-"merkle-accumulators" = { version = "0.1.0", git = "https://github.com/heueristik/merkle-accumulators.git", rev = "ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad" }
+"merkle-accumulators" = "0.1.0"
 "solady" = "0.1.26"
 
 [soldeer]
