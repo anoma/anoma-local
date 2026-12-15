@@ -9,8 +9,13 @@ optimizer_runs = 10_000
 bytecode_hash = "none"
 allow_internal_expect_revert = true
 ffi = true                           # The differential tests run the Rust binary of `crates/belt-ffi`.
-# The deploy script reads the artifacts of `just contracts-build-deploy`. A list replaces the implicit read of `out`.
-fs_permissions = [{ access = "read", path = "out" }, { access = "read", path = "out-deploy" }]
+# The deploy script reads the artifacts of `just contracts-build-deploy` and their recorded hashes. A list replaces the
+# implicit read of `out`.
+fs_permissions = [
+    { access = "read", path = "out" },
+    { access = "read", path = "out-deploy" },
+    { access = "read", path = "creation-code-hashes.json" },
+]
 
 src = "src"
 test = "test"

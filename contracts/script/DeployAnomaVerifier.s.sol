@@ -3,12 +3,15 @@ pragma solidity ^0.8.30;
 
 import {Script} from "forge-std-1.17.0/src/Script.sol";
 
+import {CreationCodes} from "./libs/CreationCodes.sol";
+
 /// @title DeployAnomaVerifier
 /// @author Heueristik, 2026
 /// @notice A script to deploy the Groth16 verifier of the final circuit and the AnomaVerifier that calls it with
 /// CREATE2, so that the same artifacts deploy to the same addresses on each chain.
 /// @dev The artifacts come from `just contracts-build-deploy`, which compiles each contract with its own imports only,
-/// as a source verifier compiles it.
+/// as a source verifier compiles it. `predict` reverts unless their creation code has the hash that
+/// `creation-code-hashes.json` records.
 /// @custom:security-contact security@anoma.foundation
 contract DeployAnomaVerifier is Script {
     /// @notice The CREATE2 salt of the Groth16 verifier.
@@ -18,10 +21,10 @@ contract DeployAnomaVerifier is Script {
     bytes32 public constant ANOMA_VERIFIER_SALT = "AnomaVerifier";
 
     /// @notice The artifact of the Groth16 verifier, which gnark names `Verifier`.
-    string public constant GROTH16_VERIFIER_ARTIFACT = "out-deploy/Groth16Verifier.sol/Verifier.json";
+    string public constant GROTH16_VERIFIER_ARTIFACT = CreationCodes._GROTH16_VERIFIER_ARTIFACT;
 
     /// @notice The artifact of the AnomaVerifier.
-    string public constant ANOMA_VERIFIER_ARTIFACT = "out-deploy/AnomaVerifier.sol/AnomaVerifier.json";
+    string public constant ANOMA_VERIFIER_ARTIFACT = CreationCodes._ANOMA_VERIFIER_ARTIFACT;
 
     /// @notice Thrown if the AnomaVerifier of these artifacts is already deployed.
     /// @param anomaVerifier The deployed AnomaVerifier.
@@ -62,9 +65,9 @@ contract DeployAnomaVerifier is Script {
     /// @return groth16Verifier The predicted Groth16 verifier, to which the AnomaVerifier commits.
     function predict() public view returns (address anomaVerifier, address groth16Verifier) {
         groth16Verifier = vm.computeCreate2Address({
-            salt: GROTH16_VERIFIER_SALT, initCodeHash: keccak256(vm.getCode(GROTH16_VERIFIER_ARTIFACT))
+            salt: GROTH16_VERIFIER_SALT, initCodeHash: keccak256(CreationCodes.groth16Verifier())
         });
-        bytes memory initCode = abi.encodePacked(vm.getCode(ANOMA_VERIFIER_ARTIFACT), abi.encode(groth16Verifier));
+        bytes memory initCode = abi.encodePacked(CreationCodes.anomaVerifier(), abi.encode(groth16Verifier));
         anomaVerifier = vm.computeCreate2Address({salt: ANOMA_VERIFIER_SALT, initCodeHash: keccak256(initCode)});
     }
 }

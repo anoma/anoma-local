@@ -95,8 +95,22 @@ contracts-gen-bindings:
 bindings-check: contracts-gen-bindings
     git diff --exit-code -- crates/bindings/src/generated/
 
+# Record the creation code hashes of the Groth16 verifier and the AnomaVerifier, which the deploy script checks
+contracts-gen-code-hashes: contracts-build-deploy
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd contracts
+    hash() { cast keccak "$(jq -r '.bytecode.object' "out-deploy/$1")"; }
+    jq -n --arg anomaVerifier "$(hash AnomaVerifier.sol/AnomaVerifier.json)" \
+        --arg groth16Verifier "$(hash Groth16Verifier.sol/Verifier.json)" \
+        '{AnomaVerifier: $anomaVerifier, Groth16Verifier: $groth16Verifier}' > creation-code-hashes.json
+
+# Check that the recorded creation code hashes match the contracts
+contracts-code-hashes-check: contracts-gen-code-hashes
+    git diff --exit-code -- contracts/creation-code-hashes.json
+
 # Run every contract check that CI runs
-contracts-check: contracts-fmt-check contracts-lint contracts-static-analysis contracts-test contracts-gas-snapshot-check
+contracts-check: contracts-fmt-check contracts-lint contracts-static-analysis contracts-code-hashes-check contracts-test contracts-gas-snapshot-check
 
 # Simulate the deployment of the Groth16 verifier and the AnomaVerifier (dry run)
 contracts-simulate chain *args: groth16-verifier-check contracts-build-deploy
