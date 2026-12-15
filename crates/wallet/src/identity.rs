@@ -623,7 +623,7 @@ pub struct NewIdentity {
 }
 
 /// The inception of owner identity `index` of the phrase: key event 0, which commits to the owner key of key event 1.
-fn owner_inception(
+pub(crate) fn owner_inception(
     phrase: &RecoveryPhrase,
     index: u32,
 ) -> Result<(InternalIdentity, KeyEvent), Error> {

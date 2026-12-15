@@ -9,8 +9,8 @@ use anoma_intent_pool::IntentPool;
 
 use crate::chain::ChainReader;
 use crate::derivation::RecoveryPhrase;
-use crate::identity::{InternalIdentity, KeyEvent, SignedKeyEvent};
-use crate::resolver::KeyStateReader;
+use crate::identity::{InternalIdentity, KeyEvent, SignedKeyEvent, owner_inception};
+use crate::resolver::{KeyStateReader, check_key_events};
 use crate::store::{
     IdentityKind, IdentityRecord, IntentState, KeyEventRecord, KeyEventState, ResourceState,
     StoreTx, TransactionState, WalletStore,
@@ -39,6 +39,17 @@ pub struct Rotation {
     pub moves: Vec<Move>,
     /// The open intents that offer a moved resource. They are void when the pool takes the move.
     pub voided_intents: Vec<u64>,
+    /// The resources of earlier key events that the moves do not take.
+    pub unmoved: Vec<UnmovedResource>,
+}
+
+/// The key events of a rotation that another wallet of the identity made, and the moves that the wallet plans.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowedRotation {
+    /// The sequence numbers of the key events that the wallet now keeps, in order.
+    pub sequence_numbers: Vec<u64>,
+    /// One move for each unspent resource of an earlier key event; `send_moves` sends them.
+    pub moves: Vec<Move>,
     /// The resources of earlier key events that the moves do not take.
     pub unmoved: Vec<UnmovedResource>,
 }
@@ -105,6 +116,82 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             signed,
             moves: planned.moves,
             voided_intents: planned.voided_intents,
+            unmoved: planned.unmoved,
+        })
+    }
+
+    /// Derives from the phrase each key event on the home chain that the wallet does not have, checks that it is the
+    /// key event on the home chain, and keeps it with its keys as on chain (FR-010, FR-014, FR-028). If the phrase
+    /// derives another key event, someone else has the recovery phrase: the wallet writes nothing and gives
+    /// `ForeignKeyEvent`. Returns the moves of the unspent resources of the earlier keys.
+    pub async fn follow_rotation(
+        &mut self,
+        identity: u32,
+        phrase: &RecoveryPhrase,
+    ) -> Result<FollowedRotation, Error> {
+        let (record, known) = transact(&mut self.store, |tx| {
+            Ok((owner_identity(tx, identity)?, tx.key_events(identity)?))
+        })?;
+        let (_, inception) = owner_inception(phrase, identity)?;
+        if inception.identifier(&self.parts.home) != record.identifier {
+            return Err(Error::WrongPhrase { identity });
+        }
+        let on_chain = self
+            .parts
+            .key_states
+            .key_events(record.identifier)
+            .await
+            .map_err(Error::key_states)?;
+        check_key_events(&self.parts.home, record.identifier, &on_chain)?;
+        let mut kept = Vec::new();
+        for signed in on_chain.iter().skip(1) {
+            let sequence_number = signed.key_event.sequence_number;
+            if known.iter().any(|known| {
+                known.key_event == signed.key_event && known.state != KeyEventState::Superseded
+            }) {
+                continue;
+            }
+            let owner = phrase.internal_identity(identity, sequence_number)?;
+            let derived = KeyEvent::new(
+                sequence_number,
+                &owner.external_identity(),
+                owner_digest(&phrase.internal_identity(identity, sequence_number + 1)?),
+            );
+            if derived != signed.key_event {
+                return Err(Error::ForeignKeyEvent {
+                    identifier: record.identifier,
+                    sequence_number,
+                });
+            }
+            kept.push(KeyEventRecord {
+                identity,
+                key_event: derived,
+                internal_identity: owner,
+                derivation_secret: phrase.derivation_secret(identity, sequence_number)?,
+                signature: signed.signature.clone(),
+                state: KeyEventState::OnChain,
+            });
+        }
+        let latest = on_chain.last().map_or(record.sequence_number, |signed| {
+            signed.key_event.sequence_number
+        });
+        let planned = transact(&mut self.store, |tx| {
+            for key_event in &kept {
+                tx.put_key_event(key_event)?;
+            }
+            tx.put_identity(&IdentityRecord {
+                sequence_number: latest.max(record.sequence_number),
+                has_code: record.has_code || !on_chain.is_empty(),
+                ..record.clone()
+            })?;
+            plan_earlier_moves(tx, identity, false)
+        })?;
+        Ok(FollowedRotation {
+            sequence_numbers: kept
+                .iter()
+                .map(|key_event| key_event.key_event.sequence_number)
+                .collect(),
+            moves: planned.moves,
             unmoved: planned.unmoved,
         })
     }
