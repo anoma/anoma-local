@@ -12,6 +12,7 @@
 
 mod blossom;
 mod event;
+mod locator;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -27,6 +28,7 @@ use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
 
 pub use event::{ANNOUNCEMENT_KIND, SUBMISSION_KIND};
+pub use locator::{LocatorError, PoolLocator};
 
 /// How long the pool waits for a relay to connect, to answer a query, or to accept an event.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -56,7 +58,6 @@ pub enum Error {
 /// The relays and the Blossom server of the pool, and the key of the announcements.
 pub struct NostrIntentPool {
     client: Client,
-    /// The relays, separated by commas, then `@` and the Blossom server.
     locator: String,
     blossom_server: String,
     /// Downloads with one new key, which the Blossom server sees in each request of this pool.
@@ -178,10 +179,13 @@ impl NostrIntentPool {
             client.add_relay(relay).await?;
         }
         client.connect().and_wait(TIMEOUT).await;
-        let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
+        let locator = PoolLocator {
+            relays: relays.to_vec(),
+            blossom_server: blossom_server.clone(),
+        };
         Ok(Self {
             client,
-            locator: format!("{}@{blossom_server}", relays.join(",")),
+            locator: locator.to_string(),
             downloader: blossom::client(&blossom_server, Keys::generate()),
             blossom_server,
             lifetime,
