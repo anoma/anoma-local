@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use anoma_arm::Fr;
-use anoma_arm::field::from_bytes;
+use anoma_arm::field::{from_bytes, to_hex};
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys};
 use anoma_nostr_intent_pool::NostrIntentPool;
@@ -291,6 +291,21 @@ pub fn solver_choice(global: &GlobalOptions) -> Result<SolverChoice, CliError> {
             .collect::<Result<_, CliError>>()?,
         open: global.open,
     })
+}
+
+/// A solver as `--solver` takes it and as the commands print it: its identifier string, or its payload keys.
+pub fn solver_text(solver: &SolverRef) -> String {
+    match solver {
+        SolverRef::Identifier(identifier_string) => identifier_string.to_string(),
+        SolverRef::Keys(keys) => {
+            let digits: String = keys
+                .to_fields()
+                .into_iter()
+                .map(|field| to_hex(field)[2..].to_owned())
+                .collect();
+            format!("0x{digits}")
+        }
+    }
 }
 
 /// A provider of the RPC with no signer.

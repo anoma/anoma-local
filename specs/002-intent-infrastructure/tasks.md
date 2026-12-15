@@ -177,7 +177,7 @@ description: "Task list of the feature Intent Infrastructure"
 - [X] T048 [US4] Add the command `anoma-solver announce`, the announcement at the start of `run`, the announcement each time half of the pool lifetime passes, and `--nostr-key-file` to `crates/solver-service/src/main.rs` and `crates/solver-service/src/config.rs`, as `contracts/cli.md` states.
 - [X] T049 [US4] Implement `Wallet::solvers` and `Wallet::fee_warnings` in `crates/wallet/src/solvers.rs`: the four checks of research D8 with the resolver of spec 001, the errors of `contracts/formats.md`, and the latest announcement of each identifier. Add the errors `UnknownSolver` and `InvalidAnnouncement` to `crates/wallet/src/error.rs`.
 - [X] T050 [US4] Accept the identifier string of an announced solver in `SolverRef` in `crates/wallet/src/lib.rs` and in `--solver` in `crates/wallet-cli/src/main.rs`, and show the fee warnings before a send, with a confirmation unless `--yes` is given.
-- [ ] T051 [US4] Implement `Wallet::solver_records` in `crates/wallet/src/solvers.rs` as the view of `data-model.md` Solver record, and add the commands `solver list` and `solver records` to `crates/wallet-cli/src/main.rs`, with tests in `crates/wallet-cli/tests/cli.rs`.
+- [X] T051 [US4] Implement `Wallet::solver_records` in `crates/wallet/src/solvers.rs` as the view of `data-model.md` Solver record, and add the commands `solver list` and `solver records` to `crates/wallet-cli/src/main.rs`, with tests in `crates/wallet-cli/tests/cli.rs`.
 
 **Checkpoint**: The wallet finds, checks and chooses solvers, and shows what each chosen solver settled. US1 to US3 still pass.
 

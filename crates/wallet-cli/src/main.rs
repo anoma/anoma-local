@@ -218,6 +218,9 @@ enum Command {
     /// The submissions of the wallet in the pools.
     #[command(subcommand)]
     Submission(SubmissionCommand),
+    /// The solvers that announce themselves in the pools, and the submissions of each chosen solver.
+    #[command(subcommand)]
+    Solver(SolverCommand),
 }
 
 /// Why the keys of an identity rotate.
@@ -384,6 +387,15 @@ enum IntentCommand {
         #[arg(long, value_name = "N")]
         fee: u128,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SolverCommand {
+    /// Each solver with a valid announcement in the pools of --pool: its identifier string, its gas address, its logics
+    /// and its minimum fees.
+    List,
+    /// For each chosen solver, its submissions with their states, and the time to settle of each settled one.
+    Records,
 }
 
 #[derive(Debug, Subcommand)]
@@ -894,6 +906,8 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             })
         }
         Command::Submission(SubmissionCommand::List) => submission_list(global).await,
+        Command::Solver(SolverCommand::List) => solver_list(global).await,
+        Command::Solver(SolverCommand::Records) => solver_records(global).await,
         Command::Submission(SubmissionCommand::Resend { blob_hash }) => {
             submission_resend(global, blob_hash.0).await
         }
@@ -1466,15 +1480,8 @@ async fn submission_list(global: &GlobalOptions) -> Result<Output, CliError> {
     let mut list = Vec::new();
     for record in wallet.submissions()? {
         let blob_hash = alloy::hex::encode(record.blob_hash);
-        let submission_type = match record.submission_type {
-            SubmissionType::Intent => "intent",
-            SubmissionType::Fee => "fee",
-        };
-        let state = match record.state {
-            SubmissionState::Open => "open",
-            SubmissionState::Settled => "settled",
-            SubmissionState::Void => "void",
-        };
+        let submission_type = submission_type_name(record.submission_type);
+        let state = submission_state_name(record.state);
         let left = record.left_pools(now);
         let mut pools: Vec<(&str, u64)> = Vec::new();
         for receipt in &record.receipts {
@@ -1526,6 +1533,101 @@ async fn submission_list(global: &GlobalOptions) -> Result<Output, CliError> {
         text,
         json: Value::Array(list),
     })
+}
+
+/// Each solver with a valid announcement in the pools.
+async fn solver_list(global: &GlobalOptions) -> Result<Output, CliError> {
+    let wallet = open(global, Use::Pools).await?;
+    let mut text = String::new();
+    let mut list = Vec::new();
+    for announcement in wallet.solvers().await? {
+        text.push_str(&format!(
+            "{} gas {}\n",
+            announcement.identifier, announcement.submitter
+        ));
+        for logic_ref in &announcement.logic_refs {
+            text.push_str(&format!("  logic {}\n", to_hex(*logic_ref)));
+        }
+        let mut minimum_fees = Vec::new();
+        for minimum in &announcement.minimum_fees {
+            let kind = TokenKind {
+                logic_ref: minimum.logic_ref,
+                label_ref: minimum.label_ref,
+            };
+            let submission_type = submission_type_name(minimum.submission_type);
+            text.push_str(&format!(
+                "  minimum fee {} of {kind} for a {submission_type}\n",
+                minimum.quantity
+            ));
+            minimum_fees.push(json!({
+                "type": submission_type,
+                "kind": kind.to_string(),
+                "quantity": minimum.quantity.to_string(),
+            }));
+        }
+        list.push(json!({
+            "identifierString": announcement.identifier,
+            "gasAddress": announcement.submitter.to_string(),
+            "logicRefs": announcement.logic_refs.iter().map(|logic_ref| to_hex(*logic_ref)).collect::<Vec<_>>(),
+            "minimumFees": minimum_fees,
+            "sequenceNumber": announcement.sequence_number,
+            "createdAt": announcement.created_at,
+        }));
+    }
+    Ok(Output {
+        text,
+        json: Value::Array(list),
+    })
+}
+
+/// The submissions of each chosen solver, with their states and times to settle.
+async fn solver_records(global: &GlobalOptions) -> Result<Output, CliError> {
+    let mut wallet = open(global, Use::Local).await?;
+    let mut text = String::new();
+    let mut list = Vec::new();
+    for record in wallet.solver_records()? {
+        let solver = parts::solver_text(&record.solver);
+        text.push_str(&format!("{solver}\n"));
+        let mut submissions = Vec::new();
+        for submission in &record.submissions {
+            let blob_hash = alloy::hex::encode(submission.blob_hash);
+            let state = submission_state_name(submission.state);
+            text.push_str(&format!("  {blob_hash} {state}"));
+            if let Some(seconds) = submission.time_to_settle {
+                text.push_str(&format!(" in {seconds} s"));
+            }
+            text.push('\n');
+            submissions.push(json!({
+                "blobHash": blob_hash,
+                "state": state,
+                "createdAt": submission.created_at,
+                "timeToSettle": submission.time_to_settle,
+            }));
+        }
+        list.push(json!({
+            "solver": solver,
+            "submissions": submissions,
+        }));
+    }
+    Ok(Output {
+        text,
+        json: Value::Array(list),
+    })
+}
+
+fn submission_type_name(submission_type: SubmissionType) -> &'static str {
+    match submission_type {
+        SubmissionType::Intent => "intent",
+        SubmissionType::Fee => "fee",
+    }
+}
+
+fn submission_state_name(state: SubmissionState) -> &'static str {
+    match state {
+        SubmissionState::Open => "open",
+        SubmissionState::Settled => "settled",
+        SubmissionState::Void => "void",
+    }
 }
 
 /// The time in Unix seconds.

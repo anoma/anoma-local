@@ -731,6 +731,33 @@ fn yes_skips_the_confirmation_of_a_fee_below_the_minimum_fee_of_a_solver() -> Re
 }
 
 #[test]
+fn solver_list_fails_with_one_line_that_names_the_missing_option() -> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    let pool = ["--pool", "ws://127.0.0.1:7777@http://127.0.0.1:3000"];
+    for (arguments, option) in [(&[][..], "--pool"), (&pool[..], "--pool-lifetime")] {
+        let line = error_line(&store.run(&[arguments, &["solver", "list"]].concat())?)?;
+        ensure!(
+            line.contains(option),
+            "the error does not name {option}: {line}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn solver_records_shows_no_record_in_a_new_store() -> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    let records = store.json(&["solver", "records"])?;
+    ensure!(records.as_array().map(Vec::len) == Some(0), "{records}");
+    let output = store.run(&["solver", "records"])?;
+    ensure!(output.status.success(), "{output:?}");
+    ensure!(output.stdout.is_empty(), "{output:?}");
+    Ok(())
+}
+
+#[test]
 fn intent_list_shows_no_intent_in_a_new_store() -> Result<()> {
     let store = Store::new()?;
     store.json(&["identity", "new"])?;
