@@ -123,7 +123,8 @@ pub enum IdentityKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityRecord {
-    /// The number of the identity in its phrase.
+    /// The number of the identity in the wallet: for an owner identity, its number in the owner phrase. An issuer
+    /// identity takes the next free number, and its keys are those of issuer identity 0 of its own phrase.
     pub index: u32,
     pub kind: IdentityKind,
     pub identifier: Identifier,

@@ -119,15 +119,32 @@ pub fn prove_with_fee(
     solver: &GrumpkinPublicKeys,
 ) -> Result<PartialWithFee, Error> {
     check_balance(spends, outputs, fee)?;
+    prove_consumed_with_fee(
+        prover,
+        spends.iter().map(Spend::witness).collect(),
+        outputs,
+        fee,
+        solver,
+    )
+}
+
+/// Proves on the device one action that consumes the witnesses and creates the outputs, as `prove_with_fee` does. The
+/// caller checks that the consumed quantities are the created quantities plus the fee.
+pub(crate) fn prove_consumed_with_fee(
+    prover: &(dyn CircuitProver + Send + Sync),
+    consumed: Vec<ResourceWitness>,
+    outputs: &[Output],
+    fee: Fee,
+    solver: &GrumpkinPublicKeys,
+) -> Result<PartialWithFee, Error> {
     if outputs.is_empty() {
         return Err(Error::NoCreatedResource);
     }
     let rcv = Scalar::rand(&mut OsRng);
     let created_logic: Arc<dyn ResourceLogic> = Arc::new(TokenLogic::default());
     let resources =
-        spends
-            .iter()
-            .map(Spend::witness)
+        consumed
+            .into_iter()
             .chain(outputs.iter().map(|output| {
                 ResourceWitness::created(output.resource, Arc::clone(&created_logic))
             }))
