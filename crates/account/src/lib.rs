@@ -60,6 +60,9 @@ pub enum Error {
     /// The signature is not 64 bytes `r ‖ s` with low `s` by the owner key over the rotation message.
     #[error("the rotation signature is not a signature of the owner key over the rotation message")]
     InvalidRotationSignature,
+    /// The signature is not 64 bytes `r ‖ s` with low `s` by the owner key over the hash.
+    #[error("the signature is not a signature of the owner key over the hash")]
+    InvalidSignature,
     /// The signer did not sign the message.
     #[error("the signer did not sign the message")]
     Signature(#[source] signature::Error),
@@ -218,6 +221,17 @@ pub fn verify_rotation(
 /// Signs the 32 bytes of a hash: a user operation hash, or an ERC-1271 hash after the nested EIP-712 steps of ERC-7739.
 pub fn sign_hash<S: Signer<Signature> + ?Sized>(signer: &S, hash: B256) -> Result<Bytes, Error> {
     sign(signer, hash.as_slice())
+}
+
+/// Checks a signature of `sign_hash`: 64 bytes `r ‖ s` with low `s` by the owner key over the 32 bytes of the hash.
+pub fn verify_hash(owner_key: &PublicKey, hash: B256, signature: &[u8]) -> Result<(), Error> {
+    let key = verifying_key(owner_key)?;
+    let signature = Signature::from_slice(signature).map_err(|_| Error::InvalidSignature)?;
+    if signature.normalize_s() != signature {
+        return Err(Error::InvalidSignature);
+    }
+    key.verify(hash.as_slice(), &signature)
+        .map_err(|_| Error::InvalidSignature)
 }
 
 /// The 64 bytes `r ‖ s` of a signature over a message, with the low `s` that the account accepts.
