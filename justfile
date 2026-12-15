@@ -350,3 +350,7 @@ indexer-check: indexer-fmt-check indexer-typecheck indexer-lint indexer-test
 # Index the chain into PGlite, or into the Postgres of DATABASE_URL, and serve it; reloads on each change of the code
 indexer-dev: indexer-codegen
     cd indexer && {{ pnpm }} dev
+
+# Install the indexer, then index the chain into indexer/.ponder with PGlite and serve it; needs no database and resumes after a restart
+indexer-local: indexer-deps indexer-codegen
+    cd indexer && {{ pnpm }} start --schema local
