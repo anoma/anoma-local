@@ -39,6 +39,11 @@ pub fn token_logic_ref() -> Fr {
     Fr::from(101u64)
 }
 
+/// The logic ref of the intent logic, as the key hash that `RecordingProver` gives.
+pub fn intent_logic_ref() -> Fr {
+    Fr::from(102u64)
+}
+
 /// Records the circuit and the target of each proof, and gives an empty proof.
 #[derive(Debug, Default)]
 pub struct RecordingProver {
@@ -57,10 +62,10 @@ impl RecordingProver {
 
 impl CircuitProver for RecordingProver {
     fn verification_key(&self, circuit: &str) -> Result<VerificationKey, CircuitError> {
-        let hash = if circuit == anoma_token::CIRCUIT {
-            token_logic_ref()
-        } else {
-            Fr::from(0u64)
+        let hash = match circuit {
+            anoma_token::CIRCUIT => token_logic_ref(),
+            anoma_intent::CIRCUIT => intent_logic_ref(),
+            _ => Fr::from(0u64),
         };
         Ok(VerificationKey {
             fields: Vec::new(),
