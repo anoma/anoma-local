@@ -57,9 +57,9 @@ pub struct PendingTransaction {
 }
 
 /// A published or an unpublished external identity of the wallet, with the keys that find and spend its resources.
-struct Receiver {
-    owner: ResourceOwner,
-    internal_identity: InternalIdentity,
+pub(crate) struct Receiver {
+    pub(crate) owner: ResourceOwner,
+    pub(crate) internal_identity: InternalIdentity,
 }
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
@@ -167,7 +167,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
 
 /// The resources of the receivers in the payloads of `update`: each resource whose plaintext a receiver decrypts,
 /// whose commitment is the tag of the payload, and that the receiver can spend.
-fn discover(receivers: &[Receiver], update: &ChainUpdate) -> Vec<ResourceRecord> {
+pub(crate) fn discover(receivers: &[Receiver], update: &ChainUpdate) -> Vec<ResourceRecord> {
     let mut app_data: BTreeMap<Fr, (u64, AppData)> = BTreeMap::new();
     for payload in &update.payloads {
         let (_, data) = app_data
@@ -248,8 +248,9 @@ struct StateChanges {
 ///   chain, and a void intent stays void. After a reorg, a settled intent whose filling resource left the chain is
 ///   open or void again.
 /// - A resource whose commitment left the chain is removed. A resource whose nullifier is on chain is spent if a
-///   settled transaction or a settled intent of the wallet consumed it, else spent by someone else. Else it is
-///   reserved if a proved transaction, a transaction in the pool or an open intent consumes it, else unspent.
+///   settled transaction or a settled intent of the wallet consumed it, or if it is spent already (the restore marks
+///   so the resources spent before it), else spent by someone else. Else it is reserved if a proved transaction, a
+///   transaction in the pool or an open intent consumes it, else unspent.
 fn derive_states<T: StoreTx>(
     tx: &mut T,
     next_block: u64,
@@ -362,7 +363,7 @@ fn derive_states<T: StoreTx>(
         }
         changes.present.insert(record.commitment);
         let state = if nullifiers.contains(&record.nullifier) {
-            if spending.contains(&record.commitment) {
+            if spending.contains(&record.commitment) || record.state == ResourceState::Spent {
                 ResourceState::Spent
             } else {
                 ResourceState::SpentByOther

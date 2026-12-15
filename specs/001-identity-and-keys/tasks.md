@@ -179,13 +179,13 @@ description: "Task list of the feature Identity and Keys"
 
 ### Tests for User Story 4
 
-- [ ] T064 [P] [US4] Write the end-to-end test `crates/integration-test/tests/wallet_restore.rs` (`slow-tests`): rotate three times with tokens under each key, delete the store, restore from the phrase, and spend each token of the four owner keys (SC-001); a phrase with no use restores nothing and creates nothing (US4, scenario 2).
-- [ ] T065 [P] [US4] Write the unit tests `crates/wallet/tests/restore.rs` with the memory implementations: the restore stops after 20 identities in a row with no account and no resource, and after 20 unpublished external identities in a row with no resource (D7); it finds an identity that received resources with no account; it derives each key event up to the sequence number on the home chain; it refuses a store that is not empty.
+- [X] T064 [P] [US4] Write the end-to-end test `crates/integration-test/tests/wallet_restore.rs` (`slow-tests`): rotate three times with tokens under each key, delete the store, restore from the phrase, and spend each token of the four owner keys (SC-001); a phrase with no use restores nothing and creates nothing (US4, scenario 2).
+- [X] T065 [P] [US4] Write the unit tests `crates/wallet/tests/restore.rs` with the memory implementations: the restore stops after 20 identities in a row with no account and no resource, and after 20 unpublished external identities in a row with no resource (D7); it finds an identity that received resources with no account; it derives each key event up to the sequence number on the home chain; it refuses a store that is not empty.
 
 ### Implementation for User Story 4
 
-- [ ] T066 [US4] Implement `Wallet::restore` for an owner phrase in `crates/wallet/src/restore.rs`, as data-model.md (Restore) describes it: read the key state on the home chain, derive each key event, scan the settlement chain for each key event and its unpublished external identities, and use the gaps of D7 (FR-016, FR-017).
-- [ ] T067 [US4] Add the command `restore` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of it: its exit code, its one-line error, and the phrase only from a prompt or a file.
+- [X] T066 [US4] Implement `Wallet::restore` for an owner phrase in `crates/wallet/src/restore.rs`, as data-model.md (Restore) describes it: read the key state on the home chain, derive each key event, scan the settlement chain for each key event and its unpublished external identities, and use the gaps of D7 (FR-016, FR-017).
+- [X] T067 [US4] Add the command `restore` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of it: its exit code, its one-line error, and the phrase only from a prompt or a file.
 
 **Checkpoint**: US1 to US4 work alone.
 

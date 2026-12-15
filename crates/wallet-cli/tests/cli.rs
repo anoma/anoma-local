@@ -458,6 +458,7 @@ fn no_option_and_no_environment_variable_takes_a_secret() -> Result<()> {
         &["intent", "new", "--help"],
         &["issuer", "new", "--help"],
         &["mint", "--help"],
+        &["restore", "--help"],
     ] {
         let output = wallet(command, &[])?;
         ensure!(output.status.success(), "{output:?}");
@@ -477,5 +478,45 @@ fn no_option_and_no_environment_variable_takes_a_secret() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn restore_takes_the_phrase_from_a_file_and_creates_nothing_when_it_fails() -> Result<()> {
+    let store = Store::new()?;
+    let help = String::from_utf8(store.run(&["restore", "--help"])?.stdout)?;
+    ensure!(
+        help.contains("--phrase-file"),
+        "the phrase comes from a file or a prompt: {help}"
+    );
+    std::fs::write(store.path("phrase"), format!("{OTHER_PHRASE}\n"))?;
+    let phrase_file = store.path("phrase");
+
+    let line = error_line(&store.run(&["restore", "--phrase-file", &phrase_file])?)?;
+    ensure!(
+        line.contains("--rpc-url"),
+        "the restore reads the settlement chain: {line}"
+    );
+    ensure!(
+        !line.contains(OTHER_PHRASE.split_whitespace().next().unwrap_or_default()),
+        "the error shows no word of the phrase: {line}"
+    );
+    ensure!(
+        !std::fs::exists(store.path("wallet"))?,
+        "a failed restore leaves no store"
+    );
+
+    std::fs::write(store.path("bad phrase"), "abandon abandon\n")?;
+    let bad_file = store.path("bad phrase");
+    error_line(&store.run(&["restore", "--phrase-file", &bad_file])?)?;
+    let missing_file = store.path("missing");
+    let line = error_line(&store.run(&["restore", "--phrase-file", &missing_file])?)?;
+    ensure!(line.contains("recovery phrase file"), "{line}");
+
+    // A store with an identity is not empty.
+    store.json(&["identity", "new"])?;
+    let line = error_line(&store.run(&["restore", "--phrase-file", &phrase_file])?)?;
+    ensure!(line.contains("restore"), "{line}");
+    ensure!(store.json(&["identity", "list"])?.as_array().map(Vec::len) == Some(1));
     Ok(())
 }
