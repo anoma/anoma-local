@@ -62,6 +62,7 @@ async fn an_issuer_mints_tokens_of_one_kind_at_two_times_and_its_account_cannot_
         },
         secret_keys: solver_keys,
         token_logic: Arc::new(TokenLogic::default()),
+        minimum_fees: Vec::new(),
     };
     let (issuer_phrase, owner_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
     let mut issuer = common::wallet(&chain, &solver).await?;

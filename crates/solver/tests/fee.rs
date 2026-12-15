@@ -54,7 +54,7 @@ async fn solve_takes_the_fee_with_its_surplus_action_and_the_chain_executes_the_
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [alice, bob, sally, apple] = [1u64, 2, 4, 1001].map(Party::new);
     let [bob_keys, sally_keys] = std::array::from_fn(|_| GrumpkinSecretKeys::random());
-    let solver = solver(&sally, &sally_keys);
+    let solver = solver(&sally, &sally_keys)?;
 
     let mints = [fixtures::mint(
         &apple,
@@ -115,7 +115,7 @@ async fn solve_takes_the_fee_with_its_surplus_action_and_the_chain_executes_the_
 #[test]
 fn solve_skips_a_partial_transaction_whose_delta_is_not_its_fee() -> anyhow::Result<()> {
     let [alice, bob, sally, apple] = [1u64, 2, 4, 1001].map(Party::new);
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let mints = [fixtures::mint(
         &apple,
         token(&apple, APPLES, &alice, 11)?,
@@ -167,8 +167,8 @@ fn solve_skips_a_partial_transaction_whose_delta_is_not_its_fee() -> anyhow::Res
 #[test]
 fn solve_skips_a_fee_payload_for_another_solver() -> anyhow::Result<()> {
     let [alice, bob, sally, trent, apple] = [1u64, 2, 4, 6, 1001].map(Party::new);
-    let other_solver = solver(&trent, &GrumpkinSecretKeys::random());
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let other_solver = solver(&trent, &GrumpkinSecretKeys::random())?;
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let mints = [fixtures::mint(
         &apple,
         token(&apple, APPLES, &alice, 11)?,

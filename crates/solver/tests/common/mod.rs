@@ -8,9 +8,10 @@ use std::sync::Arc;
 use anoma_arm::belt::MembershipPath;
 use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::fixtures::{self, Party};
-use anoma_intent_pool::{PooledSubmission, Submission};
+use anoma_intent_pool::{MinimumFee, PooledSubmission, Submission, SubmissionType};
 use anoma_prover::action::{ActionWitness, ProvedAction};
 use anoma_solver::cp_sat::CpSatMatcher;
+use anoma_solver::matching::KindRef;
 use anoma_solver::{Solver, SurplusOwner};
 use anoma_token::TokenLogic;
 
@@ -22,9 +23,16 @@ pub fn issuers() -> [Party; 3] {
 }
 
 /// A solver with new keys that trades tokens of the token logic, and that creates its surplus and the fees for the
-/// external identity of `owner` with the payload keys of `owner_keys`.
-pub fn solver(owner: &Party, owner_keys: &GrumpkinSecretKeys) -> TestSolver {
-    Solver {
+/// external identity of `owner` with the payload keys of `owner_keys`. Its minimum fee is 0 for each type of
+/// submission and each kind of the issuers.
+pub fn solver(owner: &Party, owner_keys: &GrumpkinSecretKeys) -> anyhow::Result<TestSolver> {
+    let mut minimum_fees = Vec::new();
+    for submission_type in [SubmissionType::Intent, SubmissionType::Fee] {
+        for issuer in &issuers() {
+            minimum_fees.push(minimum_fee(submission_type, issuer, 0)?);
+        }
+    }
+    Ok(Solver {
         discovery: GrumpkinDiscovery,
         secret_keys: GrumpkinSecretKeys::random(),
         matcher: CpSatMatcher,
@@ -34,7 +42,31 @@ pub fn solver(owner: &Party, owner_keys: &GrumpkinSecretKeys) -> TestSolver {
             public_keys: owner_keys.public_keys(),
         },
         token_logic: Arc::new(TokenLogic::default()),
-    }
+        minimum_fees,
+    })
+}
+
+/// The kind of the tokens of `issuer`.
+pub fn kind(issuer: &Party) -> anyhow::Result<KindRef> {
+    Ok(KindRef {
+        logic_ref: fixtures::token_logic_ref()?,
+        label_ref: issuer.key_hash(),
+    })
+}
+
+/// The minimum fee of `quantity` tokens of `issuer` for the submissions of `submission_type`.
+pub fn minimum_fee(
+    submission_type: SubmissionType,
+    issuer: &Party,
+    quantity: u128,
+) -> anyhow::Result<MinimumFee> {
+    let kind = kind(issuer)?;
+    Ok(MinimumFee {
+        submission_type,
+        logic_ref: kind.logic_ref,
+        label_ref: kind.label_ref,
+        quantity,
+    })
 }
 
 /// The submission of the actions as a pool gives it, with the name that a test gives it as its id.

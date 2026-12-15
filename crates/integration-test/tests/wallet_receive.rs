@@ -58,6 +58,7 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         },
         secret_keys: solver_keys,
         token_logic: Arc::new(TokenLogic::default()),
+        minimum_fees: Vec::new(),
     };
     let (receiver_phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
     let mut receiver = common::wallet(&chain, &solver).await?;

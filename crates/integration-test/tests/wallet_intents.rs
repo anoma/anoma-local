@@ -21,7 +21,7 @@ use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party};
 use anoma_intent::IntentPayload;
-use anoma_intent_pool::MemorySubmissionId;
+use anoma_intent_pool::{MemorySubmissionId, MinimumFee, SubmissionType};
 use anoma_prover::{PartialTransaction, action};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::{Solver, SurplusOwner};
@@ -59,30 +59,6 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
     let work = TempDir::new()?;
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
-    let sally = Party::new(4);
-    let solver_keys = GrumpkinSecretKeys::random();
-    let solver = Solver {
-        discovery: GrumpkinDiscovery,
-        matcher: CpSatMatcher,
-        surplus_owner: SurplusOwner {
-            owner_key_hash: sally.key_hash(),
-            nullifier_key_commitment: sally.nullifier_key.commitment(),
-            public_keys: solver_keys.public_keys(),
-        },
-        secret_keys: solver_keys,
-        token_logic: Arc::new(TokenLogic::default()),
-    };
-    let phrase = RecoveryPhrase::generate();
-    let mut wallet = common::wallet(&chain, &solver).await?;
-    wallet.create_identity(&phrase)?;
-    let receiver = wallet.create_identity(&phrase)?;
-    let published = [0, receiver.index]
-        .into_iter()
-        .map(|index| Ok(phrase.internal_identity(index, 0)?.external_identity()))
-        .collect::<anyhow::Result<Vec<ExternalIdentity>>>()?;
-
-    // One mint transaction gives identity 0 one resource of each kind, and a second resource of kind 0 for the
-    // transfer.
     let issuers: Vec<Party> = (0..KINDS as u64)
         .map(|index| Party::new(1001 + index))
         .collect();
@@ -95,6 +71,39 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let sally = Party::new(4);
+    let solver_keys = GrumpkinSecretKeys::random();
+    let solver = Solver {
+        discovery: GrumpkinDiscovery,
+        matcher: CpSatMatcher,
+        surplus_owner: SurplusOwner {
+            owner_key_hash: sally.key_hash(),
+            nullifier_key_commitment: sally.nullifier_key.commitment(),
+            public_keys: solver_keys.public_keys(),
+        },
+        secret_keys: solver_keys,
+        token_logic: Arc::new(TokenLogic::default()),
+        minimum_fees: kinds
+            .iter()
+            .map(|kind| MinimumFee {
+                submission_type: SubmissionType::Intent,
+                logic_ref: kind.logic_ref,
+                label_ref: kind.label_ref,
+                quantity: 0,
+            })
+            .collect(),
+    };
+    let phrase = RecoveryPhrase::generate();
+    let mut wallet = common::wallet(&chain, &solver).await?;
+    wallet.create_identity(&phrase)?;
+    let receiver = wallet.create_identity(&phrase)?;
+    let published = [0, receiver.index]
+        .into_iter()
+        .map(|index| Ok(phrase.internal_identity(index, 0)?.external_identity()))
+        .collect::<anyhow::Result<Vec<ExternalIdentity>>>()?;
+
+    // One mint transaction gives identity 0 one resource of each kind, and a second resource of kind 0 for the
+    // transfer.
     let mut mints = PartialTransaction {
         actions: Vec::new(),
         rcv_total: anoma_arm::Scalar::from(0u64),

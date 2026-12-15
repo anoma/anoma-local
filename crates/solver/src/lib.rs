@@ -15,7 +15,7 @@ use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::Discovery;
 use anoma_intent::{FeePayload, IntentPayload, Mismatch};
-use anoma_intent_pool::PooledSubmission;
+use anoma_intent_pool::{MinimumFee, PooledSubmission, SubmissionType};
 use anoma_prover::PartialTransaction;
 use anoma_prover::action::{self, ActionWitness, ProvedAction};
 use anoma_prover::circuit_prover::{CircuitError, CircuitProver, VerificationKey};
@@ -37,8 +37,8 @@ pub enum Error {
     Discovery(Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// A solver: its discovery scheme and its secret keys in it, its matcher, the owner of its surplus, and the logic of the
-/// tokens that it trades.
+/// A solver: its discovery scheme and its secret keys in it, its matcher, the owner of its surplus, the logic of the
+/// tokens that it trades, and its minimum fees.
 pub struct Solver<D: Discovery, M> {
     pub discovery: D,
     pub secret_keys: D::SecretKeys,
@@ -46,6 +46,9 @@ pub struct Solver<D: Discovery, M> {
     pub surplus_owner: SurplusOwner<D::PublicKeys>,
     /// The only logic of the solver: it skips the submissions with another logic ref.
     pub token_logic: Arc<dyn ResourceLogic>,
+    /// The smallest fee for each type of submission and kind, at most one entry for each pair. The solver skips each
+    /// submission of a type and kind with no entry.
+    pub minimum_fees: Vec<MinimumFee>,
 }
 
 /// The external identity for which the solver creates its surplus, which holds the fees: the key hash of its owner key,
@@ -84,6 +87,10 @@ pub enum SkipReason {
     /// A nullifier of the actions repeats in them or in an earlier submission, which makes the contract revert the
     /// whole transaction.
     RepeatedNullifier,
+    /// The solver states no minimum fee for this type of submission and the kind of its fee.
+    NoMinimumFee(SubmissionType, KindRef),
+    /// The fee is below the minimum fee of the solver for this type of submission and the kind of the fee.
+    BelowMinimumFee(SubmissionType, KindRef),
 }
 
 /// A submission that the solver can fill: the orders that its matcher fills together, the payload of an intent, and
@@ -225,7 +232,15 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         let intents = plaintexts
             .iter()
             .filter_map(|fields| IntentPayload::<D::PublicKeys>::from_fields(fields).ok())
-            .map(|payload| intent_candidate(payload, actions, token_logic_ref, intent_logic_ref));
+            .map(|payload| {
+                intent_candidate(
+                    payload,
+                    actions,
+                    token_logic_ref,
+                    intent_logic_ref,
+                    &self.minimum_fees,
+                )
+            });
         let fees = plaintexts
             .iter()
             .filter_map(|fields| FeePayload::from_fields(fields).ok())
@@ -303,12 +318,14 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
     }
 }
 
-/// The candidate of an intent payload whose logic refs are all `token_logic_ref` and that describes the actions.
+/// The candidate of an intent payload whose logic refs are all `token_logic_ref`, that describes the actions, and whose
+/// fee reaches the minimum fee for intents of its kind. An intent with no explicit fee leaves 0 of the kind of its offer.
 fn intent_candidate<A>(
     payload: IntentPayload<A>,
     actions: &[ProvedAction],
     token_logic_ref: Fr,
     intent_logic_ref: Fr,
+    minimum_fees: &[MinimumFee],
 ) -> Result<Candidate<A>, SkipReason> {
     if let Some(other) = [payload.offer.logic_ref, payload.terms.want_logic_ref]
         .into_iter()
@@ -320,6 +337,23 @@ fn intent_candidate<A>(
     let partial = payload
         .check(actions, intent_logic_ref)
         .map_err(SkipReason::Mismatch)?;
+    let (fee_kind, fee_quantity) = match payload.fee {
+        Some(fee) => (
+            KindRef {
+                logic_ref: fee.logic_ref,
+                label_ref: fee.label_ref,
+            },
+            fee.quantity.get(),
+        ),
+        None => (
+            KindRef {
+                logic_ref: payload.offer.logic_ref,
+                label_ref: payload.offer.label_ref,
+            },
+            0,
+        ),
+    };
+    check_minimum_fee(minimum_fees, SubmissionType::Intent, fee_kind, fee_quantity)?;
     let mut orders = vec![order(&payload)];
     orders.extend(payload.fee.map(|fee| {
         fee_order(
@@ -358,6 +392,27 @@ fn fee_candidate<A>(
         intent: None,
         partial,
     })
+}
+
+/// Whether `quantity` of `kind` reaches the minimum fee for submissions of `submission_type`.
+fn check_minimum_fee(
+    minimum_fees: &[MinimumFee],
+    submission_type: SubmissionType,
+    kind: KindRef,
+    quantity: u128,
+) -> Result<(), SkipReason> {
+    let minimum = minimum_fees
+        .iter()
+        .find(|minimum| {
+            minimum.submission_type == submission_type
+                && minimum.logic_ref == kind.logic_ref
+                && minimum.label_ref == kind.label_ref
+        })
+        .ok_or(SkipReason::NoMinimumFee(submission_type, kind))?;
+    if quantity < minimum.quantity {
+        return Err(SkipReason::BelowMinimumFee(submission_type, kind));
+    }
+    Ok(())
 }
 
 /// Whether no nullifier repeats, in `nullifiers` or in `seen`; then it adds them to `seen`.
