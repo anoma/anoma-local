@@ -11,10 +11,11 @@ use anoma_arm::field::to_hex;
 use anoma_bindings::deployments::{Deployment, DeploymentFile, Deployments, HomeDeployment};
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{ExternalIdentity, IdentifierString};
+use anoma_wallet::intents::Tokens;
 use anoma_wallet::scan::ScanReport;
-use anoma_wallet::store::{IdentityKind, SqlCipherStore, StoreTx, WalletStore};
+use anoma_wallet::store::{IdentityKind, IntentState, SqlCipherStore, StoreTx, WalletStore};
 use anoma_wallet::transaction::Fee;
-use anoma_wallet::{Error, Wallet};
+use anoma_wallet::{Error, TokenKind, Wallet};
 use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -108,7 +109,6 @@ struct GlobalOptions {
 }
 
 #[derive(Debug, Subcommand)]
-#[expect(clippy::large_enum_variant, reason = "each run parses one command")]
 enum Command {
     /// The identities of the wallet.
     #[command(subcommand)]
@@ -142,6 +142,9 @@ enum Command {
         #[arg(long, value_name = "N")]
         fee: u128,
     },
+    /// The intents of the wallet.
+    #[command(subcommand)]
+    Intent(IntentCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -158,6 +161,50 @@ enum IdentityCommand {
     List,
     /// The identifier string and the key state of an identity.
     Show { identity: u32 },
+}
+
+#[derive(Debug, Subcommand)]
+#[expect(clippy::large_enum_variant, reason = "each run parses one command")]
+enum IntentCommand {
+    /// Gives up tokens for other tokens through the solver. The solver keeps what `--give` gives beyond what the
+    /// matched intents want.
+    New {
+        /// The identity that gives.
+        #[arg(long, value_name = "IDENTITY")]
+        from: u32,
+        /// The identifier string of the issuer of the tokens that the intent gives up, and their quantity.
+        #[arg(long, value_name = "ISSUER:N")]
+        give: IssuerQuantity,
+        /// The identifier string of the issuer of the tokens that the intent wants, and their quantity.
+        #[arg(long, value_name = "ISSUER:N")]
+        want: IssuerQuantity,
+    },
+    /// The intents, with their states.
+    List,
+}
+
+/// A quantity of the tokens of an issuer, as `<ISSUER>:<N>`.
+#[derive(Clone, Debug)]
+struct IssuerQuantity {
+    issuer: IdentifierString,
+    quantity: u128,
+}
+
+impl FromStr for IssuerQuantity {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (issuer, quantity) = text
+            .rsplit_once(':')
+            .ok_or("expected <ISSUER>:<N>, with no quantity after the identifier string")?;
+        let quantity = quantity.parse().map_err(|error| {
+            format!("expected <ISSUER>:<N>, but {quantity} after the last colon is not a quantity: {error}")
+        })?;
+        let issuer = issuer
+            .parse()
+            .map_err(|error| format!("the issuer {issuer}: {error}"))?;
+        Ok(Self { issuer, quantity })
+    }
 }
 
 fn main() -> ExitCode {
@@ -351,6 +398,68 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 }),
             })
         }
+        Command::Intent(IntentCommand::New { from, give, want }) => {
+            let mut wallet = open(global, Use::Send).await?;
+            let offer = Tokens {
+                kind: wallet.token_kind(&give.issuer).await?,
+                quantity: give.quantity,
+            };
+            let want = Tokens {
+                kind: wallet.token_kind(&want.issuer).await?,
+                quantity: want.quantity,
+            };
+            let created = wallet.create_intent(from, offer, want, None).await?;
+            Ok(Output {
+                text: format!(
+                    "intent {} in the pool as {}\n",
+                    created.intent, created.pool_id
+                ),
+                json: json!({
+                    "intent": created.intent,
+                    "poolId": created.pool_id.to_string(),
+                    "offered": created.offered.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
+                }),
+            })
+        }
+        Command::Intent(IntentCommand::List) => {
+            let mut wallet = open(global, Use::Local).await?;
+            let mut text = String::new();
+            let mut list = Vec::new();
+            for intent in wallet.intents()? {
+                let state = match intent.state {
+                    IntentState::Open => "open",
+                    IntentState::Settled => "settled",
+                    IntentState::Void => "void",
+                    IntentState::Cancelled => "cancelled",
+                };
+                let kind = TokenKind {
+                    logic_ref: intent.terms.want_logic_ref,
+                    label_ref: intent.terms.want_label_ref,
+                };
+                text.push_str(&format!(
+                    "intent {} {state}: wants {} of {kind} for identity {}, offers {} resources\n",
+                    intent.id,
+                    intent.terms.want_quantity,
+                    intent.receiver.identity,
+                    intent.offered.len()
+                ));
+                list.push(json!({
+                    "intent": intent.id,
+                    "state": state,
+                    "identity": intent.receiver.identity,
+                    "sequenceNumber": intent.receiver.sequence_number,
+                    "want": {
+                        "kind": kind.to_string(),
+                        "quantity": intent.terms.want_quantity.to_string(),
+                    },
+                    "offered": intent.offered.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
+                }));
+            }
+            Ok(Output {
+                text,
+                json: Value::Array(list),
+            })
+        }
     }
 }
 
@@ -537,6 +646,14 @@ fn scan_output(report: &ScanReport) -> Output {
             "transaction {id} failed: another transaction spent a resource first\n"
         ));
     }
+    for id in &report.settled_intents {
+        text.push_str(&format!("intent {id} settled\n"));
+    }
+    for id in &report.void_intents {
+        text.push_str(&format!(
+            "intent {id} void: another transaction spent an offered resource first\n"
+        ));
+    }
     for pending in &report.pending {
         text.push_str(&format!(
             "transaction {} in the pool for {} blocks{}\n",
@@ -576,6 +693,8 @@ fn scan_output(report: &ScanReport) -> Output {
             "spentByOther": report.spent_by_other.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
             "settled": report.settled,
             "failed": report.failed,
+            "settledIntents": report.settled_intents,
+            "voidIntents": report.void_intents,
             "pending": report.pending.iter().map(|pending| json!({
                 "transaction": pending.id,
                 "age": pending.age,

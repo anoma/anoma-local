@@ -15,7 +15,7 @@ fn wallet(arguments: &[&str], environment: &[(&str, &str)]) -> Result<Output> {
 
 #[test]
 fn exits_with_the_code_of_the_contract() -> Result<()> {
-    let cases: [(&str, &[&str], i32); 6] = [
+    let cases: [(&str, &[&str], i32); 7] = [
         ("help", &["--help"], 0),
         ("version", &["--version"], 0),
         (
@@ -42,6 +42,20 @@ fn exits_with_the_code_of_the_contract() -> Result<()> {
                 "ws://127.0.0.1:7777",
                 "--pool-lifetime",
                 "day",
+            ],
+            2,
+        ),
+        (
+            "give without quantity",
+            &[
+                "intent",
+                "new",
+                "--from",
+                "0",
+                "--give",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002",
+                "--want",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000003:1",
             ],
             2,
         ),
@@ -254,6 +268,18 @@ fn identity_add_takes_the_phrase_from_a_file() -> Result<()> {
 }
 
 #[test]
+fn intent_list_shows_no_intent_in_a_new_store() -> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    let intents = store.json(&["intent", "list"])?;
+    ensure!(intents.as_array().map(Vec::len) == Some(0), "{intents}");
+    let output = store.run(&["intent", "list"])?;
+    ensure!(output.status.success(), "{output:?}");
+    ensure!(output.stdout.is_empty(), "{output:?}");
+    Ok(())
+}
+
+#[test]
 fn an_error_is_one_line_that_names_the_item() -> Result<()> {
     let store = Store::new()?;
     let line = error_line(&store.run(&["identity", "list"])?)?;
@@ -263,7 +289,7 @@ fn an_error_is_one_line_that_names_the_item() -> Result<()> {
     );
 
     store.json(&["identity", "new"])?;
-    let cases: [(&[&str], &str); 4] = [
+    let cases: [(&[&str], &str); 5] = [
         (&["identity", "show", "5"], "5"),
         (&["scan"], "--rpc-url"),
         (&["balance", "5"], "5"),
@@ -280,6 +306,19 @@ fn an_error_is_one_line_that_names_the_item() -> Result<()> {
                 "1",
                 "--fee",
                 "1",
+            ],
+            "--pool-relay",
+        ),
+        (
+            &[
+                "intent",
+                "new",
+                "--from",
+                "0",
+                "--give",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002:5",
+                "--want",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000003:3",
             ],
             "--pool-relay",
         ),
@@ -300,7 +339,11 @@ fn an_error_is_one_line_that_names_the_item() -> Result<()> {
 
 #[test]
 fn no_option_and_no_environment_variable_takes_a_secret() -> Result<()> {
-    for command in [&["--help"][..], &["identity", "add", "--help"]] {
+    for command in [
+        &["--help"][..],
+        &["identity", "add", "--help"],
+        &["intent", "new", "--help"],
+    ] {
         let output = wallet(command, &[])?;
         ensure!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout)?;

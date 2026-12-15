@@ -252,7 +252,7 @@ Spec 002 owns this decision now ([002 research.md](../002-intent-infrastructure/
 **Alternatives considered**:
 
 - **`isNullifierContained` and the paths from the provider**: rejected. The provider learns the resources of the user.
-- **The Envio indexer of `indexer/`**: deferred to the feature on sync. The user must run it or trust its operator, and the wallet must still hide which resources it asks about.
+- **The indexer of `indexer/`**: deferred to the feature on sync. The user must run it or trust its operator, and the wallet must still hide which resources it asks about.
 
 ## D10: The wallet store is SQLite with SQLCipher and a key from Argon2id
 

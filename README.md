@@ -25,7 +25,7 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 | `crates/account` | The client of the `P256Account`: key digests, rotation messages and signatures of a P-256 key |
 | `crates/belt-ffi` | The commitment tree of `crates/arm` as a command, which the differential contract tests run |
 | `crates/integration-test` | The fixtures and the anvil chain of the end-to-end tests |
-| `indexer/` | An Envio indexer of the events of the `AnomaVerifier`, which Anoma or a user can run |
+| `indexer/` | A Ponder indexer of the events of the `AnomaVerifier`: a public instance on Postgres, or a local instance with no database to install |
 
 ## Components
 
@@ -65,7 +65,7 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 - Rust (stable) and Go 1.26.8 or later.
 - Foundry 1.9 or later, and Bun for solhint.
 - nargo 1.0.0 and bb 6.1.0. Set `NARGO` and `BB` if they are not on the `PATH`.
-- Node.js 22.15 or later and pnpm 9.15.9 for the indexer. See [indexer/README.md](indexer/README.md).
+- Node.js 22.15 or later and pnpm 9.15.9 for the indexer, and Postgres only for a public instance of it. See [indexer/README.md](indexer/README.md).
 - OR-Tools 9.15 for the solver. `just crates-tooling` installs it on arm64 macOS and x86_64 Ubuntu 24.04 into `~/.ortools`. On other systems, install it and set `ORTOOLS_PREFIX`.
 
 ## Checks
@@ -77,6 +77,10 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 `just crates-prove-times` prints the time of each proof of a wrap, a transfer, an unwrap, a transfer with change and a split into three as a Markdown table. `just crates-execution-gas` executes them on anvil with the Osaka hardfork and prints their gas. Both use the same keys.
 
 `just crates-groth16-verifier` writes the Solidity verifier of these keys to `contracts/src/Groth16Verifier.sol`. Pass another path as an argument to write it elsewhere. The verifier contains the Groth16 verifying key of the root circuit, so each change of the root circuit or of the keys needs a new verifier. A comment below its license identifier names the key hash of the root circuit, and `just groth16-verifier-check` checks that hash against the compiled root circuit. CI runs this check only for `main`, so the root circuit can change on `next` without a new setup. The committed verifier comes from a single-party setup on one machine: only that machine has the proving key, and it can make false proofs. Use it for tests only.
+
+## Deployment
+
+`just contracts-deploy <deployer> <rpc-url>` deploys `contracts/src/Groth16Verifier.sol` and the AnomaVerifier that calls it, with the keystore account `<deployer>`. `just contracts-simulate <rpc-url>` runs the same deployment without sending it. Both run `just groth16-verifier-check` first. The script deploys with CREATE2 through the deterministic deployment proxy, so the same verifier gives the same addresses on each chain. The Groth16 verifier stays if it is already deployed, and the script reverts if the AnomaVerifier is. `contracts/creation-code-hashes.json` records the keccak256 hash of the creation code of both contracts, and the script reverts before it sends a transaction if the built code has another hash, for example because the source changed or another compiler built it. After a change to the contracts or to the Groth16 verifier, run `just contracts-gen-code-hashes`. CI checks the file with `just contracts-code-hashes-check`. A new root circuit or new keys give a new Groth16 verifier, and with it a new AnomaVerifier. The committed verifier is for tests only (see above), so a deployment with it is for tests only too.
 
 ## License
 

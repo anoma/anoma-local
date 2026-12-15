@@ -7,11 +7,10 @@ use std::sync::Arc;
 
 use alloy::primitives::Bytes;
 use anoma_arm::Fr;
-use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::resource::Resource;
-use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_discovery::GrumpkinSecretKeys;
 use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId};
-use anoma_wallet::chain::{ExecutedAction, MemoryChainReader, PayloadBlob, PayloadKind};
+use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{
     Identifier, IdentifierString, InternalIdentity, KeyEvent, SignedKeyEvent,
@@ -126,84 +125,34 @@ impl Setup {
             is_ephemeral: false,
             rand_seed: Fr::from(seed + 1),
         };
-        let app_data = GrumpkinDiscovery.app_data(
+        common::receive(
+            &self.chain,
+            &resource,
             &external_identity.grumpkin_public_keys(),
-            &resource.to_fields(),
-            DeletionCriterion::Never,
         )?;
-        let commitment = resource.commitment();
-        let mut payloads = Vec::new();
-        for (kind, blobs) in [
-            (PayloadKind::Discovery, &app_data.discovery_payload),
-            (PayloadKind::Resource, &app_data.resource_payload),
-        ] {
-            payloads.extend(blobs.iter().enumerate().map(|(index, blob)| PayloadBlob {
-                block: 0,
-                kind,
-                tag: commitment,
-                index: index as u64,
-                bytes: blob.bytes.clone(),
-            }));
-        }
-        self.chain.push_block(
-            vec![ExecutedAction {
-                block: 0,
-                nullifiers: Vec::new(),
-                commitments: vec![commitment],
-            }],
-            payloads,
-        );
         Ok(resource)
     }
 
     /// Puts in a new block an action of another party that spends the resource of `owner`.
     fn spend_by_other(&self, owner: &InternalIdentity, resource: &Resource) -> anyhow::Result<()> {
-        self.chain.push_block(
-            vec![ExecutedAction {
-                block: 0,
-                nullifiers: vec![resource.nullifier(owner.nullifier_key())?],
-                commitments: Vec::new(),
-            }],
-            Vec::new(),
-        );
+        common::spend(&self.chain, resource.nullifier(owner.nullifier_key())?);
         Ok(())
     }
 
-    /// Puts the actions of the pooled intent in a new block, as the AnomaVerifier executes them: the nullifiers, the
-    /// commitments, and the payload blobs that are never deleted.
+    /// Puts the actions of the pooled intent in a new block, as the AnomaVerifier executes them.
     async fn execute(&self, id: MemorySubmissionId) -> anyhow::Result<()> {
         let intents = self.wallet.parts().pool.submissions().await?;
         let intent = intents
             .into_iter()
             .find(|intent| intent.id == id)
             .ok_or_else(|| anyhow::anyhow!("the pool has the intent"))?;
-        let mut actions = Vec::new();
-        let mut payloads = Vec::new();
-        for proved in &intent.submission.actions {
-            actions.push(ExecutedAction {
-                block: 0,
-                nullifiers: proved.action.nullifiers().collect(),
-                commitments: proved.action.commitments().collect(),
-            });
-            for resource in &proved.action.resources {
-                for (kind, blobs) in [
-                    (PayloadKind::Discovery, &resource.app_data.discovery_payload),
-                    (PayloadKind::Resource, &resource.app_data.resource_payload),
-                ] {
-                    let kept = blobs
-                        .iter()
-                        .filter(|blob| blob.deletion_criterion == DeletionCriterion::Never);
-                    payloads.extend(kept.enumerate().map(|(index, blob)| PayloadBlob {
-                        block: 0,
-                        kind,
-                        tag: resource.tag,
-                        index: index as u64,
-                        bytes: blob.bytes.clone(),
-                    }));
-                }
-            }
-        }
-        self.chain.push_block(actions, payloads);
+        let actions: Vec<_> = intent
+            .submission
+            .actions
+            .into_iter()
+            .map(|proved| proved.action)
+            .collect();
+        common::execute(&self.chain, &actions);
         Ok(())
     }
 

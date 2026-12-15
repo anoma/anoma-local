@@ -90,6 +90,10 @@ pub enum Error {
     },
     #[error("the wallet has no identity {identity}")]
     UnknownIdentity { identity: u32 },
+    #[error("the wallet has no intent {intent}")]
+    UnknownIntent { intent: u64 },
+    #[error("intent {intent} is not open")]
+    IntentNotOpen { intent: u64 },
     #[error("identity {identity} is an issuer identity, which never rotates")]
     IssuerCannotRotate { identity: u32 },
     #[error(

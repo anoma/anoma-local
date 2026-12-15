@@ -70,6 +70,9 @@ jobs:
       - name: Run Forge fmt
         run: just contracts-fmt-check
 
+      - name: Check the creation code hashes
+        run: just contracts-code-hashes-check
+
       # The differential tests run a Rust binary, which `just contracts-test` builds.
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

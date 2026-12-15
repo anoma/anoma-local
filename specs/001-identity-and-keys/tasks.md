@@ -129,14 +129,14 @@ description: "Task list of the feature Identity and Keys"
 
 ### Tests for User Story 2
 
-- [ ] T046 [P] [US2] Write the end-to-end test `crates/integration-test/tests/wallet_intents.rs` (`slow-tests`): eight intents over different tokens and one transfer of one identity, filled by the solver in a random order, each settles (SC-003); no key in a payload matches a published external identity (SC-012); of two intents on the same token, one settles and the wallet shows the other as void (US2, scenario 3).
-- [ ] T047 [P] [US2] Write the unit tests `crates/wallet/tests/intents.rs`: each intent binds a new `j`, and no two intents share a key (FR-025); no key of an intent is a key of the published external identity; `scan` finds the resources of the unpublished external identities; an intent becomes settled or void as data-model.md (State transitions, Intent) says.
+- [X] T046 [P] [US2] Write the end-to-end test `crates/integration-test/tests/wallet_intents.rs` (`slow-tests`): eight intents over different tokens and one transfer of one identity, filled by the solver in a random order, each settles (SC-003); no key in a payload matches a published external identity (SC-012); of two intents on the same token, one settles and the wallet shows the other as void (US2, scenario 3).
+- [X] T047 [P] [US2] Write the unit tests `crates/wallet/tests/intents.rs`: each intent binds a new `j`, and no two intents share a key (FR-025); no key of an intent is a key of the published external identity; `scan` finds the resources of the unpublished external identities; an intent becomes settled or void as data-model.md (State transitions, Intent) says.
 
 ### Implementation for User Story 2
 
-- [ ] T048 [US2] Implement `Wallet::create_intent` in `crates/wallet/src/intents.rs`: take the next `j` in `data-model.md` Wallet store.unpublished_identities, derive the unpublished external identity of the current key event (D6), bind it in the terms and the payload with `anoma-intent`, reserve the offered resources, keep the intent in `data-model.md` Wallet store.intents, and put it in the pool (FR-009, FR-025).
-- [ ] T049 [US2] Extend `Wallet::scan` in `crates/wallet/src/scan.rs`: find the resources of the unpublished external identities of each key event, and settle or void the intents and the transactions with the Intent and Transaction transitions of data-model.md.
-- [ ] T050 [US2] Add the commands `intent new` and `intent list` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of each new command: its exit code, its one-line error, and no secret taken from an option or an environment variable.
+- [X] T048 [US2] Implement `Wallet::create_intent` in `crates/wallet/src/intents.rs`: take the next `j` in `data-model.md` Wallet store.unpublished_identities, derive the unpublished external identity of the current key event (D6), bind it in the terms and the payload with `anoma-intent`, reserve the offered resources, keep the intent in `data-model.md` Wallet store.intents, and put it in the pool (FR-009, FR-025).
+- [X] T049 [US2] Extend `Wallet::scan` in `crates/wallet/src/scan.rs`: find the resources of the unpublished external identities of each key event, and settle or void the intents and the transactions with the Intent and Transaction transitions of data-model.md.
+- [X] T050 [US2] Add the commands `intent new` and `intent list` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of each new command: its exit code, its one-line error, and no secret taken from an option or an environment variable.
 
 **Checkpoint**: US1 and US2 work alone.
 
