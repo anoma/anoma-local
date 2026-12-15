@@ -79,6 +79,25 @@ pub enum Error {
     NotOnChain { commitment: Fr },
     #[error("the partial transaction creates no resource, so no resource carries its fee payload")]
     NoCreatedResource,
+    #[error("the wallet has no resource with the commitment {}", crate::to_hex(*commitment))]
+    UnknownResource { commitment: Fr },
+    #[error(
+        "the resource with the commitment {} is spent, so no move consumes it",
+        crate::to_hex(*commitment)
+    )]
+    ResourceSpent { commitment: Fr },
+    #[error("the move consumes no resource")]
+    EmptyMove,
+    #[error(
+        "the move consumes resources of the identities {first} and {other}, and a move takes the resources of one \
+         identity"
+    )]
+    MixedIdentities { first: u32, other: u32 },
+    #[error("the rotation of identity {identity} cannot be signed: {source}")]
+    Sign {
+        identity: u32,
+        source: anoma_account::Error,
+    },
     #[error("the kind {kind} has no fee policy, so the wallet does not move its resources")]
     NoFeePolicy { kind: TokenKind },
     /// A key event on the home chain that the phrase does not derive: someone else has the recovery phrase.

@@ -1,7 +1,8 @@
 //! The scan of the settlement chain for the resources of the wallet (FR-014, FR-015). The wallet reads every event of
 //! the AnomaVerifier, keeps the commitment tree and the nullifiers, and finds its resources by trial decryption (D9).
 //! The state of each resource, each transaction and each intent comes from the chain: the scan derives it again after
-//! each read.
+//! each read. The scan then reads the key events of each identity on the home chain, and moves the unspent resources
+//! of earlier keys.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,12 +15,14 @@ use anoma_intent::Terms;
 use anoma_intent_pool::IntentPool;
 
 use crate::chain::{ChainCursor, ChainReader, ChainUpdate, PayloadKind, ReadError};
-use crate::identity::InternalIdentity;
-use crate::resolver::KeyStateReader;
+use crate::identity::{InternalIdentity, SignedKeyEvent};
+use crate::resolver::{KeyStateReader, check_key_events};
+use crate::rotation::plan_earlier_moves;
 use crate::store::{
-    IntentState, ResourceOwner, ResourceRecord, ResourceState, StoreTx, TransactionRecord,
-    TransactionState, WalletStore,
+    IdentityKind, IdentityRecord, IntentState, KeyEventState, ResourceOwner, ResourceRecord,
+    ResourceState, StoreTx, TransactionKind, TransactionRecord, TransactionState, WalletStore,
 };
+use crate::transaction::{UnmovedReason, UnmovedResource, current_key_event, kind_of, plan_move};
 use crate::{Error, Stop, Wallet, transact};
 
 /// What a scan found and changed.
@@ -38,12 +41,34 @@ pub struct ScanReport {
     /// The IDs of the intents that became void since the last scan: another transaction consumed an offered resource
     /// first.
     pub void_intents: Vec<u64>,
+    /// The IDs of the intents that a move of the wallet cancelled since the last scan: the move settled.
+    pub cancelled_intents: Vec<u64>,
     /// Each transaction in the pool, with its age.
     pub pending: Vec<PendingTransaction>,
     /// Whether a reorg made the scan read again from the deployment block.
     pub reorged: bool,
     /// The cursor after the scan.
     pub cursor: Option<ChainCursor>,
+    /// The key events of the wallet that a key event of the home chain with the same sequence number replaced since
+    /// the last scan, or that follow such a key event.
+    pub superseded: Vec<KeyEventId>,
+    /// The key events that left the home chain since the last scan. They are signed again, and the user can submit
+    /// them again.
+    pub reverted_key_events: Vec<KeyEventId>,
+    /// The key events on the home chain after the latest key event of the wallet: another wallet of the identity made
+    /// them, and `follow_rotation` takes them.
+    pub other_key_events: Vec<KeyEventId>,
+    /// The IDs of the moves that the scan sent: one for each unspent resource of a key event before the current one.
+    pub moves: Vec<u64>,
+    /// The unspent resources of earlier key events that the scan did not move.
+    pub unmoved: Vec<UnmovedResource>,
+}
+
+/// A key event of an identity of the wallet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KeyEventId {
+    pub identity: u32,
+    pub sequence_number: u64,
 }
 
 /// A transaction in the pool that has not settled (data-model, State transitions).
@@ -159,10 +184,157 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         report.failed = changes.failed;
         report.settled_intents = changes.settled_intents;
         report.void_intents = changes.void_intents;
+        report.cancelled_intents = changes.cancelled_intents;
         report.pending = changes.pending;
         report.cursor = Some(cursor);
+        self.read_home_chain(&mut report).await?;
+        self.move_late_resources(&mut report).await?;
         Ok(report)
     }
+
+    /// Reads the key events of each identity on the home chain, and derives the state of each key event of the wallet
+    /// from them (data-model, State transitions). A key event that is on the home chain is on chain. A key event of
+    /// the home chain with the same sequence number and other content supersedes the key event of the wallet and each
+    /// later one. A key event that left the home chain is signed again.
+    async fn read_home_chain(&mut self, report: &mut ScanReport) -> Result<(), Error> {
+        for identity in self.identities()? {
+            let on_chain = self
+                .parts
+                .key_states
+                .key_events(identity.identifier)
+                .await
+                .map_err(Error::key_states)?;
+            check_key_events(&self.parts.home, identity.identifier, &on_chain)?;
+            let changes = transact(&mut self.store, |tx| {
+                derive_key_event_states(tx, identity, &on_chain)
+            })?;
+            report.superseded.extend(changes.superseded);
+            report.reverted_key_events.extend(changes.reverted);
+            report.other_key_events.extend(changes.other);
+        }
+        Ok(())
+    }
+
+    /// Sends one move for each unspent resource of a key event before the current one, with the fee policy of its
+    /// kind (FR-012, FR-013). A resource whose move the wallet cannot prove or put in the pool stays unspent, and the
+    /// next scan moves it.
+    async fn move_late_resources(&mut self, report: &mut ScanReport) -> Result<(), Error> {
+        let planned = transact(&mut self.store, |tx| {
+            let mut moves = Vec::new();
+            for identity in tx.identities()? {
+                if identity.kind == IdentityKind::Owner {
+                    let earlier = plan_earlier_moves(tx, identity.index, false)?;
+                    report.unmoved.extend(earlier.unmoved);
+                    moves.extend(earlier.moves);
+                }
+            }
+            Ok(moves)
+        })?;
+        for planned in planned {
+            let sent = match transact(&mut self.store, |tx| plan_move(tx, &planned)) {
+                Ok(plan) => self.send_move(&planned, &plan).await,
+                Err(error) => Err(error),
+            };
+            match sent {
+                Ok(sent) => report.moves.push(sent.transaction),
+                Err(error) => {
+                    let resources = self.resources()?;
+                    for commitment in &planned.consumed {
+                        let Some(record) = resources
+                            .iter()
+                            .find(|record| record.commitment == *commitment)
+                        else {
+                            continue;
+                        };
+                        report.unmoved.push(UnmovedResource {
+                            commitment: *commitment,
+                            kind: kind_of(&record.resource),
+                            reason: UnmovedReason::NotSent {
+                                error: error.to_string(),
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What `derive_key_event_states` found for one identity.
+struct KeyEventChanges {
+    superseded: Vec<KeyEventId>,
+    reverted: Vec<KeyEventId>,
+    other: Vec<KeyEventId>,
+}
+
+/// Sets the state of each key event of the identity from the checked key events of the home chain, and the current
+/// sequence number of the identity: that of its latest key event that is not superseded.
+fn derive_key_event_states<T: StoreTx>(
+    tx: &mut T,
+    identity: IdentityRecord,
+    on_chain: &[SignedKeyEvent],
+) -> Result<KeyEventChanges, Stop<T::Error>> {
+    let id = |sequence_number| KeyEventId {
+        identity: identity.index,
+        sequence_number,
+    };
+    let mut changes = KeyEventChanges {
+        superseded: Vec::new(),
+        reverted: Vec::new(),
+        other: Vec::new(),
+    };
+    let key_events = tx.key_events(identity.index)?;
+    let mut superseded = false;
+    for record in &key_events {
+        let sequence_number = record.key_event.sequence_number;
+        let chain_event = on_chain
+            .iter()
+            .find(|signed| signed.key_event.sequence_number == sequence_number);
+        let state = match chain_event {
+            Some(signed) if signed.key_event == record.key_event => KeyEventState::OnChain,
+            Some(_) => KeyEventState::Superseded,
+            None if superseded => KeyEventState::Superseded,
+            None if record.state == KeyEventState::OnChain => KeyEventState::Signed,
+            None => record.state,
+        };
+        superseded |= state == KeyEventState::Superseded;
+        if state == record.state {
+            continue;
+        }
+        match state {
+            KeyEventState::Superseded => changes.superseded.push(id(sequence_number)),
+            KeyEventState::Signed => changes.reverted.push(id(sequence_number)),
+            KeyEventState::Submitted | KeyEventState::OnChain => {}
+        }
+        tx.put_key_event(&crate::store::KeyEventRecord {
+            state,
+            ..record.clone()
+        })?;
+    }
+    let latest = key_events
+        .iter()
+        .map(|record| record.key_event.sequence_number)
+        .max()
+        .unwrap_or(0);
+    changes.other = on_chain
+        .iter()
+        .map(|signed| signed.key_event.sequence_number)
+        .filter(|&sequence_number| sequence_number > latest)
+        .map(id)
+        .collect();
+    let key_events = tx.key_events(identity.index)?;
+    let current = current_key_event::<T::Error>(&key_events, identity.index)
+        .map_or(0, |record| record.key_event.sequence_number);
+    let has_code = identity.has_code || !on_chain.is_empty();
+    if current != identity.sequence_number || has_code != identity.has_code {
+        tx.put_identity(&IdentityRecord {
+            sequence_number: current,
+            has_code,
+            ..identity
+        })?;
+    }
+    Ok(changes)
 }
 
 /// The resources of the receivers in the payloads of `update`: each resource whose plaintext a receiver decrypts,
@@ -234,6 +406,7 @@ struct StateChanges {
     failed: Vec<u64>,
     settled_intents: Vec<u64>,
     void_intents: Vec<u64>,
+    cancelled_intents: Vec<u64>,
     pending: Vec<PendingTransaction>,
 }
 
@@ -244,9 +417,10 @@ struct StateChanges {
 ///   another transaction spends one of its consumed resources first. After a reorg, a settled transaction whose
 ///   created resources left the chain is in the pool again.
 /// - An intent that is not cancelled settles when the wallet holds its filling resource: a resource of its receiver
-///   with each field of its terms. Else an open intent becomes void when the nullifier of an offered resource is on
-///   chain, and a void intent stays void. After a reorg, a settled intent whose filling resource left the chain is
-///   open or void again.
+///   with each field of its terms. Else an open intent is cancelled when a settled move of the wallet consumed an
+///   offered resource, and becomes void when another transaction put the nullifier of an offered resource on chain. A
+///   void intent stays void. After a reorg, a settled intent whose filling resource left the chain is open or void
+///   again.
 /// - A resource whose commitment left the chain is removed. A resource whose nullifier is on chain is spent if a
 ///   settled transaction or a settled intent of the wallet consumed it, or if it is spent already (the restore marks
 ///   so the resources spent before it), else spent by someone else. Else it is reserved if a proved transaction, a
@@ -272,6 +446,7 @@ fn derive_states<T: StoreTx>(
         failed: Vec::new(),
         settled_intents: Vec::new(),
         void_intents: Vec::new(),
+        cancelled_intents: Vec::new(),
         pending: Vec::new(),
     };
     for transaction in &mut transactions {
@@ -318,6 +493,14 @@ fn derive_states<T: StoreTx>(
             .get(commitment)
             .is_some_and(|nullifier| nullifiers.contains(nullifier))
     };
+    let moved: BTreeSet<Fr> = transactions
+        .iter()
+        .filter(|transaction| {
+            transaction.kind == TransactionKind::Move
+                && transaction.state == TransactionState::Settled
+        })
+        .flat_map(|transaction| transaction.consumed.iter().copied())
+        .collect();
     let mut intents = tx.intents()?;
     for intent in &mut intents {
         if intent.state == IntentState::Cancelled {
@@ -330,7 +513,11 @@ fn derive_states<T: StoreTx>(
         });
         let state = if filled {
             IntentState::Settled
-        } else if intent.state == IntentState::Void || intent.offered.iter().any(is_spent) {
+        } else if intent.state == IntentState::Void {
+            IntentState::Void
+        } else if intent.offered.iter().any(|offered| moved.contains(offered)) {
+            IntentState::Cancelled
+        } else if intent.offered.iter().any(is_spent) {
             IntentState::Void
         } else {
             IntentState::Open
@@ -339,7 +526,8 @@ fn derive_states<T: StoreTx>(
             match state {
                 IntentState::Settled => changes.settled_intents.push(intent.id),
                 IntentState::Void => changes.void_intents.push(intent.id),
-                IntentState::Open | IntentState::Cancelled => {}
+                IntentState::Cancelled => changes.cancelled_intents.push(intent.id),
+                IntentState::Open => {}
             }
             intent.state = state;
             tx.put_intent(intent)?;

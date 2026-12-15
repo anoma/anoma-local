@@ -27,8 +27,8 @@ use crate::chain::{ChainCursor, ChainReader};
 use crate::identity::{ExternalIdentity, IdentifierString, InternalIdentity};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    IntentState, KeyEventRecord, KeyEventState, ResourceRecord, ResourceState, StoreTx,
-    TransactionKind, TransactionRecord, TransactionState, WalletStore,
+    FeePolicy, IntentRecord, IntentState, KeyEventRecord, KeyEventState, ResourceRecord,
+    ResourceState, StoreTx, TransactionKind, TransactionRecord, TransactionState, WalletStore,
 };
 use crate::{Error, Stop, TokenKind, Wallet, transact};
 
@@ -328,9 +328,114 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         })
     }
 
+    /// Puts each move in the intent pool, in order (FR-012, FR-013). Each move consumes its resources, which can be
+    /// reserved by an open intent or by an earlier move of the same resources, and creates for each kind the quantity
+    /// less the fee for the published external identity of the current key event. The wallet checks all moves before
+    /// it sends the first. An open intent that offers a moved resource is void when the pool takes the move.
+    pub async fn send_moves(
+        &mut self,
+        moves: &[Move],
+    ) -> Result<Vec<SentMove<P::SubmissionId>>, Error> {
+        let plans = transact(&mut self.store, |tx| {
+            moves
+                .iter()
+                .map(|planned| plan_move(tx, planned))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        let mut sent = Vec::with_capacity(plans.len());
+        for (planned, plan) in moves.iter().zip(&plans) {
+            let sent_move = self.send_move(planned, plan).await?;
+            transact(&mut self.store, |tx| {
+                void_intents_offering(tx, &sent_move.consumed)
+            })?;
+            sent.push(sent_move);
+        }
+        Ok(sent)
+    }
+
+    /// Proves the move of the plan on the device and puts it in the intent pool.
+    pub(crate) async fn send_move(
+        &mut self,
+        planned: &Move,
+        plan: &MovePlan,
+    ) -> Result<SentMove<P::SubmissionId>, Error> {
+        let partial = prove_with_fee(
+            self.parts.prover.as_ref(),
+            &plan.spends,
+            &plan.outputs,
+            planned.fee,
+            &self.parts.solver,
+        )?;
+        let consumed: Vec<Fr> = plan
+            .spends
+            .iter()
+            .map(|spend| spend.resource.commitment())
+            .collect();
+        let created: Vec<Fr> = partial.created.iter().map(Resource::commitment).collect();
+        let (transaction, pool_id) = self
+            .submit_partial(
+                TransactionKind::Move,
+                &consumed,
+                &created,
+                planned.fee,
+                partial.actions,
+            )
+            .await?;
+        Ok(SentMove {
+            transaction,
+            pool_id,
+            consumed,
+            created,
+        })
+    }
+
+    /// Sets the fee of a move of one resource of `kind`, which the rotation and the scan take for the moves that they
+    /// make (FR-013).
+    pub fn set_fee_policy(&mut self, kind: TokenKind, fee: u128) -> Result<(), Error> {
+        transact(&mut self.store, |tx| {
+            Ok(tx.put_fee_policy(&FeePolicy {
+                kind,
+                quantity: fee,
+            })?)
+        })
+    }
+
+    /// The fee policies, by kind.
+    pub fn fee_policies(&mut self) -> Result<Vec<FeePolicy>, Error> {
+        transact(&mut self.store, |tx| Ok(tx.fee_policies()?))
+    }
+
+    /// The resources that a key of an earlier key event can still spend, and the resources that someone else spent
+    /// first (FR-015).
+    pub fn exposed_resources(&mut self) -> Result<ExposedResources, Error> {
+        transact(&mut self.store, |tx| {
+            let mut exposure = ExposedResources::default();
+            let current = current_sequence_numbers(tx)?;
+            for record in tx.resources()? {
+                match record.state {
+                    ResourceState::SpentByOther => exposure.spent_by_other.push(record),
+                    ResourceState::Unspent | ResourceState::Reserved
+                        if current
+                            .get(&record.owner.identity)
+                            .is_some_and(|&current| record.owner.sequence_number < current) =>
+                    {
+                        exposure.exposed.push(record);
+                    }
+                    ResourceState::Unspent | ResourceState::Reserved | ResourceState::Spent => {}
+                }
+            }
+            Ok(exposure)
+        })
+    }
+
     /// The transactions of the wallet, by ID.
     pub fn transactions(&mut self) -> Result<Vec<TransactionRecord>, Error> {
         transact(&mut self.store, |tx| Ok(tx.transactions()?))
+    }
+
+    /// The resources of the wallet, by commitment.
+    pub fn resources(&mut self) -> Result<Vec<ResourceRecord>, Error> {
+        transact(&mut self.store, |tx| Ok(tx.resources()?))
     }
 
     /// Keeps the partial transaction as proved and reserves its consumed resources, then puts its actions in the
@@ -384,6 +489,183 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         })?;
         Ok((record.id, submitted.map_err(Error::pool)?.id))
     }
+}
+
+/// A move of resources of one identity to the published external identity of its current key event (FR-012).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Move {
+    /// The commitments of the consumed resources.
+    pub consumed: Vec<Fr>,
+    /// The fee for the solver, which the move takes from the consumed quantity of the kind of the fee.
+    pub fee: Fee,
+}
+
+/// A move that the wallet put in the intent pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentMove<I> {
+    /// The ID of the transaction in the wallet store.
+    pub transaction: u64,
+    /// The ID of the partial transaction in the intent pool.
+    pub pool_id: I,
+    /// The commitments of the consumed resources, with no duplicate.
+    pub consumed: Vec<Fr>,
+    /// The commitments of the created resources: one for each kind with a quantity above zero after the fee.
+    pub created: Vec<Fr>,
+}
+
+/// A resource of an earlier key that the wallet did not move, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmovedResource {
+    pub commitment: Fr,
+    pub kind: TokenKind,
+    pub reason: UnmovedReason,
+}
+
+/// Why the wallet did not move a resource of an earlier key. The user can send a move with `send_moves`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnmovedReason {
+    /// Its kind has no fee policy.
+    NoFeePolicy,
+    /// The fee policy of its kind is not below its quantity, so the move would create nothing.
+    FeeNotBelowQuantity { fee: u128 },
+    /// The wallet could not prove the move or put it in the pool.
+    NotSent { error: String },
+}
+
+/// The resources that an earlier key can still spend, and the resources that someone else spent first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExposedResources {
+    /// The unspent and the reserved resources of the key events before the current one.
+    pub exposed: Vec<ResourceRecord>,
+    /// The resources whose nullifier another transaction put on chain first.
+    pub spent_by_other: Vec<ResourceRecord>,
+}
+
+/// The spends and the outputs of a move.
+pub(crate) struct MovePlan {
+    spends: Vec<Spend>,
+    outputs: Vec<Output>,
+}
+
+/// Checks the move and finds what it consumes and creates: the consumed resources must be of the wallet, of one
+/// identity, and not spent.
+pub(crate) fn plan_move<T: StoreTx>(tx: &T, planned: &Move) -> Result<MovePlan, Stop<T::Error>> {
+    let resources = tx.resources()?;
+    let mut records: Vec<ResourceRecord> = Vec::with_capacity(planned.consumed.len());
+    for &commitment in &planned.consumed {
+        if records.iter().any(|record| record.commitment == commitment) {
+            continue;
+        }
+        let record = resources
+            .iter()
+            .find(|record| record.commitment == commitment)
+            .ok_or(Stop::Wallet(Error::UnknownResource { commitment }))?;
+        if matches!(
+            record.state,
+            ResourceState::Spent | ResourceState::SpentByOther
+        ) {
+            return Err(Stop::Wallet(Error::ResourceSpent { commitment }));
+        }
+        if let Some(first) = records.first()
+            && first.owner.identity != record.owner.identity
+        {
+            return Err(Stop::Wallet(Error::MixedIdentities {
+                first: first.owner.identity,
+                other: record.owner.identity,
+            }));
+        }
+        records.push(record.clone());
+    }
+    let Some(identity) = records.first().map(|record| record.owner.identity) else {
+        return Err(Stop::Wallet(Error::EmptyMove));
+    };
+    let key_events = key_events(tx, identity)?;
+    let owner = current_key_event(&key_events, identity)?
+        .internal_identity
+        .external_identity();
+    // The sums of many quantities of 128 bits can need more bits.
+    let mut sums: BTreeMap<TokenKind, U256> = BTreeMap::new();
+    for record in &records {
+        *sums.entry(kind_of(&record.resource)).or_default() += U256::from(record.resource.quantity);
+    }
+    let fee = U256::from(planned.fee.quantity);
+    let available = sums.get(&planned.fee.kind).copied().unwrap_or_default();
+    if available < fee {
+        return Err(Stop::Wallet(Error::InsufficientFunds {
+            kind: planned.fee.kind,
+            needed: planned.fee.quantity,
+            available: u128::try_from(available).unwrap_or(u128::MAX),
+        }));
+    }
+    let mut outputs = Vec::with_capacity(sums.len());
+    for (kind, sum) in sums {
+        let quantity = if kind == planned.fee.kind {
+            sum - fee
+        } else {
+            sum
+        };
+        if quantity == U256::ZERO {
+            continue;
+        }
+        let quantity = u128::try_from(quantity).map_err(|_| {
+            Stop::Wallet(Error::Surplus {
+                kind,
+                quantity: u128::MAX,
+            })
+        })?;
+        outputs.push(Output {
+            resource: token(kind, quantity, &owner),
+            receiver: owner.grumpkin_public_keys(),
+        });
+    }
+    let needed = records.len() + outputs.len();
+    if needed > MAX_RESOURCES {
+        return Err(Stop::Wallet(Error::TooManyResources {
+            needed,
+            max: MAX_RESOURCES,
+        }));
+    }
+    Ok(MovePlan {
+        spends: spends(tx, &key_events, &records)?,
+        outputs,
+    })
+}
+
+/// The sequence number of the current key event of each identity.
+pub(crate) fn current_sequence_numbers<T: StoreTx>(
+    tx: &T,
+) -> Result<BTreeMap<u32, u64>, Stop<T::Error>> {
+    let mut current = BTreeMap::new();
+    for identity in tx.identities()? {
+        let key_events = tx.key_events(identity.index)?;
+        if let Ok(record) = current_key_event::<T::Error>(&key_events, identity.index) {
+            current.insert(identity.index, record.key_event.sequence_number);
+        }
+    }
+    Ok(current)
+}
+
+/// Makes void each open intent that offers one of the resources, and returns their IDs.
+pub(crate) fn void_intents_offering<T: StoreTx>(
+    tx: &mut T,
+    commitments: &[Fr],
+) -> Result<Vec<u64>, Stop<T::Error>> {
+    let mut voided = Vec::new();
+    for intent in tx.intents()? {
+        if intent.state == IntentState::Open
+            && intent
+                .offered
+                .iter()
+                .any(|offered| commitments.contains(offered))
+        {
+            voided.push(intent.id);
+            tx.put_intent(&IntentRecord {
+                state: IntentState::Void,
+                ..intent
+            })?;
+        }
+    }
+    Ok(voided)
 }
 
 /// Sets the resources unspent again, except those that another proved transaction, another transaction in the pool or

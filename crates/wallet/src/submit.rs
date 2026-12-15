@@ -10,10 +10,14 @@ use alloy::sol_types::SolCall;
 use anoma_bindings::deployments::HomeDeployment;
 use anoma_bindings::generated::p256_account::P256Account::{self, P256AccountErrors};
 use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
+use anoma_intent_pool::IntentPool;
 use sha2::{Digest, Sha256};
 
+use crate::chain::ChainReader;
 use crate::identity::{KeyEvent, SignedKeyEvent};
-use crate::resolver::MemoryKeyStateReader;
+use crate::resolver::{KeyStateReader, MemoryKeyStateReader};
+use crate::store::{IdentityRecord, KeyEventRecord, KeyEventState, StoreTx, WalletStore};
+use crate::{Error, Wallet, transact};
 
 /// Puts a signed key event on chain, and pays its gas. It sends the key event as it is: it cannot change it, because
 /// the owner key of the key event signed it.
@@ -62,6 +66,43 @@ pub enum SubmitError {
     NoAccount,
     #[error("the home chain fails: {0}")]
     Transport(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
+    /// Sends the signed key event through the submitter (FR-026, FR-027). If the key event is one of the wallet, the
+    /// wallet keeps it as submitted, and its account as one with code.
+    pub async fn submit_key_event<T: KeyEventSubmitter>(
+        &mut self,
+        signed: &SignedKeyEvent,
+        submitter: &T,
+    ) -> Result<KeyEventSubmission, Error> {
+        let submission = submitter
+            .submit(signed)
+            .await
+            .map_err(|error| Error::Submitter(Box::new(error)))?;
+        transact(&mut self.store, |tx| {
+            let Some(identity) = tx
+                .identities()?
+                .into_iter()
+                .find(|identity| identity.identifier == signed.identifier)
+            else {
+                return Ok(());
+            };
+            for record in tx.key_events(identity.index)? {
+                if record.key_event == signed.key_event && record.state == KeyEventState::Signed {
+                    tx.put_key_event(&KeyEventRecord {
+                        state: KeyEventState::Submitted,
+                        ..record
+                    })?;
+                }
+            }
+            Ok(tx.put_identity(&IdentityRecord {
+                has_code: true,
+                ..identity
+            })?)
+        })?;
+        Ok(submission)
+    }
 }
 
 /// A submitter to the home chain on an Ethereum RPC. Its provider signs with any funded account, which pays the gas

@@ -28,7 +28,8 @@ use crate::store::{
     WalletStore,
 };
 use crate::transaction::{
-    Forward, Spend, current_key_event, key_events, select, set_states, spends, token,
+    Fee, Forward, Move, SentMove, Spend, current_key_event, key_events, kind_of, plan_move, select,
+    set_states, spends, token,
 };
 use crate::{Error, Stop, TokenKind, Wallet, transact};
 
@@ -151,6 +152,46 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             receiver: plan.receiver,
             offered,
         })
+    }
+
+    /// Sends a move of the offered resources of the open intent to the published external identity of the current key
+    /// event, with the fee in the kind of the offer (FR-012). A solver can fill the intent until the move settles; the
+    /// scan then sets the intent cancelled.
+    pub async fn cancel_intent(
+        &mut self,
+        intent: u64,
+        fee: u128,
+    ) -> Result<SentMove<P::SubmissionId>, Error> {
+        let (planned, plan) = transact(&mut self.store, |tx| {
+            let record = tx
+                .intents()?
+                .into_iter()
+                .find(|record| record.id == intent)
+                .ok_or(Stop::Wallet(Error::UnknownIntent { intent }))?;
+            if record.state != IntentState::Open {
+                return Err(Stop::Wallet(Error::IntentNotOpen { intent }));
+            }
+            let &first = record
+                .offered
+                .first()
+                .ok_or(Stop::Wallet(Error::EmptyMove))?;
+            let kind = tx
+                .resources()?
+                .iter()
+                .find(|resource| resource.commitment == first)
+                .map(|resource| kind_of(&resource.resource))
+                .ok_or(Stop::Wallet(Error::UnknownResource { commitment: first }))?;
+            let planned = Move {
+                consumed: record.offered,
+                fee: Fee {
+                    kind,
+                    quantity: fee,
+                },
+            };
+            let plan = plan_move(tx, &planned)?;
+            Ok((planned, plan))
+        })?;
+        self.send_move(&planned, &plan).await
     }
 
     /// The intents of the wallet, by ID.
