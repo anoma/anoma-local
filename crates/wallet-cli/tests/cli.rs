@@ -20,7 +20,7 @@ fn wallet(arguments: &[&str], environment: &[(&str, &str)]) -> Result<Output> {
 
 #[test]
 fn exits_with_the_code_of_the_contract() -> Result<()> {
-    let cases: [(&str, &[&str], i32); 13] = [
+    let cases: [(&str, &[&str], i32); 14] = [
         ("help", &["--help"], 0),
         ("version", &["--version"], 0),
         (
@@ -100,6 +100,22 @@ fn exits_with_the_code_of_the_contract() -> Result<()> {
         (
             "move send of a resource that is not a commitment",
             &["move", "send", "0x12", "--fee", "1"],
+            2,
+        ),
+        (
+            "fee without quantity",
+            &[
+                "intent",
+                "new",
+                "--from",
+                "0",
+                "--give",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002:2",
+                "--want",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000003:1",
+                "--fee",
+                "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002",
+            ],
             2,
         ),
     ];
@@ -522,6 +538,17 @@ fn mint_fails_with_one_line_that_names_the_missing_option() -> Result<()> {
             "{name}: expected exit code 2, got {output:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn intent_new_takes_an_explicit_fee_of_an_issuer() -> Result<()> {
+    let output = wallet(&["intent", "new", "--help"], &[])?;
+    let help = String::from_utf8(output.stdout).context("the help is not UTF-8")?;
+    ensure!(
+        help.contains("--fee <ISSUER:N>"),
+        "the help does not name --fee <ISSUER:N>: {help}"
+    );
     Ok(())
 }
 

@@ -113,6 +113,7 @@ struct GlobalOptions {
 }
 
 #[derive(Debug, Subcommand)]
+#[expect(clippy::large_enum_variant, reason = "each run parses one command")]
 enum Command {
     /// The identities of the wallet.
     #[command(subcommand)]
@@ -327,8 +328,8 @@ enum IssuerCommand {
 #[derive(Debug, Subcommand)]
 #[expect(clippy::large_enum_variant, reason = "each run parses one command")]
 enum IntentCommand {
-    /// Gives up tokens for other tokens through the solver. The solver keeps what `--give` gives beyond what the
-    /// matched intents want.
+    /// Gives up tokens for other tokens through the solver. The solver keeps the fee and what `--give` gives beyond
+    /// what the matched intents want.
     New {
         /// The identity that gives.
         #[arg(long, value_name = "IDENTITY")]
@@ -339,6 +340,10 @@ enum IntentCommand {
         /// The identifier string of the issuer of the tokens that the intent wants, and their quantity.
         #[arg(long, value_name = "ISSUER:N")]
         want: IssuerQuantity,
+        /// The identifier string of the issuer of the tokens that the intent leaves for the solver, and their quantity
+        /// [default: no fee].
+        #[arg(long, value_name = "ISSUER:N")]
+        fee: Option<IssuerQuantity>,
     },
     /// The intents, with their states.
     List,
@@ -683,7 +688,12 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 }),
             })
         }
-        Command::Intent(IntentCommand::New { from, give, want }) => {
+        Command::Intent(IntentCommand::New {
+            from,
+            give,
+            want,
+            fee,
+        }) => {
             let mut wallet = open(global, Use::Send).await?;
             let offer = Tokens {
                 kind: wallet.token_kind(&give.issuer).await?,
@@ -693,9 +703,16 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 kind: wallet.token_kind(&want.issuer).await?,
                 quantity: want.quantity,
             };
+            let fee = match fee {
+                Some(fee) => Some(Tokens {
+                    kind: wallet.token_kind(&fee.issuer).await?,
+                    quantity: fee.quantity,
+                }),
+                None => None,
+            };
             let choice = parts::solver_choice(global)?;
             let created = wallet
-                .create_intent(from, offer, want, None, None, &choice)
+                .create_intent(from, offer, want, fee, None, &choice)
                 .await?;
             Ok(Output {
                 text: format!(
