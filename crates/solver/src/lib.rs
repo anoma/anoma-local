@@ -118,10 +118,7 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         commitment_tree_root: Fr,
         spent: &BTreeSet<Fr>,
     ) -> Result<Solution, Error> {
-        let logic_keys = [
-            prover.verification_key(self.token_logic.circuit())?,
-            prover.verification_key(anoma_intent::CIRCUIT)?,
-        ];
+        let logic_keys = self.logic_keys(prover)?;
         let mut nullifiers = BTreeSet::new();
         let mut candidates = Vec::new();
         let mut skipped = Vec::new();
@@ -184,6 +181,14 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             filled,
             skipped,
         })
+    }
+
+    /// The verification keys of the logics that the solver fills: the token logic, then the intent logic.
+    pub fn logic_keys(&self, prover: &impl CircuitProver) -> Result<[VerificationKey; 2], Error> {
+        Ok([
+            prover.verification_key(self.token_logic.circuit())?,
+            prover.verification_key(anoma_intent::CIRCUIT)?,
+        ])
     }
 
     /// The candidate of the actions of a submission, if their nullifiers are not in `spent` or in `seen`, a payload for

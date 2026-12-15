@@ -14,4 +14,6 @@ pub enum Error {
     Submitter(#[from] SubmitterError),
     #[error("the identity {identity} of the wallet of the solver has no current key event")]
     NoKeyEvent { identity: u32 },
+    #[error("the owner key does not sign the announcement: {0}")]
+    OwnerSignature(#[source] anoma_account::Error),
 }

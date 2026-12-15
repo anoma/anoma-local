@@ -34,15 +34,17 @@ where
     C: ChainReader,
     P: IntentPool,
 {
-    wallet: Wallet<S, K, C, P>,
-    identity: u32,
-    pools: Vec<Q>,
+    pub(crate) wallet: Wallet<S, K, C, P>,
+    pub(crate) identity: u32,
+    pub(crate) pools: Vec<Q>,
     wrapper: W,
-    submitter: T,
-    options: RoundOptions,
-    prover: CheckedProver,
+    pub(crate) submitter: T,
+    pub(crate) options: RoundOptions,
+    pub(crate) prover: CheckedProver,
     in_flight: Vec<InFlight>,
     last_inputs: Option<Inputs>,
+    /// The time of the next announcement, in Unix seconds, or none before the first one.
+    pub(crate) next_announcement: Option<u64>,
 }
 
 /// The options of the rounds.
@@ -148,6 +150,7 @@ where
             prover,
             in_flight: Vec::new(),
             last_inputs: None,
+            next_announcement: None,
         }
     }
 
@@ -286,7 +289,7 @@ where
 
     /// The solver of the current key event of the identity. It also reads the payloads for the keys of the earlier key
     /// events (D7), and for the open keys unless the options turn them off.
-    fn solver(&mut self) -> Result<Solver<GrumpkinDiscovery, CpSatMatcher>, Error> {
+    pub(crate) fn solver(&mut self) -> Result<Solver<GrumpkinDiscovery, CpSatMatcher>, Error> {
         let (current, earlier) = self.key_events()?;
         let external = current.internal_identity.external_identity();
         Ok(Solver {
@@ -309,7 +312,7 @@ where
     }
 
     /// The current key event of the identity, and its earlier key events.
-    fn key_events(&mut self) -> Result<(KeyEventRecord, Vec<KeyEventRecord>), Error> {
+    pub(crate) fn key_events(&mut self) -> Result<(KeyEventRecord, Vec<KeyEventRecord>), Error> {
         let current = self.wallet.identity(self.identity)?.sequence_number;
         let (earlier, current): (Vec<_>, Vec<_>) = self
             .wallet

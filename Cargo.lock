@@ -1163,11 +1163,13 @@ name = "anoma-solver-service"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "anoma-account",
  "anoma-arm",
  "anoma-bindings",
  "anoma-discovery",
  "anoma-groth16-wrap",
  "anoma-integration-test",
+ "anoma-intent",
  "anoma-intent-pool",
  "anoma-nostr-intent-pool",
  "anoma-prover",

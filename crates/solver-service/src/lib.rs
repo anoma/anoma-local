@@ -2,6 +2,7 @@
 //! balance together with the solver of `anoma-solver`, proves the transaction, sends it to the AnomaVerifier and pays
 //! its gas. The surplus and the fees go to the identity of the solver in its own wallet store (D7).
 
+pub mod announcement;
 pub mod checked;
 pub mod config;
 pub mod error;
