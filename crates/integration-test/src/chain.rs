@@ -85,6 +85,15 @@ impl Chain {
         self.anvil.ws_endpoint()
     }
 
+    /// Gives `address` one ether with the anvil RPC, for the gas of a key that a test makes.
+    pub async fn fund(&self, address: Address) -> anyhow::Result<()> {
+        let ether = U256::from(10).pow(U256::from(18));
+        self.provider()
+            .raw_request::<_, ()>("anvil_setBalance".into(), (address, ether))
+            .await?;
+        Ok(())
+    }
+
     /// Executes actions with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
     pub async fn execute_unproved(&self, actions: &[Action]) -> anyhow::Result<TransactionReceipt> {
         self.execute(&self.unproved(actions.to_vec())).await

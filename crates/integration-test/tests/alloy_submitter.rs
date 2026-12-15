@@ -4,7 +4,7 @@
 
 #![cfg(feature = "slow-tests")]
 
-use alloy::primitives::{Address, U256};
+use alloy::primitives::U256;
 use alloy::providers::Provider;
 use alloy::signers::local::PrivateKeySigner;
 use anoma_arm::Fr;
@@ -25,7 +25,7 @@ async fn alloy_submitter_passes_the_transaction_submitter_suite() -> Result<(), 
     let work = TempDir::new()?;
     let chain = Chain::deploy_with_mock_verifier(work.path(), ANVIL_CHAIN_ID).await?;
     let signer = PrivateKeySigner::random();
-    fund(&chain, signer.address()).await?;
+    chain.fund(signer.address()).await?;
     let submitter = AlloySubmitter::new(chain.provider(), signer, chain.deployment).await?;
     testing::transaction_submitter(&submitter, &transaction(&chain).await?).await
 }
@@ -66,16 +66,6 @@ async fn alloy_submitter_send_errors_on_a_gas_address_with_no_funds() -> Result<
         matches!(result, Err(SubmitterError::InsufficientFunds { address: a }) if a == address),
         "{result:?}"
     );
-    Ok(())
-}
-
-/// Gives `address` one ether with the anvil RPC, for the gas of the tests.
-async fn fund(chain: &Chain, address: Address) -> Result<(), SuiteError> {
-    let ether = U256::from(10).pow(U256::from(18));
-    chain
-        .provider()
-        .raw_request::<_, ()>("anvil_setBalance".into(), (address, ether))
-        .await?;
     Ok(())
 }
 
