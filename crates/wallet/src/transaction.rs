@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use alloy::primitives::U256;
 use anoma_arm::action::MAX_RESOURCES;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::{Belt, MembershipPath};
 use anoma_arm::resource::Resource;
 use anoma_arm::{Fr, Scalar};
@@ -135,7 +136,11 @@ pub fn prove_with_fee(
     };
     for (index, (created, output)) in witness.created_mut().zip(outputs).enumerate() {
         created.app_data = GrumpkinDiscovery
-            .app_data(&output.receiver, &created.resource.to_fields())
+            .app_data(
+                &output.receiver,
+                &created.resource.to_fields(),
+                DeletionCriterion::Never,
+            )
             .map_err(Error::discovery)?;
         if index == 0 {
             payload

@@ -9,7 +9,7 @@ pub mod matching;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use anoma_arm::app_data::AppData;
+use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::Discovery;
@@ -236,10 +236,11 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         Ok(witness)
     }
 
-    /// The app data that makes `created` discoverable for the receiver of `public_keys`, with its plaintext.
+    /// The app data that makes `created` discoverable for the receiver of `public_keys`, with its plaintext in events
+    /// of the verifier, where the scan of the receiver finds it.
     fn app_data(&self, public_keys: &D::PublicKeys, created: &Resource) -> Result<AppData, Error> {
         self.discovery
-            .app_data(public_keys, &created.to_fields())
+            .app_data(public_keys, &created.to_fields(), DeletionCriterion::Never)
             .map_err(|error| Error::Discovery(Box::new(error)))
     }
 }

@@ -96,7 +96,11 @@ fn add_to_adds_blobs_for_the_solver_that_are_deleted_immediately() {
     let receiver = GrumpkinSecretKeys::random();
     let receiver_plaintext = vec![Fr::from(42u64)];
     let mut app_data = GrumpkinDiscovery
-        .app_data(&receiver.public_keys(), &receiver_plaintext)
+        .app_data(
+            &receiver.public_keys(),
+            &receiver_plaintext,
+            DeletionCriterion::Never,
+        )
         .expect("the Grumpkin discovery does not fail");
     let receiver_blobs = app_data.clone();
 

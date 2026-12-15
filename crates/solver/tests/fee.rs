@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anoma_arm::Scalar;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::MembershipPath;
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
@@ -225,8 +226,11 @@ fn move_with_fee_payload(
     change(&mut payload);
     let solver_keys = solver.secret_keys.public_keys();
     for created in witness.created_mut() {
-        created.app_data = GrumpkinDiscovery
-            .app_data(&receiver_keys.public_keys(), &created.resource.to_fields())?;
+        created.app_data = GrumpkinDiscovery.app_data(
+            &receiver_keys.public_keys(),
+            &created.resource.to_fields(),
+            DeletionCriterion::Never,
+        )?;
         payload.add_to(&mut created.app_data, &GrumpkinDiscovery, &solver_keys)?;
     }
     Ok((

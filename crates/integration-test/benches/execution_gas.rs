@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use alloy::consensus::Transaction as _;
 use alloy::primitives::{Address, TxHash};
 use alloy::providers::Provider;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::Belt;
 use anoma_arm::resource::{NullifierKey, Resource};
 use anoma_arm::{Fr, Scalar};
@@ -211,8 +212,11 @@ fn discoverable(
     keys: &GrumpkinSecretKeys,
 ) -> anyhow::Result<ActionWitness> {
     for created in witness.created_mut() {
-        created.app_data =
-            GrumpkinDiscovery.app_data(&keys.public_keys(), &created.resource.to_fields())?;
+        created.app_data = GrumpkinDiscovery.app_data(
+            &keys.public_keys(),
+            &created.resource.to_fields(),
+            DeletionCriterion::Never,
+        )?;
     }
     Ok(witness)
 }

@@ -2,7 +2,7 @@
 //! version 1 (contracts/formats.md, Fee payload). The wallet encrypts it to the solver in the app data of the first
 //! created resource of the partial transaction.
 
-use anoma_arm::app_data::{AppData, Blob, DeletionCriterion};
+use anoma_arm::app_data::{AppData, DeletionCriterion};
 use anoma_arm::delta::{ResourceDelta, unit_delta};
 use anoma_arm::field::{scalar_from_limbs, scalar_limbs, to_u128};
 use anoma_arm::hash::{Domain, hash};
@@ -107,7 +107,7 @@ impl FeePayload {
         discovery: &D,
         solver: &D::PublicKeys,
     ) -> Result<(), D::Error> {
-        let fee = discovery.app_data(solver, &self.to_fields())?;
+        let fee = discovery.app_data(solver, &self.to_fields(), DeletionCriterion::Immediately)?;
         let lists = [
             (&mut app_data.resource_payload, fee.resource_payload),
             (&mut app_data.discovery_payload, fee.discovery_payload),
@@ -115,10 +115,7 @@ impl FeePayload {
             (&mut app_data.application_payload, fee.application_payload),
         ];
         for (list, blobs) in lists {
-            list.extend(blobs.into_iter().map(|blob| Blob {
-                deletion_criterion: DeletionCriterion::Immediately,
-                ..blob
-            }));
+            list.extend(blobs);
         }
         Ok(())
     }

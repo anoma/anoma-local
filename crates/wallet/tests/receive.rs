@@ -129,6 +129,7 @@ impl Setup {
         let app_data = GrumpkinDiscovery.app_data(
             &external_identity.grumpkin_public_keys(),
             &resource.to_fields(),
+            DeletionCriterion::Never,
         )?;
         let commitment = resource.commitment();
         let mut payloads = Vec::new();

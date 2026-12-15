@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use anoma_arm::action::Action;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::{Belt, MembershipPath};
 use anoma_arm::resource::{NullifierKey, RESOURCE_FIELDS, Resource, created_nonce};
 use anoma_arm::{Fr, Scalar};
@@ -233,7 +234,8 @@ pub fn propose(
         seed,
     )?;
     for created in witness.created_mut() {
-        created.app_data = GrumpkinDiscovery.app_data(solver, &payload.to_fields())?;
+        created.app_data =
+            GrumpkinDiscovery.app_data(solver, &payload.to_fields(), DeletionCriterion::Never)?;
     }
     Ok(action::prove(circuit_prover(), &witness)?.actions)
 }

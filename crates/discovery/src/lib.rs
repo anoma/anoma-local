@@ -6,7 +6,7 @@ pub mod encryption;
 pub mod grumpkin;
 
 use anoma_arm::Fr;
-use anoma_arm::app_data::AppData;
+use anoma_arm::app_data::{AppData, DeletionCriterion};
 
 pub use grumpkin::{GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 
@@ -29,11 +29,12 @@ pub trait Discovery {
     fn public_keys(&self, secret_keys: &Self::SecretKeys) -> Self::PublicKeys;
 
     /// The app data of a created resource that only the receiver of `public_keys` finds, with `plaintext` for it to
-    /// read.
+    /// read. Each blob has `deletion_criterion`, which decides whether the verifier emits it in an event.
     fn app_data(
         &self,
         public_keys: &Self::PublicKeys,
         plaintext: &[Fr],
+        deletion_criterion: DeletionCriterion,
     ) -> Result<AppData, Self::Error>;
 
     /// The plaintexts in the app data of a created resource, if the app data is for the secret keys.

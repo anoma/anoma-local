@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use alloy::providers::Provider;
 use anoma_arm::Fr;
+use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::field::from_bytes;
 use anoma_bindings::deployments::Deployment;
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
@@ -83,6 +84,7 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
         created.app_data = GrumpkinDiscovery.app_data(
             &sender_identity.grumpkin_public_keys(),
             &created.resource.to_fields(),
+            DeletionCriterion::Never,
         )?;
     }
     chain
