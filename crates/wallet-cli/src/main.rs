@@ -113,6 +113,9 @@ enum Command {
     /// The identities of the wallet.
     #[command(subcommand)]
     Identity(IdentityCommand),
+    /// The issuer identities of the wallet.
+    #[command(subcommand)]
+    Issuer(IssuerCommand),
     /// The current external identity of an identifier string, from the home chain.
     Resolve {
         #[arg(value_name = "IDENTIFIER-STRING")]
@@ -142,6 +145,20 @@ enum Command {
         #[arg(long, value_name = "N")]
         fee: u128,
     },
+    /// Mints tokens of the kind of an issuer identity for an identifier string through the solver.
+    Mint {
+        /// The issuer identity that mints.
+        #[arg(long, value_name = "IDENTITY")]
+        issuer: u32,
+        /// The identifier string of the receiver.
+        #[arg(long, value_name = "IDENTIFIER-STRING")]
+        to: IdentifierString,
+        #[arg(long, value_name = "N")]
+        quantity: u128,
+        /// The tokens of the same kind that the solver keeps.
+        #[arg(long, value_name = "N")]
+        fee: u128,
+    },
     /// The intents of the wallet.
     #[command(subcommand)]
     Intent(IntentCommand),
@@ -161,6 +178,13 @@ enum IdentityCommand {
     List,
     /// The identifier string and the key state of an identity.
     Show { identity: u32 },
+}
+
+#[derive(Debug, Subcommand)]
+enum IssuerCommand {
+    /// Generates an issuer phrase, shows it one time with a warning, and creates the issuer identity, in a new store if
+    /// the store does not exist.
+    New,
 }
 
 #[derive(Debug, Subcommand)]
@@ -314,6 +338,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 }),
             })
         }
+        Command::Issuer(IssuerCommand::New) => issuer_new(global).await,
         Command::Resolve { identifier_string } => {
             let wallet = open(global, Use::Local).await?;
             let key_state = wallet.resolve(&identifier_string).await?;
@@ -398,6 +423,27 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 }),
             })
         }
+        Command::Mint {
+            issuer,
+            to,
+            quantity,
+            fee,
+        } => {
+            let mut wallet = open(global, Use::Send).await?;
+            let sent = wallet.mint(issuer, &to, quantity, fee).await?;
+            Ok(Output {
+                text: format!(
+                    "transaction {} in the pool as {}: {quantity} of {}\n",
+                    sent.transaction, sent.pool_id, sent.kind
+                ),
+                json: json!({
+                    "transaction": sent.transaction,
+                    "poolId": sent.pool_id.to_string(),
+                    "kind": sent.kind.to_string(),
+                    "created": to_hex(sent.created),
+                }),
+            })
+        }
         Command::Intent(IntentCommand::New { from, give, want }) => {
             let mut wallet = open(global, Use::Send).await?;
             let offer = Tokens {
@@ -465,19 +511,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
 
 /// Creates the store and the wallet, generates a phrase, and creates identity 0. The phrase is in the output one time.
 async fn identity_new(global: &GlobalOptions) -> Result<Output, CliError> {
-    let directory = store_directory(global)?;
-    let database = directory.join(STORE_FILE);
-    let (home, deployment) = deployments_for_new(global).await?;
-    let parts = parts::wallet_parts(global, home, deployment, &directory, Use::Local).await?;
-    let secret = read_new_secret(global)?;
-    fs::create_dir_all(&directory).map_err(|error| {
-        format!(
-            "cannot create the store directory {}: {error}",
-            directory.display()
-        )
-    })?;
-    let store = SqlCipherStore::create(&database, secret.as_bytes())?;
-    let mut wallet = Wallet::create(store, parts).await?;
+    let mut wallet = create(global).await?;
     let phrase = RecoveryPhrase::generate();
     let identity = wallet.create_identity(&phrase)?;
     let words = Zeroizing::new(phrase.to_string());
@@ -494,6 +528,51 @@ async fn identity_new(global: &GlobalOptions) -> Result<Output, CliError> {
             "identifierString": identity.identifier_string.to_string(),
         }),
     })
+}
+
+/// Generates an issuer phrase and creates the issuer identity, in a new store and wallet if the store does not exist.
+/// The phrase is in the output one time, with the warning of FR-019.
+async fn issuer_new(global: &GlobalOptions) -> Result<Output, CliError> {
+    let mut wallet = if store_directory(global)?.join(STORE_FILE).exists() {
+        open(global, Use::Local).await?
+    } else {
+        create(global).await?
+    };
+    let phrase = RecoveryPhrase::generate();
+    let issuer = wallet.create_issuer(&phrase)?;
+    let words = Zeroizing::new(phrase.to_string());
+    Ok(Output {
+        text: format!(
+            "{}\n\nWrite down the recovery phrase of the issuer identity. The wallet shows it only now, and it restores the issuer identity:\n{}\n\nidentity {}: {}\n",
+            issuer.warning,
+            words.as_str(),
+            issuer.index,
+            issuer.identifier_string
+        ),
+        json: json!({
+            "phrase": words.as_str(),
+            "warning": issuer.warning,
+            "identity": issuer.index,
+            "identifierString": issuer.identifier_string.to_string(),
+        }),
+    })
+}
+
+/// Creates the store and the wallet on the deployments of a new wallet.
+async fn create(global: &GlobalOptions) -> Result<CliWallet, CliError> {
+    let directory = store_directory(global)?;
+    let database = directory.join(STORE_FILE);
+    let (home, deployment) = deployments_for_new(global).await?;
+    let parts = parts::wallet_parts(global, home, deployment, &directory, Use::Local).await?;
+    let secret = read_new_secret(global)?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!(
+            "cannot create the store directory {}: {error}",
+            directory.display()
+        )
+    })?;
+    let store = SqlCipherStore::create(&database, secret.as_bytes())?;
+    Ok(Wallet::create(store, parts).await?)
 }
 
 /// Opens the store and the wallet on the deployments in the store.

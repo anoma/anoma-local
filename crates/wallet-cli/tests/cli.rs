@@ -268,6 +268,119 @@ fn identity_add_takes_the_phrase_from_a_file() -> Result<()> {
 }
 
 #[test]
+fn issuer_new_shows_the_phrase_one_time_with_the_warning_and_creates_the_issuer_identity()
+-> Result<()> {
+    let store = Store::new()?;
+    let output = store.run(&["issuer", "new"])?;
+    ensure!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout)?;
+    let phrase = text
+        .lines()
+        .find(|line| line.split_whitespace().count() == 24)
+        .context("the output has no line of 24 words")?;
+    ensure!(
+        text.matches(phrase).count() == 1,
+        "the output shows the phrase more than one time"
+    );
+    for words in ["steals the issuer key", "no limit", "no rotation"] {
+        ensure!(
+            text.contains(words),
+            "the warning of FR-019 says {words:?}: {text}"
+        );
+    }
+    let identifier_string = text
+        .lines()
+        .find_map(|line| line.strip_prefix("identity 0: "))
+        .context("the output has no identifier string of identity 0")?;
+    ensure!(
+        identifier_string.starts_with("anoma:1:eip155:31337:0x")
+            && identifier_string.split(':').count() == 6,
+        "the identifier string has the inception: {identifier_string}"
+    );
+    ensure!(
+        std::fs::exists(store.path("wallet/wallet.db"))?,
+        "issuer new writes a new store"
+    );
+
+    // In a store with an owner identity, the issuer identity takes the next index.
+    let other = Store::new()?;
+    other.json(&["identity", "new"])?;
+    let issuer = other.json(&["issuer", "new"])?;
+    ensure!(issuer["identity"] == 1, "{issuer}");
+    ensure!(
+        issuer["phrase"]
+            .as_str()
+            .is_some_and(|phrase| phrase.split_whitespace().count() == 24),
+        "{issuer}"
+    );
+    ensure!(
+        issuer["warning"]
+            .as_str()
+            .is_some_and(|warning| warning.contains("no rotation")),
+        "{issuer}"
+    );
+    let identities = other.json(&["identity", "list"])?;
+    ensure!(
+        identities[0]["kind"] == "owner" && identities[1]["kind"] == "issuer",
+        "{identities}"
+    );
+    ensure!(
+        !serde_json::to_string(&identities)?
+            .contains(issuer["phrase"].as_str().context("no phrase in the JSON")?),
+        "the phrase is not in the store"
+    );
+
+    // A wrong store secret is an error of the operation, and the store keeps its identities.
+    std::fs::write(other.path("secret"), "wrong")?;
+    error_line(&other.run(&["issuer", "new"])?)?;
+    std::fs::write(other.path("secret"), "correct horse battery staple\n")?;
+    ensure!(other.json(&["identity", "list"])?.as_array().map(Vec::len) == Some(2));
+    Ok(())
+}
+
+#[test]
+fn mint_fails_with_one_line_that_names_the_missing_option() -> Result<()> {
+    let store = Store::new()?;
+    let issuer = store.json(&["issuer", "new"])?;
+    let to = issuer["identifierString"]
+        .as_str()
+        .context("no identifier string in the JSON")?;
+    let mint = [
+        "mint",
+        "--issuer",
+        "0",
+        "--to",
+        to,
+        "--quantity",
+        "5",
+        "--fee",
+        "1",
+    ];
+    let line = error_line(&store.run(&mint)?)?;
+    ensure!(
+        line.contains("--pool-relay"),
+        "the error does not name --pool-relay: {line}"
+    );
+    for (name, arguments) in [
+        ("quantity not a number", ["--quantity", "five"]),
+        ("negative fee", ["--fee", "-1"]),
+    ] {
+        let mut command = mint.to_vec();
+        let position = command
+            .iter()
+            .position(|argument| *argument == arguments[0])
+            .context("the option is in the command")?;
+        command[position + 1] = arguments[1];
+        let output = store.run(&command)?;
+        ensure!(
+            output.status.code() == Some(2),
+            "{name}: expected exit code 2, got {output:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn intent_list_shows_no_intent_in_a_new_store() -> Result<()> {
     let store = Store::new()?;
     store.json(&["identity", "new"])?;
@@ -343,6 +456,8 @@ fn no_option_and_no_environment_variable_takes_a_secret() -> Result<()> {
         &["--help"][..],
         &["identity", "add", "--help"],
         &["intent", "new", "--help"],
+        &["issuer", "new", "--help"],
+        &["mint", "--help"],
     ] {
         let output = wallet(command, &[])?;
         ensure!(output.status.success(), "{output:?}");

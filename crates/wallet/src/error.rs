@@ -96,6 +96,15 @@ pub enum Error {
     IntentNotOpen { intent: u64 },
     #[error("identity {identity} is an issuer identity, which never rotates")]
     IssuerCannotRotate { identity: u32 },
+    #[error("identity {identity} is an owner identity, which issues no tokens")]
+    NotIssuer { identity: u32 },
+    /// An issuer identity needs a phrase that derives no other identity of the wallet (FR-018).
+    #[error(
+        "the recovery phrase derives identity {identity} of the wallet, and an issuer identity needs a phrase of its own"
+    )]
+    PhraseInUse { identity: u32 },
+    #[error("the mint of {quantity} with the fee {fee} needs more than 128 bits")]
+    MintOverflow { quantity: u128, fee: u128 },
     #[error(
         "the {role:?} chain of the wallet has the chain ID {expected}, and its RPC has the chain ID {found}"
     )]
