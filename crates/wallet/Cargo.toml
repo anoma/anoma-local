@@ -46,3 +46,7 @@ tokio = { workspace = true }
 [[test]]
 name = "interfaces"
 required-features = ["testing"]
+
+[[test]]
+name = "solvers"
+required-features = ["testing"]

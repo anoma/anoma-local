@@ -6,6 +6,7 @@ use anoma_arm::Fr;
 use crate::TokenKind;
 use crate::derivation::{DerivationError, PhraseError};
 use crate::identity::{ExternalIdentityError, Identifier, IdentifierStringError};
+use crate::solvers::AnnouncementCheckError;
 use crate::store::{IdentityKind, SubmissionState};
 
 /// The error of a part of the wallet: its store, a chain, the pool, the prover or the submitter.
@@ -129,6 +130,11 @@ pub enum Error {
     NoSolver,
     #[error("the wallet has no intent pool for the submission")]
     NoPool,
+    #[error("the announcement of the solver {identifier} is not valid: {reason}")]
+    InvalidAnnouncement {
+        identifier: String,
+        reason: AnnouncementCheckError,
+    },
     #[error(
         "the wallet has no submission with the blob hash {}",
         alloy::hex::encode(blob_hash)
