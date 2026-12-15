@@ -237,7 +237,7 @@ async fn execute(
         .iter()
         .flat_map(|proved| proved.action.commitments())
         .collect();
-    belt.append(&commitments);
+    belt.append(&commitments)?;
     Ok(receipt.transaction_hash)
 }
 

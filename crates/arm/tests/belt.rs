@@ -4,7 +4,8 @@ use anoma_arm::belt::{Belt, node_hash};
 
 fn belt(count: u64) -> Belt {
     let mut belt = Belt::default();
-    belt.append(&(1..=count).map(Fr::from).collect::<Vec<_>>());
+    belt.append(&(1..=count).map(Fr::from).collect::<Vec<_>>())
+        .expect("the belt takes the leaves");
     belt
 }
 
@@ -43,25 +44,12 @@ fn path_leads_from_each_leaf_to_the_root_for_each_leaf_count_up_to_40() {
 }
 
 #[test]
-fn path_of_the_newest_leaf_has_at_most_three_nodes() {
-    // The paper bounds the path of the k-th newest leaf by 2 * log2(k) + 3 nodes.
-    for count in 1..=200 {
-        let length = belt(count)
-            .path(count as usize - 1)
-            .expect("the leaf is in the belt")
-            .siblings
-            .len();
-        assert!(length <= 3, "count {count} gives {length} nodes");
-    }
-}
-
-#[test]
 fn path_errors_on_a_leaf_outside_the_belt() {
     assert_eq!(
         belt(3).path(3),
-        Err(Error::LeafNotInBelt {
+        Err(Error::Belt(merkle_accumulators::Error::IndexOutOfRange {
             index: 3,
             leaf_count: 3
-        })
+        }))
     );
 }

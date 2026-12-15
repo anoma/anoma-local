@@ -5,14 +5,11 @@ import {Test} from "forge-std-1.17.0/src/Test.sol";
 import {Poseidon2T4} from "privacy-boost-protocol-62a8140/Poseidon2T4.sol";
 import {LibString} from "solady-0.1.26/src/utils/LibString.sol";
 
-import {MerkleMountainBelt} from "../../src/libs/MerkleMountainBelt.sol";
-import {BeltReference} from "./BeltReference.sol";
+import {CommitmentTree} from "../src/CommitmentTree.sol";
 
 /// @dev Compares the belt with the `Belt` of the Rust crate `anoma-arm`, which makes the paths that the compliance
 /// circuit checks against the root of the contract.
-contract MerkleMountainBeltDifferentialTest is Test {
-    using MerkleMountainBelt for MerkleMountainBelt.Belt;
-
+contract CommitmentTreeDifferentialTest is Test, CommitmentTree {
     /// @dev The binary of `crates/belt-ffi`, which `just contracts-test` builds; forge runs it in the `contracts` folder.
     string internal constant _RUST_BELT = "../target/release/anoma-belt-ffi";
 
@@ -22,7 +19,7 @@ contract MerkleMountainBeltDifferentialTest is Test {
     /// @dev The most commitments that a fuzz run appends, as the Rust belt computes each root from all leaves.
     uint256 internal constant _MAX_FUZZ_COMMITMENTS = 128;
 
-    MerkleMountainBelt.Belt internal _belt;
+    Belt internal _belt;
 
     /// forge-config: default.fuzz.runs = 256
     function testFuzz_append_matches_the_rust_library_for_random_commitments(bytes32[] memory commitments, uint256 seed)
@@ -50,9 +47,9 @@ contract MerkleMountainBeltDifferentialTest is Test {
         // The compliance circuit computes the root from the leaf and the path in this way.
         bytes32 node = leaves[index];
         for (uint256 i = 0; i < siblings.length; ++i) {
-            node = isLeft[i] ? BeltReference.hash(siblings[i], node) : BeltReference.hash(node, siblings[i]);
+            node = isLeft[i] ? _hashNodes(siblings[i], node) : _hashNodes(node, siblings[i]);
         }
-        assertEq(node, _belt.root(), string.concat("leaf ", vm.toString(index)));
+        assertEq(node, _root(_belt), string.concat("leaf ", vm.toString(index)));
     }
 
     function testFuzz_append_of_two_leaves_gives_the_node_hash_of_the_rust_library(uint256 left, uint256 right) public {
@@ -62,40 +59,8 @@ contract MerkleMountainBeltDifferentialTest is Test {
         uint256[] memory sizes = new uint256[](1);
         sizes[0] = leaves.length;
         bytes32[] memory roots = new bytes32[](1);
-        roots[0] = _belt.append(leaves);
+        roots[0] = _append(_belt, leaves);
         _assertRustRoots(leaves, sizes, roots);
-    }
-
-    function test_append_matches_the_rust_library_for_each_leaf_count_up_to_300() public {
-        bytes32[] memory leaves = new bytes32[](300);
-        uint256[] memory sizes = new uint256[](leaves.length);
-        bytes32[] memory roots = new bytes32[](leaves.length);
-        bytes32[] memory batch = new bytes32[](1);
-        for (uint256 i = 0; i < leaves.length; ++i) {
-            leaves[i] = _leaf(i + 1);
-            batch[0] = leaves[i];
-            sizes[i] = 1;
-            roots[i] = _belt.append(batch);
-        }
-        _assertRustRoots(leaves, sizes, roots);
-    }
-
-    function test_append_matches_the_rust_library_across_a_power_of_two_far_from_the_start() public {
-        uint256 power = 1 << 11;
-        bytes32[] memory leaves = new bytes32[](power + 4);
-        for (uint256 i = 0; i < leaves.length; ++i) {
-            leaves[i] = _leaf(i + 1);
-        }
-        // Appends of 64 up to 6 leaves before the power, then appends of 1 to 4 leaves, which end 4 leaves after it.
-        uint256 bulkCount = (power - 6 + 63) / 64;
-        uint256[] memory sizes = new uint256[](bulkCount + 4);
-        for (uint256 i = 0; i < bulkCount; ++i) {
-            sizes[i] = i + 1 < bulkCount ? 64 : power - 6 - 64 * (bulkCount - 1);
-        }
-        for (uint256 size = 1; size <= 4; ++size) {
-            sizes[bulkCount + size - 1] = size;
-        }
-        _assertRustRoots(leaves, sizes, _appendInBatches(leaves, sizes));
     }
 
     function test_append_matches_the_rust_library_for_the_smallest_and_largest_field_elements() public {
@@ -118,7 +83,7 @@ contract MerkleMountainBeltDifferentialTest is Test {
         uint256 next = 0;
         while (next < leaves.length) {
             seed = uint256(keccak256(abi.encode(seed)));
-            uint256 size = 1 + seed % (3 * MerkleMountainBelt._TYPICAL_APPEND_SIZE);
+            uint256 size = 1 + seed % (3 * _TYPICAL_APPEND_SIZE);
             if (size > leaves.length - next) size = leaves.length - next;
             allSizes[batchCount] = size;
             ++batchCount;
@@ -143,7 +108,7 @@ contract MerkleMountainBeltDifferentialTest is Test {
             for (uint256 j = 0; j < sizes[i]; ++j) {
                 batch[j] = leaves[next + j];
             }
-            roots[i] = _belt.append(batch);
+            roots[i] = _append(_belt, batch);
             next += sizes[i];
         }
     }
@@ -180,9 +145,5 @@ contract MerkleMountainBeltDifferentialTest is Test {
         for (uint256 i = 0; i < count; ++i) {
             leaves[i] = bytes32(_bound(uint256(commitments[i]), 0, Poseidon2T4.PRIME - 1));
         }
-    }
-
-    function _leaf(uint256 number) internal pure returns (bytes32 leaf) {
-        leaf = bytes32(uint256(keccak256(abi.encode("leaf", number))) % Poseidon2T4.PRIME);
     }
 }

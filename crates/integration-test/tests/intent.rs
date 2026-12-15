@@ -231,7 +231,7 @@ async fn execute(chain: &Chain, belt: &mut Belt, transaction: &Transaction) -> a
         .iter()
         .flat_map(|action| action.commitments())
         .collect();
-    belt.append(&commitments);
+    belt.append(&commitments)?;
     assert_eq!(
         chain.verifier.latestCommitmentTreeRoot().call().await?,
         word(belt.root())

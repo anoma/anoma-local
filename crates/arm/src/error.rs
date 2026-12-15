@@ -5,8 +5,8 @@ use thiserror::Error;
 pub enum Error {
     #[error("the nullifier key does not open the nullifier key commitment of the resource")]
     NullifierKeyMismatch,
-    #[error("leaf {index} is not in the belt of {leaf_count} leaves")]
-    LeafNotInBelt { index: usize, leaf_count: usize },
+    #[error(transparent)]
+    Belt(#[from] merkle_accumulators::Error),
     #[error(
         "the path of leaf {index} has {length} nodes, more than the {max} that the circuits allow"
     )]

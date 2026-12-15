@@ -979,12 +979,14 @@ name = "anoma-arm"
 version = "0.1.0"
 dependencies = [
  "acir_field",
+ "alloy-primitives",
  "ark-bn254",
  "ark-ec",
  "ark-ff 0.6.0",
  "ark-grumpkin",
  "bn254_blackbox_solver",
  "hex",
+ "merkle-accumulators",
  "sha2 0.11.1",
  "thiserror 2.0.21",
 ]
@@ -4059,6 +4061,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "merkle-accumulators"
+version = "0.1.0"
+source = "git+https://github.com/heueristik/merkle-accumulators?rev=ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad#ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad"
+dependencies = [
+ "alloy-primitives",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "mime"

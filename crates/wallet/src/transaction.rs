@@ -403,7 +403,8 @@ fn plan_transfer<T: StoreTx>(
     }
     let commitments = tx.commitments()?;
     let mut belt = Belt::default();
-    belt.append(&commitments);
+    belt.append(&commitments)
+        .map_err(|error| Stop::Wallet(Error::prover(error)))?;
     let mut spends = Vec::with_capacity(selected.len());
     for record in selected {
         let owner = key_events

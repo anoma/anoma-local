@@ -43,6 +43,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 cp_sat = "0.4.1"
 hex = "0.4.3"
 hmac = "0.13.0"
+merkle-accumulators = { git = "https://github.com/heueristik/merkle-accumulators", rev = "ae1bd3eaff910cf4c2d15a236d9c3301efe4d6ad" }
 nostr = "0.45.7"
 nostr-sdk = "0.45.6"
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }

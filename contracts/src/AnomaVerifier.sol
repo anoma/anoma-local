@@ -5,10 +5,10 @@ import {Bytes} from "@openzeppelin-contracts-5.7.0/utils/Bytes.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin-contracts-5.7.0/utils/ReentrancyGuardTransient.sol";
 import {IForwarder} from "anoma-forwarder-bases-3.1.1/src/interfaces/IForwarder.sol";
 
+import {CommitmentTree} from "./CommitmentTree.sol";
 import {IAnomaVerifier} from "./interfaces/IAnomaVerifier.sol";
 import {IGroth16Verifier} from "./interfaces/IGroth16Verifier.sol";
 import {ActionDigest} from "./libs/ActionDigest.sol";
-import {MerkleMountainBelt} from "./libs/MerkleMountainBelt.sol";
 
 /// @title AnomaVerifier
 /// @author Heueristik, 2026
@@ -16,14 +16,12 @@ import {MerkleMountainBelt} from "./libs/MerkleMountainBelt.sol";
 /// them.
 /// @dev The final circuit checks the balance of each transaction, so the contract checks no delta.
 /// @custom:security-contact security@anoma.foundation
-contract AnomaVerifier is IAnomaVerifier, ReentrancyGuardTransient {
-    using MerkleMountainBelt for MerkleMountainBelt.Belt;
-
+contract AnomaVerifier is IAnomaVerifier, CommitmentTree, ReentrancyGuardTransient {
     /// @inheritdoc IAnomaVerifier
     address public immutable override GROTH16_VERIFIER;
 
     /// @notice The commitments of the created resources, in the order of their transactions and actions.
-    MerkleMountainBelt.Belt internal _commitmentTree;
+    Belt internal _commitmentTree;
 
     mapping(bytes32 root => bool isHistorical) internal _historicalRoots;
 
@@ -59,7 +57,7 @@ contract AnomaVerifier is IAnomaVerifier, ReentrancyGuardTransient {
     constructor(address groth16Verifier) {
         if (groth16Verifier == address(0)) revert ZeroGroth16VerifierNotAllowed();
         GROTH16_VERIFIER = groth16Verifier;
-        _addCommitmentTreeRoot(_commitmentTree.root());
+        _addCommitmentTreeRoot(_root(_commitmentTree));
     }
 
     /// @inheritdoc IAnomaVerifier
@@ -81,7 +79,7 @@ contract AnomaVerifier is IAnomaVerifier, ReentrancyGuardTransient {
         bytes32 bound = ActionDigest.bind({digest: actionDigest, chainId: block.chainid, verifier: address(this)});
         IGroth16Verifier(GROTH16_VERIFIER).verifyProof({proof: transaction.proof, input: [uint256(bound)]});
 
-        _addCommitmentTreeRoot(_commitmentTree.append(commitments));
+        _addCommitmentTreeRoot(_append(_commitmentTree, commitments));
 
         _executeForwarderCalls(actions);
 
@@ -93,7 +91,7 @@ contract AnomaVerifier is IAnomaVerifier, ReentrancyGuardTransient {
 
     /// @inheritdoc IAnomaVerifier
     function commitmentCount() external view override returns (uint256 count) {
-        count = _commitmentTree.leafCount();
+        count = _leafCount(_commitmentTree);
     }
 
     /// @inheritdoc IAnomaVerifier
@@ -108,7 +106,7 @@ contract AnomaVerifier is IAnomaVerifier, ReentrancyGuardTransient {
 
     /// @inheritdoc IAnomaVerifier
     function latestCommitmentTreeRoot() external view override returns (bytes32 root) {
-        root = _commitmentTree.root();
+        root = _root(_commitmentTree);
     }
 
     /// @notice Adds the nullifiers of an action, writes its commitments into `commitments`, and emits its events.
