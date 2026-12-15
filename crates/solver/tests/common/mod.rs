@@ -2,20 +2,21 @@
 
 #![allow(dead_code, reason = "each test file uses a part of the helpers")]
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU128;
 use std::sync::Arc;
 
-use anoma_arm::Scalar;
 use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::belt::MembershipPath;
-use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_arm::{Fr, Scalar};
+use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys};
 use anoma_integration_test::fixtures::{self, Party, token_logic_ref};
 use anoma_intent::FeePayload;
 use anoma_intent_pool::{MinimumFee, PooledSubmission, Submission, SubmissionType};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::matching::KindRef;
-use anoma_solver::{Solver, SurplusOwner};
+use anoma_solver::{Solution, Solver, SurplusOwner};
 use anoma_token::TokenLogic;
 
 pub type TestSolver = Solver<GrumpkinDiscovery, CpSatMatcher>;
@@ -183,4 +184,66 @@ pub fn move_with_fee_payload(
         action::prove(fixtures::circuit_prover(), &witness)?.actions,
         payload,
     ))
+}
+
+/// Two intents that balance together: Alice gives 4 apples for 3 bananas, with her payload for `alice_solver`, and Bob
+/// gives 3 bananas for 4 apples, with his payload for `bob_solver`.
+pub struct Swap {
+    pub alice: Vec<ProvedAction>,
+    pub bob: Vec<ProvedAction>,
+    pub root: Fr,
+}
+
+impl Swap {
+    pub fn new(
+        alice_solver: &GrumpkinPublicKeys,
+        bob_solver: &GrumpkinPublicKeys,
+    ) -> anyhow::Result<Self> {
+        let [alice, bob] = [1u64, 2].map(Party::new);
+        let [apple, banana, _] = issuers();
+        let (apples, bananas) = (4, 3);
+        let mints = [
+            fixtures::mint(&apple, fixtures::token(&apple, apples, &alice, 11)?, 21)?,
+            fixtures::mint(&banana, fixtures::token(&banana, bananas, &bob, 12)?, 22)?,
+        ];
+        let belt = fixtures::belt(&mints)?;
+        let alice_actions = fixtures::propose(
+            fixtures::first_created(&mints[0])?,
+            &alice,
+            belt.path(0)?,
+            fixtures::terms(&banana, bananas, &alice, 101)?,
+            None,
+            GrumpkinSecretKeys::random().public_keys(),
+            alice_solver,
+            101,
+        )?;
+        let bob_actions = fixtures::propose(
+            fixtures::first_created(&mints[1])?,
+            &bob,
+            belt.path(1)?,
+            fixtures::terms(&apple, apples, &bob, 102)?,
+            None,
+            GrumpkinSecretKeys::random().public_keys(),
+            bob_solver,
+            102,
+        )?;
+        Ok(Self {
+            alice: alice_actions,
+            bob: bob_actions,
+            root: belt.root(),
+        })
+    }
+
+    /// The solution of `solver` for the two intents, with no spent nullifier.
+    pub fn solve(&self, solver: &TestSolver) -> anyhow::Result<Solution> {
+        Ok(solver.solve(
+            fixtures::circuit_prover(),
+            &[
+                pooled("alice", self.alice.clone()),
+                pooled("bob", self.bob.clone()),
+            ],
+            self.root,
+            &BTreeSet::new(),
+        )?)
+    }
 }
