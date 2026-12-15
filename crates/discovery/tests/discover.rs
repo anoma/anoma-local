@@ -1,8 +1,13 @@
-use anoma_arm::Fr;
 use anoma_arm::app_data::DeletionCriterion;
+use anoma_arm::field::coordinates;
+use anoma_arm::{Fr, Point, Scalar};
+use anoma_discovery::encryption::PublicKey;
 use anoma_discovery::{
     Discovery, DiscoveryPublicKeys, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys,
 };
+use anyhow::Context;
+use ark_ec::AffineRepr;
+use ark_ff::Field;
 
 fn plaintext() -> Vec<Fr> {
     [1u64, 2, 3].map(Fr::from).to_vec()
@@ -107,4 +112,43 @@ fn from_fields_fails_on_an_extra_field() {
     fields.push(Fr::from(0u64));
 
     assert_eq!(GrumpkinPublicKeys::from_fields(&fields), None);
+}
+
+#[test]
+fn open_keys_have_the_secret_key_1_and_the_generator_as_their_public_keys() -> anyhow::Result<()> {
+    let open = GrumpkinSecretKeys::open();
+    let (x, y) = coordinates(Point::generator());
+    let generator = PublicKey::from_coordinates(x, y).context("the generator is on the curve")?;
+
+    assert_eq!(open.discovery_key.scalar(), Scalar::ONE);
+    assert_eq!(open.encryption_key.scalar(), Scalar::ONE);
+    assert_eq!(
+        GrumpkinPublicKeys::open(),
+        GrumpkinPublicKeys {
+            discovery_key: generator,
+            encryption_key: generator,
+        }
+    );
+    assert_eq!(open.public_keys(), GrumpkinPublicKeys::open());
+    Ok(())
+}
+
+#[test]
+fn discover_gives_the_plaintext_of_a_payload_for_the_open_keys_to_the_open_keys_only()
+-> anyhow::Result<()> {
+    let app_data = GrumpkinDiscovery.app_data(
+        &GrumpkinPublicKeys::open(),
+        &plaintext(),
+        DeletionCriterion::Never,
+    )?;
+
+    assert_eq!(
+        GrumpkinDiscovery.discover(&app_data, &GrumpkinSecretKeys::open()),
+        Some(vec![plaintext()])
+    );
+    assert_eq!(
+        GrumpkinDiscovery.discover(&app_data, &GrumpkinSecretKeys::random()),
+        None
+    );
+    Ok(())
 }

@@ -7,7 +7,7 @@ use anoma_arm::field::{coordinates, from_bytes, point_from_coordinates, to_bytes
 use anoma_arm::hash::{Domain, hash};
 use anoma_arm::{Fr, Point, Scalar};
 use ark_ec::{AffineRepr, CurveGroup};
-use ark_ff::{AdditiveGroup, UniformRand};
+use ark_ff::{AdditiveGroup, Field, UniformRand};
 use rand_core::OsRng;
 use zeroize::Zeroize;
 
@@ -69,6 +69,14 @@ impl SecretKey {
             if let Some(key) = Self::from_scalar(Scalar::rand(&mut OsRng)) {
                 return key;
             }
+        }
+    }
+
+    /// The secret key 1, whose public key is the generator: the key of the open keys, which each party knows.
+    pub(crate) fn one() -> Self {
+        Self {
+            scalar: Scalar::ONE,
+            public_key: PublicKey(Point::generator()),
         }
     }
 
