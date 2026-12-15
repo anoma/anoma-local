@@ -27,7 +27,7 @@ pub fn issuers() -> [Party; 3] {
 
 /// A solver with new keys that trades tokens of the token logic, and that creates its surplus and the fees for the
 /// external identity of `owner` with the payload keys of `owner_keys`. Its minimum fee is 0 for each type of
-/// submission and each kind of the issuers.
+/// submission and each kind of the issuers. It has the open keys turned off.
 pub fn solver(owner: &Party, owner_keys: &GrumpkinSecretKeys) -> anyhow::Result<TestSolver> {
     let mut minimum_fees = Vec::new();
     for submission_type in [SubmissionType::Intent, SubmissionType::Fee] {
@@ -38,6 +38,7 @@ pub fn solver(owner: &Party, owner_keys: &GrumpkinSecretKeys) -> anyhow::Result<
     Ok(Solver {
         discovery: GrumpkinDiscovery,
         secret_keys: GrumpkinSecretKeys::random(),
+        open_keys: None,
         matcher: CpSatMatcher,
         surplus_owner: SurplusOwner {
             owner_key_hash: owner.key_hash(),

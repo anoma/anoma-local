@@ -87,6 +87,7 @@ pub fn solver(surplus_owner: &Party) -> TestSolver {
             public_keys: secret_keys.public_keys(),
         },
         secret_keys,
+        open_keys: None,
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: Vec::new(),
     }

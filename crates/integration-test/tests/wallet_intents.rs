@@ -82,6 +82,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             public_keys: solver_keys.public_keys(),
         },
         secret_keys: solver_keys,
+        open_keys: None,
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: kinds
             .iter()

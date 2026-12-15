@@ -42,6 +42,8 @@ pub enum Error {
 pub struct Solver<D: Discovery, M> {
     pub discovery: D,
     pub secret_keys: D::SecretKeys,
+    /// The open keys (D5), which the solver tries next to its own keys; `None` turns them off.
+    pub open_keys: Option<D::SecretKeys>,
     pub matcher: M,
     pub surplus_owner: SurplusOwner<D::PublicKeys>,
     /// The only logic of the solver: it skips the submissions with another logic ref.
@@ -211,8 +213,9 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
         Ok(candidate)
     }
 
-    /// The candidate of the actions with the first payload for the keys of the solver that describes them: the intent
-    /// payloads first, then the fee payloads. If no payload describes them, the reason is that of the first payload.
+    /// The candidate of the actions with the first payload for the keys of the solver or for the open keys that
+    /// describes them: the intent payloads first, then the fee payloads. If no payload describes them, the reason is that
+    /// of the first payload.
     fn candidate(
         &self,
         actions: &[ProvedAction],
@@ -223,11 +226,12 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             .iter()
             .flat_map(|proved| &proved.action.resources)
             .filter(|resource| !resource.is_consumed)
-            .filter_map(|resource| {
-                self.discovery
-                    .discover(&resource.app_data, &self.secret_keys)
+            .flat_map(|resource| {
+                std::iter::once(&self.secret_keys)
+                    .chain(&self.open_keys)
+                    .filter_map(|keys| self.discovery.discover(&resource.app_data, keys))
+                    .flatten()
             })
-            .flatten()
             .collect();
         let intents = plaintexts
             .iter()
