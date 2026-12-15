@@ -94,7 +94,10 @@ impl<D: Discovery, M: Matcher> Solver<D, M> {
             })
             .filter(|candidate| has_fresh_nullifiers(&candidate.partial, &mut nullifiers))
             .collect();
-        let orders: Vec<Order> = candidates.iter().map(|candidate| candidate.order).collect();
+        let orders: Vec<Vec<Order>> = candidates
+            .iter()
+            .map(|candidate| vec![candidate.order])
+            .collect();
         let matching = self
             .matcher
             .choose(&orders)
