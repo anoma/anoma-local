@@ -44,12 +44,14 @@ pub(crate) fn submission(
 pub(crate) fn announcement(
     keys: &Keys,
     announcement: &SolverAnnouncement,
+    created_at: Timestamp,
     expiration: Timestamp,
 ) -> Result<Event, nostr::error::Error> {
     EventBuilder::new(ANNOUNCEMENT_KIND, announcement.to_json())
         .tag(Tag::identifier(&announcement.identifier))
         .tag(Tag::custom(VERSION, [announcement.version.to_string()]))
         .tag(Tag::expiration(expiration))
+        .custom_created_at(created_at)
         .finalize(keys)
 }
 
