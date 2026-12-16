@@ -14,7 +14,9 @@ slow-tests = []
 [dependencies]
 anoma-arm = { workspace = true }
 ark-ec = { workspace = true }
+hex = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 
@@ -22,3 +24,4 @@ toml = { workspace = true }
 anoma-groth16-wrap = { workspace = true }
 anoma-integration-test = { workspace = true }
 anyhow = { workspace = true }
+tempfile = { workspace = true }
