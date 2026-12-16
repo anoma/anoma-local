@@ -100,25 +100,33 @@ contracts/
 crates/
 ├── account/            # Changed: the key state types, the rotation message of the whole key event, the CREATE2 address
 ├── bindings/           # Regenerated with `just contracts-gen-bindings`
+│   └── src/deployments.rs     # New: the deployments by chain ID, and the deployment file
 ├── discovery/          # Changed: the rename of GrumpkinAddress and ReceiverAddress (D12)
 ├── intent/             # Changed: the rename; new: the fee payload (D8)
 ├── solver/             # Changed: takes the fee of a partial transaction with a fee payload (D8)
 ├── wallet/             # New: anoma-wallet, the library
 │   ├── src/
 │   │   ├── lib.rs
+│   │   ├── error.rs           # The errors of the operations, with no secret (FR-021)
 │   │   ├── derivation.rs      # Recovery phrase, SLIP-0010, hash to field, the layout
 │   │   ├── identity.rs        # Identity, key event, internal and external identity, identifier string
 │   │   ├── resolver.rs        # KeyStateReader and the resolution of an identifier
 │   │   ├── chain.rs           # ChainReader and its implementation on an Ethereum RPC
-│   │   ├── store.rs           # WalletStore, its SQLCipher implementation and its schema
+│   │   ├── store.rs           # WalletStore, StoreTx, the records and the store in memory
+│   │   ├── store/sqlcipher.rs # The SQLCipher implementation, its schema and the store header
+│   │   ├── scan.rs            # The scan of the settlement chain and the states of the resources, transactions and intents
 │   │   ├── submit.rs          # KeyEventSubmitter and its implementation with an Ethereum account
 │   │   ├── transaction.rs     # Transfers and moves as partial transactions with a fee
 │   │   ├── intents.rs         # Intents that bind unpublished external identities
 │   │   ├── rotation.rs        # The rotation, its reason and its moves
 │   │   ├── restore.rs         # The restore from the phrase
-│   │   └── issuer.rs          # The issuer identity and the mint
+│   │   ├── issuer.rs          # The issuer identity and the mint
+│   │   └── testing.rs         # The contract test suites of the interfaces, behind the `testing` feature (D15)
 │   └── tests/                 # Contract tests of each interface, and unit tests across modules
 ├── wallet-cli/         # New: the `anoma-wallet` command, on the library only (FR-020)
+│   ├── src/main.rs            # The commands and the global options
+│   ├── src/parts.rs           # The parts of the wallet that the options give
+│   └── tests/cli.rs           # Exit codes, one-line errors, and no secret from an option
 └── integration-test/
     ├── tests/wallet_*.rs      # End-to-end tests of each user story, behind `slow-tests`
     └── benches/rotation_times.rs  # SC-008

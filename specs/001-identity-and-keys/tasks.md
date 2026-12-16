@@ -220,7 +220,7 @@ description: "Task list of the feature Identity and Keys"
 - [ ] T074 Run `just crates-rotation-times` and the gas snapshot on the reference device, and record the tables with the device and the date in D13 and D4 of `specs/001-identity-and-keys/research.md`.
 - [X] T075 [P] Write a test in `crates/wallet/tests/secrets.rs` that formats each `Error` variant and each secret type with `Display` and `Debug` and finds no byte of the test secrets in the output (FR-021).
 - [X] T076 [P] Update `README.md`: the layout and components tables with `anoma-wallet` and `anoma-wallet-cli`, and the use of the command-line wallet.
-- [ ] T077 [P] Update the Project Structure in `specs/001-identity-and-keys/plan.md` with the files that the tasks added: `crates/wallet/src/error.rs`, `crates/wallet/src/scan.rs`, `crates/wallet/src/testing.rs` and `crates/bindings/src/deployments.rs`.
+- [X] T077 [P] Update the Project Structure in `specs/001-identity-and-keys/plan.md` with the files that the tasks added: `crates/wallet/src/error.rs`, `crates/wallet/src/scan.rs`, `crates/wallet/src/testing.rs` and `crates/bindings/src/deployments.rs`.
 - [ ] T078 Run the checks and the walk-through of `specs/001-identity-and-keys/quickstart.md`: `just all-check`, `just crates-test-slow -p anoma-integration-test`, and the manual walk-through on anvil.
 
 ---
