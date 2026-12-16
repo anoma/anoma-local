@@ -146,7 +146,7 @@ description: "Task list of the feature Intent Infrastructure"
 
 ### Tests for User Story 3
 
-- [ ] T039 [P] [US3] Write the end-to-end test `crates/integration-test/tests/intent_infrastructure_open.rs` (`slow-tests`), as the row of quickstart.md and the US3 scenarios 1 to 5 describe it: a second solver fills an open intent and an open transfer (SC-011); an open intent and an intent for a chosen solver settle in one transaction; two solvers on one open intent give one settled fill, and the creator receives what the terms want one time (SC-012).
+- [X] T039 [P] [US3] Write the end-to-end test `crates/integration-test/tests/intent_infrastructure_open.rs` (`slow-tests`), as the row of quickstart.md and the US3 scenarios 1 to 5 describe it: a second solver fills an open intent and an open transfer (SC-011); an open intent and an intent for a chosen solver settle in one transaction; two solvers on one open intent give one settled fill, and the creator receives what the terms want one time (SC-012).
 - [X] T040 [P] [US3] Write the unit tests of the open keys: in `crates/discovery/tests/discover.rs`, the open keys have the secret key 1, their public keys are the generator, and a payload for them decrypts with `GrumpkinSecretKeys::open()`; in `crates/solver/tests/open.rs`, the solver reads an open payload and a payload for its keys in one call, and with the open keys turned off it skips the open one; in `crates/wallet/tests/submissions.rs`, `open_disclosure` names the terms, the offer, the receiver and the fee, and an open cancel of an intent (001 T060) works.
 
 ### Implementation for User Story 3
