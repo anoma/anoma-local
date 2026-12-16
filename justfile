@@ -311,6 +311,10 @@ crates-prove-times: circuits-keys
 crates-execution-gas: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench execution_gas
 
+# Run a Nostr relay and a Blossom server in memory on the given ports, and print their pool locator
+local-pool relay-port="7777" blossom-port="3000":
+    cargo run -p anoma-integration-test --bin local_pool -- {{ relay-port }} {{ blossom-port }}
+
 # Write the Solidity verifier of the Groth16 wrap for the root circuit; the first run makes the single-party setup, so the verifier is for tests only
 crates-groth16-verifier output="contracts/src/Groth16Verifier.sol": circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo run -p anoma-integration-test --bin groth16_verifier -- target/tmp/wrap-keys "{{ output }}"
