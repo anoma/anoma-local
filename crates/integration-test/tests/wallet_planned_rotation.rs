@@ -11,14 +11,15 @@ use std::path::PathBuf;
 
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party};
+use anoma_intent_pool::{MinimumFee, SubmissionType};
 use anoma_prover::{PartialTransaction, action};
-use anoma_wallet::TokenKind;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::intents::Tokens;
 use anoma_wallet::rotation::RotationReason;
-use anoma_wallet::store::IntentState;
+use anoma_wallet::store::{IntentState, MemoryStore};
 use anoma_wallet::submit::EthereumKeyEventSubmitter;
 use anoma_wallet::transaction::{Balance, Fee, Move};
+use anoma_wallet::{TokenKind, Wallet, WalletParts};
 use anyhow::Context;
 use common::RpcWallet;
 use tempfile::TempDir;
@@ -46,7 +47,15 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
     let mut solver = common::solver(&sally);
     let choice = common::choice(&solver);
     let (phrase, counterparty_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
-    let mut wallet = common::wallet(&chain).await?;
+    // The scan of the wallet sends the move of a late resource to the solver.
+    let mut wallet = Wallet::create(
+        MemoryStore::default(),
+        WalletParts {
+            move_solvers: choice.clone(),
+            ..common::parts(&chain, &chain)
+        },
+    )
+    .await?;
     let mut counterparty = common::wallet(&chain).await?;
     wallet.create_identity(&phrase)?;
     counterparty.create_identity(&counterparty_phrase)?;
@@ -101,10 +110,21 @@ async fn after_a_planned_rotation_the_open_intent_settles_and_the_other_resource
     );
     wallet.set_fee_policy(apple, FEE)?;
     wallet.set_fee_policy(banana, FEE)?;
-    solver.minimum_fees = vec![
-        common::fee_minimum(apple, FEE),
-        common::fee_minimum(banana, FEE),
-    ];
+    // The solver fills the intents of the kinds with no fee, and the moves with the fee of the policy.
+    solver.minimum_fees = [apple, banana]
+        .into_iter()
+        .flat_map(|kind| {
+            [
+                MinimumFee {
+                    submission_type: SubmissionType::Intent,
+                    logic_ref: kind.logic_ref,
+                    label_ref: kind.label_ref,
+                    quantity: 0,
+                },
+                common::fee_minimum(kind, FEE),
+            ]
+        })
+        .collect();
 
     let rotation = wallet.rotate(0, &phrase, RotationReason::Planned)?;
     assert_eq!(
