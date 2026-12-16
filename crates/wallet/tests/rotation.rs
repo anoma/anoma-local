@@ -20,8 +20,8 @@ use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::scan::KeyEventId;
 use anoma_wallet::store::{
-    IntentState, KeyEventRecord, KeyEventState, MemoryStore, StoreTx, TransactionKind,
-    TransactionState, WalletStore,
+    IntentState, KeyEventRecord, KeyEventState, MemoryStore, ResourceState, StoreTx,
+    TransactionKind, TransactionState, WalletStore,
 };
 use anoma_wallet::submit::{KeyEventSubmitter, MemoryKeyEventSubmitter, SubmitError};
 use anoma_wallet::transaction::{Balance, Fee, Move, UnmovedReason, UnmovedResource};
@@ -836,6 +836,44 @@ async fn scan_moves_a_late_resource_of_an_earlier_key_with_the_fee_policy_of_its
             reason: UnmovedReason::NoFeePolicy,
         }]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_with_no_solver_for_the_moves_reports_a_late_resource_as_not_sent_and_keeps_it_unspent()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.wallet.set_fee_policy(apple(), 1)?;
+    setup
+        .wallet
+        .rotate(0, &setup.phrase, RotationReason::Theft)?;
+    let late = setup.receive(&setup.published(0)?, apple(), 8, 1)?;
+    let mut parts = common::parts(Arc::new(RecordingProver::default()));
+    parts.key_states = setup.home.clone();
+    parts.chain = setup.chain.clone();
+    assert_eq!(parts.move_solvers, SolverChoice::default(), "the premise");
+    let mut wallet = Wallet::open(setup.wallet.store().clone(), parts).await?;
+
+    let report = wallet.scan().await?;
+
+    assert!(report.moves.is_empty(), "{report:?}");
+    assert_eq!(
+        report.unmoved,
+        [UnmovedResource {
+            commitment: late.commitment(),
+            kind: apple(),
+            reason: UnmovedReason::NotSent {
+                error: Error::NoSolver.to_string(),
+            },
+        }]
+    );
+    assert_eq!(wallet.transactions()?, []);
+    let state = wallet
+        .resources()?
+        .into_iter()
+        .find(|record| record.commitment == late.commitment())
+        .map(|record| record.state);
+    assert_eq!(state, Some(ResourceState::Unspent));
     Ok(())
 }
 

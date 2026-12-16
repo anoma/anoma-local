@@ -21,7 +21,9 @@ use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::intents::{CreatedIntent, Tokens};
 use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::scan::ScanReport;
-use anoma_wallet::store::{Carried, MemoryStore, SubmissionRecord, SubmissionState};
+use anoma_wallet::store::{
+    Carried, MemoryStore, SubmissionRecord, SubmissionState, TransactionState,
+};
 use anoma_wallet::submissions::{Disclosed, open_disclosure};
 use anoma_wallet::transaction::Fee;
 use anoma_wallet::{Error, SolverChoice, SolverRef, TokenKind, Wallet};
@@ -230,6 +232,71 @@ async fn create_intent_puts_the_submission_in_each_pool_and_keeps_a_receipt_of_e
             .map(|receipt| receipt.expires_at)
             .max()
             .unwrap_or_default()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn transfer_puts_its_partial_transaction_in_each_pool_with_a_record_of_type_fee_that_carries_it()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let to = setup.wallet.identifier_string(0).await?;
+
+    let sent = setup
+        .wallet
+        .transfer(
+            0,
+            &to,
+            apple(),
+            1,
+            Fee {
+                kind: apple(),
+                quantity: 1,
+            },
+            &choice,
+        )
+        .await?;
+
+    let record = setup.record(sent.submission.blob_hash)?;
+    assert_eq!(
+        (
+            record.submission_type,
+            record.is_open,
+            &record.solvers,
+            record.state,
+            record.carries
+        ),
+        (
+            SubmissionType::Fee,
+            false,
+            &choice.solvers,
+            SubmissionState::Open,
+            Carried::Transaction(sent.transaction)
+        )
+    );
+    let pooled = setup.pooled().await?;
+    assert_eq!(
+        record.receipts.len(),
+        pooled.len(),
+        "one receipt for each pool"
+    );
+    for pooled in &pooled {
+        let [pooled] = &pooled[..] else {
+            anyhow::bail!("each pool holds the transfer: {pooled:?}")
+        };
+        assert_eq!(pooled.submission.to_blob(), record.blob);
+    }
+    let transaction = setup
+        .wallet
+        .transactions()?
+        .into_iter()
+        .find(|transaction| transaction.id == sent.transaction)
+        .context("the wallet keeps the transfer")?;
+    assert_eq!(
+        (transaction.state, transaction.expires_at),
+        (TransactionState::InPool, sent.submission.expires_at),
+        "the transaction leaves the pools with its last receipt"
     );
     Ok(())
 }

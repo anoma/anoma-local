@@ -132,7 +132,7 @@ description: "Task list of the feature Intent Infrastructure"
 ### Implementation for User Story 2
 
 - [X] T037 [US2] Apply the minimum fees of type `fee` to the fee payloads in `crates/solver/src/lib.rs`, with the entry of `data-model.md` Solver announcement.minimumFees.
-- [ ] T038 [US2] Change `Wallet::transfer`, `Wallet::send_moves` and `Wallet::mint` in `crates/wallet/src/transaction.rs` and `crates/wallet/src/issuer.rs` to send through `crates/wallet/src/submissions.rs` with a `SolverChoice`, with the fee payload and the deletion criterion `Immediately` (`contracts/formats.md`, Payload blobs).
+- [X] T038 [US2] Change `Wallet::transfer`, `Wallet::send_moves` and `Wallet::mint` in `crates/wallet/src/transaction.rs` and `crates/wallet/src/issuer.rs` to send through `crates/wallet/src/submissions.rs` with a `SolverChoice`, with the fee payload and the deletion criterion `Immediately` (`contracts/formats.md`, Payload blobs).
 
 **Checkpoint**: Transfers and intents compose in one transaction. US1 still passes.
 
