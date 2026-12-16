@@ -44,20 +44,43 @@ const BLOCK_RANGE: u64 = 1_000;
 /// The lifetime of the pool, longer than each test.
 const POOL_LIFETIME: Duration = Duration::from_secs(3600);
 
-pub type RpcWallet = Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
+pub type RpcWallet<P = MemoryIntentPool> =
+    Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, P>;
 
-pub type RpcParts = WalletParts<RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
+pub type RpcParts<P = MemoryIntentPool> = WalletParts<RpcKeyStateReader, RpcChainReader, P>;
 
 pub type TestSolver = Solver<GrumpkinDiscovery, CpSatMatcher>;
 
 /// A wallet with a store in memory on the anvil chain, and a pool in memory for the solver.
 pub async fn wallet(chain: &Chain) -> anyhow::Result<RpcWallet> {
-    Ok(Wallet::create(MemoryStore::default(), parts(chain, chain)).await?)
+    wallet_with_pools(chain, vec![MemoryIntentPool::new(POOL_LIFETIME)]).await
+}
+
+/// A wallet with a store in memory on the anvil chain, and the pools.
+pub async fn wallet_with_pools<P: IntentPool>(
+    chain: &Chain,
+    pools: Vec<P>,
+) -> anyhow::Result<RpcWallet<P>> {
+    Ok(Wallet::create(
+        MemoryStore::default(),
+        parts_with_pools(chain, chain, pools),
+    )
+    .await?)
 }
 
 /// The parts of a wallet with the factory of `home` and the verifier of `settlement`, and a new pool in memory. Its
 /// scan sends no move.
 pub fn parts(home: &Chain, settlement: &Chain) -> RpcParts {
+    parts_with_pools(home, settlement, vec![MemoryIntentPool::new(POOL_LIFETIME)])
+}
+
+/// The parts of a wallet with the factory of `home`, the verifier of `settlement`, and the pools. Its scan sends no
+/// move.
+pub fn parts_with_pools<P: IntentPool>(
+    home: &Chain,
+    settlement: &Chain,
+    pools: Vec<P>,
+) -> RpcParts<P> {
     WalletParts {
         key_states: RpcKeyStateReader::new(home.provider(), 0, BLOCK_RANGE),
         chain: RpcChainReader::new(
@@ -65,7 +88,7 @@ pub fn parts(home: &Chain, settlement: &Chain) -> RpcParts {
             *settlement.verifier.address(),
             BLOCK_RANGE,
         ),
-        pools: vec![MemoryIntentPool::new(POOL_LIFETIME)],
+        pools,
         prover: Arc::new(SharedCliProver(fixtures::circuit_prover())),
         home: home.home,
         deployment: Deployment {
