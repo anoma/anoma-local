@@ -113,7 +113,7 @@ pub fn propose(
         fixtures::terms(want_issuer, want_quantity, owner, seed)?,
         fee,
         receiver.public_keys(),
-        &solver.secret_keys.public_keys(),
+        &[solver.secret_keys.public_keys()],
         seed,
     )
 }
@@ -215,7 +215,7 @@ impl Swap {
             fixtures::terms(&banana, bananas, &alice, 101)?,
             None,
             GrumpkinSecretKeys::random().public_keys(),
-            alice_solver,
+            &[*alice_solver],
             101,
         )?;
         let bob_actions = fixtures::propose(
@@ -225,7 +225,7 @@ impl Swap {
             fixtures::terms(&apple, apples, &bob, 102)?,
             None,
             GrumpkinSecretKeys::random().public_keys(),
-            bob_solver,
+            &[*bob_solver],
             102,
         )?;
         Ok(Self {

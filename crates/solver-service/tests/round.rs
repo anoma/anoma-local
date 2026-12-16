@@ -264,7 +264,7 @@ impl Swap {
                 fixtures::terms(want.0, want.1, owner, seed)?,
                 None,
                 GrumpkinSecretKeys::random().public_keys(),
-                solver,
+                &[*solver],
                 seed,
             )
         };

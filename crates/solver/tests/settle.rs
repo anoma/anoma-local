@@ -238,7 +238,7 @@ fn solve_skips_a_submission_with_a_logic_outside_its_logics() -> anyhow::Result<
         },
         None,
         GrumpkinSecretKeys::random().public_keys(),
-        &solver.secret_keys.public_keys(),
+        &[solver.secret_keys.public_keys()],
         101,
     )?;
     let bob_actions = propose(
