@@ -45,3 +45,25 @@ fn from_str_errors_on_a_locator_with_no_blossom_server_no_relay_or_a_relay_that_
     }
     Ok(())
 }
+
+#[test]
+fn eq_compares_the_set_of_the_relays_and_the_blossom_server_in_their_normal_form()
+-> anyhow::Result<()> {
+    let locator: PoolLocator =
+        "ws://127.0.0.1:7777,wss://relay.example@http://127.0.0.1:3000".parse()?;
+    for same in [
+        "ws://127.0.0.1:7777/,wss://relay.example/@http://127.0.0.1:3000/",
+        "wss://relay.example,ws://127.0.0.1:7777@http://127.0.0.1:3000",
+        "ws://127.0.0.1:7777,WSS://RELAY.example,ws://127.0.0.1:7777@HTTP://127.0.0.1:3000",
+    ] {
+        assert_eq!(same.parse::<PoolLocator>()?, locator, "{same}");
+    }
+    for other in [
+        "ws://127.0.0.1:7777@http://127.0.0.1:3000",
+        "ws://127.0.0.1:7778,wss://relay.example@http://127.0.0.1:3000",
+        "ws://127.0.0.1:7777,wss://relay.example@http://127.0.0.1:3001",
+    ] {
+        assert_ne!(other.parse::<PoolLocator>()?, locator, "{other}");
+    }
+    Ok(())
+}

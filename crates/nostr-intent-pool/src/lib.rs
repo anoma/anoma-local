@@ -58,7 +58,7 @@ pub enum Error {
 /// The relays and the Blossom server of the pool, and the key of the announcements.
 pub struct NostrIntentPool {
     client: Client,
-    locator: String,
+    locator: PoolLocator,
     blossom_server: String,
     /// Downloads with one new key, which the Blossom server sees in each request of this pool.
     downloader: BlossomClient,
@@ -98,7 +98,7 @@ impl IntentPool for NostrIntentPool {
         let event = event::submission(&keys, blob_hash, submission.version, expiration)?;
         self.publish(&event).await?;
         Ok(Receipt {
-            pool: self.locator.clone(),
+            pool: self.locator.to_string(),
             id: event.id,
             expires_at: expiration.as_secs(),
             withdrawal_token: WithdrawalToken::from_bytes(keys.secret_key().to_secret_bytes()),
@@ -126,10 +126,13 @@ impl IntentPool for NostrIntentPool {
         Ok(submissions)
     }
 
-    /// Deletes the blob, then publishes a deletion request of the key of the token. It does nothing if the relays hold
-    /// no submission event of that key with the id of the receipt, or if they hold its deletion request already. On an
-    /// error, a later withdrawal tries again.
+    /// Deletes the blob, then publishes a deletion request of the key of the token. It does nothing with a receipt of
+    /// another pool, if the relays hold no submission event of that key with the id of the receipt, or if they hold its
+    /// deletion request already. On an error, a later withdrawal tries again.
     async fn withdraw(&mut self, receipt: &Receipt<EventId>) -> Result<(), Error> {
+        if receipt.pool.parse::<PoolLocator>().ok().as_ref() != Some(&self.locator) {
+            return Ok(());
+        }
         let Ok(secret_key) = SecretKey::from_slice(receipt.withdrawal_token.as_bytes()) else {
             return Ok(());
         };
@@ -201,7 +204,7 @@ impl NostrIntentPool {
         };
         Ok(Self {
             client,
-            locator: locator.to_string(),
+            locator,
             downloader: blossom::client(&blossom_server, Keys::generate()),
             blossom_server,
             lifetime,

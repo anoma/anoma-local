@@ -11,14 +11,16 @@ use anoma_intent_pool::testing::{self, Pools, SuiteError, action};
 use anoma_intent_pool::{
     ANNOUNCEMENT_VERSION, IntentPool, Receipt, SUBMISSION_VERSION, Submission, WithdrawalToken,
 };
-use anoma_nostr_intent_pool::{ANNOUNCEMENT_KIND, Error, NostrIntentPool, SUBMISSION_KIND};
+use anoma_nostr_intent_pool::{
+    ANNOUNCEMENT_KIND, Error, NostrIntentPool, PoolLocator, SUBMISSION_KIND,
+};
 use anyhow::Context;
 use blossom_rs::{BlossomClient, Signer};
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
 use nostr::filter::Filter;
 use nostr::key::{Keys, SecretKey};
 use nostr::nips::nip09::EventDeletionRequest;
-use nostr::types::Timestamp;
+use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
 use nostr_sdk::local_relay::LocalRelay;
 
@@ -379,6 +381,56 @@ async fn withdraw_with_a_receipt_of_an_earlier_run_withdraws_from_all_pools_and_
     assert_eq!(listed(&solver).await?, [kept.id].into());
     assert!(
         !blob_exists(&blossom, &withdrawn_submission).await?,
+        "the blob is deleted"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_with_a_receipt_of_a_pool_on_the_same_relay_and_another_blossom_server_does_nothing()
+-> anyhow::Result<()> {
+    let relay = relay().await?;
+    let (blossom, other_blossom) = (blossom().await?, blossom().await?);
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+
+    common::pool(&relay, &other_blossom)
+        .await?
+        .withdraw(&receipt)
+        .await?;
+
+    assert_eq!(listed(&party).await?, [receipt.id].into());
+    assert!(blob_exists(&blossom, &submission).await?, "the blob stays");
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_with_a_receipt_of_the_pool_in_another_spelling_drops_the_submission()
+-> anyhow::Result<()> {
+    let relay = relay().await?;
+    let blossom = blossom().await?;
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+    let spelling = PoolLocator {
+        relays: vec![RelayUrl::parse(&format!("{}/", relay.url().await))?],
+        blossom_server: format!("{blossom}/"),
+    };
+    assert_ne!(
+        receipt.pool,
+        spelling.to_string(),
+        "the receipt names the pool in another spelling"
+    );
+
+    NostrIntentPool::connect(&spelling.relays, spelling.blossom_server, common::LIFETIME)
+        .await?
+        .withdraw(&receipt)
+        .await?;
+
+    assert_eq!(listed(&party).await?, BTreeSet::new());
+    assert!(
+        !blob_exists(&blossom, &submission).await?,
         "the blob is deleted"
     );
     Ok(())
