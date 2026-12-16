@@ -512,24 +512,35 @@ fn check_sending(global: &GlobalOptions, sends_moves: bool) {
     Cli::command().error(kind, message).exit()
 }
 
-/// Shows on standard error each chosen solver that does not take the fee and, with `--open`, what the payload
-/// discloses. Then asks for a confirmation unless `--yes` is given (FR-025, FR-028).
+/// A submission that a command is about to send: what its payload discloses, its type and its fee.
+struct Sending {
+    disclosed: Disclosed,
+    submission_type: SubmissionType,
+    fee: Tokens,
+}
+
+/// Shows on standard error, for each submission, each chosen solver that does not take its fee and, with `--open`,
+/// what its payload discloses. Then asks for a confirmation unless `--yes` is given (FR-025, FR-028).
 async fn confirm_send(
     global: &GlobalOptions,
     wallet: &CliWallet,
     choice: &SolverChoice,
-    disclosed: &Disclosed,
-    submission_type: SubmissionType,
-    fee: Tokens,
+    sending: &[Sending],
 ) -> Result<(), CliError> {
-    let warnings = wallet.fee_warnings(choice, submission_type, fee).await?;
-    for warning in &warnings {
-        eprintln!("{}", fee_warning_line(warning, fee));
+    let mut warned = false;
+    for submission in sending {
+        let warnings = wallet
+            .fee_warnings(choice, submission.submission_type, submission.fee)
+            .await?;
+        for warning in &warnings {
+            eprintln!("{}", fee_warning_line(warning, submission.fee));
+        }
+        warned |= !warnings.is_empty();
+        if global.open {
+            eprint!("{}", open_disclosure(&submission.disclosed));
+        }
     }
-    if global.open {
-        eprint!("{}", open_disclosure(disclosed));
-    }
-    if global.yes || (warnings.is_empty() && !global.open) {
+    if global.yes || (!warned && !global.open) {
         return Ok(());
     }
     if !io::stdin().is_terminal() {
@@ -783,9 +794,11 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 global,
                 &wallet,
                 &choice,
-                &Disclosed::Fee(fee_tokens),
-                SubmissionType::Fee,
-                fee_tokens,
+                &[Sending {
+                    disclosed: Disclosed::Fee(fee_tokens),
+                    submission_type: SubmissionType::Fee,
+                    fee: fee_tokens,
+                }],
             )
             .await?;
             let sent = wallet
@@ -831,9 +844,11 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 global,
                 &wallet,
                 &choice,
-                &Disclosed::Fee(fee_tokens),
-                SubmissionType::Fee,
-                fee_tokens,
+                &[Sending {
+                    disclosed: Disclosed::Fee(fee_tokens),
+                    submission_type: SubmissionType::Fee,
+                    fee: fee_tokens,
+                }],
             )
             .await?;
             let sent = wallet.mint(issuer, &to, quantity, fee, &choice).await?;
@@ -884,9 +899,11 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 global,
                 &wallet,
                 &choice,
-                &Disclosed::Intent { offer, want, fee },
-                SubmissionType::Intent,
-                fee_or_none,
+                &[Sending {
+                    disclosed: Disclosed::Intent { offer, want, fee },
+                    submission_type: SubmissionType::Intent,
+                    fee: fee_or_none,
+                }],
             )
             .await?;
             let created = wallet
