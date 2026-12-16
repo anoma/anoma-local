@@ -250,9 +250,39 @@ No other operation puts a submission in a pool again (FR-003).
 
 **Decision**: The reference device is the one of 001 D13. A new benchmark `submission_scan` in `crates/integration-test` measures the time and the bytes for one solver to read and check 10, 100 and 1,000 submissions from a local relay and a local Blossom server (SC-008). The existing benchmark `execution_gas` measures the gas and the calldata bytes of a transaction with 2 and with 8 submissions, with one chosen solver and with two (SC-009). The settlement chain can be a rollup, where a transaction also pays for the data that the rollup posts to Ethereum, so a solver needs both numbers to set its minimum fees for that chain. The defaults of `--max-submission-bytes` and `--max-submissions` come from these results.
 
+**Results** on the reference device, 2026-12-16:
+
+`just crates-submission-scan` (SC-008). One intent, an action of 2 resources, is a blob of 53,293 bytes; one action of 8 resources (`MAX_RESOURCES`) is a blob of 168,303 bytes. The pool holds the submissions on a relay and a Blossom server in the process. "For another solver" is a solver that finds no payload for its keys, so it verifies no proof; "for the solver" verifies the three proofs of each submission.
+
+| Submissions | Read | Downloaded bytes | Read time | Check time, for another solver | Check time, for the solver |
+| --- | --- | --- | --- | --- | --- |
+| 10 | 10 | 532930 | 0.00 s | 0.02 s | 0.27 s |
+| 100 | 100 | 5329300 | 0.03 s | 0.01 s | 2.65 s |
+| 1000 | 1000 | 53293000 | 0.28 s | 0.10 s | 25.47 s |
+
+A first run gave 2.46 s and 24.51 s for the solver with 100 and 1,000 submissions, and the other numbers within 0.02 s. The check for the solver runs `bb verify` once for each of the three proofs of a submission, so its time grows with the number of submissions and gives about 25 ms for each one.
+
+`just crates-execution-gas` (SC-009), second table: a settlement of 2 and of 8 intents, half of them apples for bananas and half bananas for apples, with the payload of each intent for one chosen solver and for two.
+
+| Gas | 2 intents, one solver | 2 intents, two solvers | 8 intents, one solver | 8 intents, two solvers |
+| --- | --- | --- | --- | --- |
+| Calldata bytes | 11620 | 13924 | 34660 | 43876 |
+| Base cost | 21000 | 21000 | 21000 | 21000 |
+| Calldata | 103108 | 133924 | 309892 | 433168 |
+| Groth16 verifier call | 309089 | 309089 | 309089 | 309089 |
+| Rest of the AnomaVerifier | 693813 | 764621 | 1851913 | 1926893 |
+| **Total** | 1127010 | 1228634 | 2491894 | 2690150 |
+
+For each intent, the settlement of 8 intents uses about 311,000 gas and 4,333 calldata bytes, and the settlement of 2 about 564,000 gas and 5,810 bytes, because the transaction pays the base cost and the Groth16 verifier call once. A second chosen solver adds the payload for its keys to each intent: 1,152 calldata bytes and 25,000 to 51,000 gas for each intent.
+
+The defaults of the solver service (`crates/solver-service/src/config.rs`):
+
+- `--max-submissions` is 1,000. The read and the check of 1,000 submissions for the keys of the solver take about 26 s, and 1,000 submissions for other solvers take less than 1 s. The proofs of the fills of the same round take longer than that, so the limit does not decide the length of a round. With its defaults, the relay of `nostr-sdk` gives at most 500 events for a filter with no limit, and many public relays have a limit of the same size, so a pool on such a relay gives a round at most 500 submissions.
+- `--max-submission-bytes` is 256 KiB (262,144 bytes), the smallest power of two above the blob of one action of 8 resources. Each submission of the wallet is one action of at most 8 resources. The blob of the benchmark has no payload for a solver, and each chosen solver adds one payload to a submission, about 1,152 bytes as the gas table shows, so the limit leaves room for about 80 chosen solvers. With 1,000 submissions, a round holds at most 1,000 blobs of 256 KiB, about 250 MiB.
+
 **Rationale**: SC-008 and SC-009, and the costs of D5, D6 and D10. The constitution asks that each number cites a measurement or a source.
 
-**Costs**: Both benchmarks prove transactions, so they run behind `slow-tests`, as `prove_times` does.
+**Costs**: Both benchmarks prove transactions, so they run behind `slow-tests`, as `prove_times` does. The benchmark `submission_scan` proves 10 intents and checks them again and again, and the copies in the pool differ only in their first compliance proof field, so that each has its own blob. The relay of the benchmark takes events at any rate and gives all submissions for a filter.
 
 **Alternatives considered**: **Estimates from `prove_times`**: rejected. They leave out the download, the trial decryption and the proof verification.
 

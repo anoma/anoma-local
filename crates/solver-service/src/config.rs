@@ -34,10 +34,12 @@ const STORE_FILE: &str = "wallet.db";
 /// The default `--nostr-key-file` in the store directory.
 const NOSTR_KEY_FILE: &str = "nostr.key";
 
-/// The default of `--max-submission-bytes`.
-pub const MAX_SUBMISSION_BYTES: usize = 1 << 20;
+/// The default of `--max-submission-bytes`: the smallest power of two above the blob of one action of 8 resources, with
+/// room for the payloads of many chosen solvers (research D12).
+pub const MAX_SUBMISSION_BYTES: usize = 1 << 18;
 
-/// The default of `--max-submissions`.
+/// The default of `--max-submissions`: the read and the check of this many submissions take less time than the proofs
+/// of a round (research D12).
 pub const MAX_SUBMISSIONS: usize = 1_000;
 
 /// The service of `anoma-solver run` and `anoma-solver announce`.
