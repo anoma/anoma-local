@@ -51,3 +51,8 @@ required-features = ["slow-tests"]
 name = "execution_gas"
 harness = false
 required-features = ["slow-tests"]
+
+[[bench]]
+name = "submission_scan"
+harness = false
+required-features = ["slow-tests"]

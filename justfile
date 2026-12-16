@@ -311,6 +311,10 @@ crates-prove-times: circuits-keys
 crates-execution-gas: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench execution_gas
 
+# Print the time and the bytes for one solver to read and check 10, 100 and 1,000 submissions of a local pool as a Markdown table
+crates-submission-scan: circuits-keys
+    NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench submission_scan
+
 # Run anvil on the given port with the contracts of the test wrap keys, write their deployment file, and print the RPC URL
 local-chain deployment="deployment.json" port="8545": circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo run -p anoma-integration-test --bin local_chain -- target/tmp/wrap-keys "{{ deployment }}" {{ port }}
