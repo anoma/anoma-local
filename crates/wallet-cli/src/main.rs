@@ -1596,7 +1596,7 @@ async fn solver_list(global: &GlobalOptions) -> Result<Output, CliError> {
             };
             let submission_type = submission_type_name(minimum.submission_type);
             text.push_str(&format!(
-                "  minimum fee {} of {kind} for a {submission_type}\n",
+                "  minimum fee {} of {kind} for the submission type {submission_type}\n",
                 minimum.quantity
             ));
             minimum_fees.push(json!({
