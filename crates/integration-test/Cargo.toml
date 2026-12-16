@@ -48,6 +48,11 @@ harness = false
 required-features = ["slow-tests"]
 
 [[bench]]
+name = "rotation_times"
+harness = false
+required-features = ["slow-tests"]
+
+[[bench]]
 name = "execution_gas"
 harness = false
 required-features = ["slow-tests"]

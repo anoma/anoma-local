@@ -13,8 +13,6 @@ use std::sync::Arc;
 
 use alloy::providers::Provider;
 use anoma_arm::field::from_bytes;
-use anoma_bindings::generated::p256_account::P256Account;
-use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
 use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party};
@@ -25,12 +23,11 @@ use anoma_solver::{Solver, SurplusOwner};
 use anoma_token::TokenLogic;
 use anoma_wallet::TokenKind;
 use anoma_wallet::derivation::RecoveryPhrase;
-use anoma_wallet::identity::{Identifier, KeyEvent, SignedKeyEvent};
 use anoma_wallet::store::{
     IdentityKind, KeyEventState, ResourceOwner, ResourceState, StoreTx, WalletStore,
 };
 use anoma_wallet::transaction::{Balance, Fee};
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use tempfile::TempDir;
 
 /// The rotations of the identity: it has four owner keys.
@@ -60,7 +57,7 @@ async fn a_new_wallet_restores_an_identity_that_rotated_three_times_and_spends_e
             .identifier
     };
     assert_eq!(
-        put_key_events(&chain, &phrase, 0, ROTATIONS).await?,
+        common::put_key_events(&chain, &phrase, 0, ROTATIONS).await?,
         identifier
     );
 
@@ -208,7 +205,7 @@ async fn a_phrase_with_no_use_restores_nothing_and_creates_nothing() -> anyhow::
     let work = TempDir::new()?;
     let chain = Chain::deploy_with_mock_verifier(work.path(), ANVIL_CHAIN_ID).await?;
     // Another phrase has an account on the home chain.
-    put_key_events(&chain, &RecoveryPhrase::generate(), 0, 1).await?;
+    common::put_key_events(&chain, &RecoveryPhrase::generate(), 0, 1).await?;
     let provider = chain.provider();
     let block = provider.get_block_number().await?;
 
@@ -251,60 +248,4 @@ fn solver() -> Solver<GrumpkinDiscovery, CpSatMatcher> {
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: Vec::new(),
     }
-}
-
-/// Creates the account of identity `identity` of the phrase on the home chain with its inception, and rotates it up to
-/// key event `rotations`, each rotation signed with the owner key of its key event. Returns the identifier.
-async fn put_key_events(
-    chain: &Chain,
-    phrase: &RecoveryPhrase,
-    identity: u32,
-    rotations: u64,
-) -> anyhow::Result<Identifier> {
-    let key_event = |sequence_number: u64| -> anyhow::Result<KeyEvent> {
-        let next = phrase.internal_identity(identity, sequence_number + 1)?;
-        Ok(KeyEvent::new(
-            sequence_number,
-            &phrase
-                .internal_identity(identity, sequence_number)?
-                .external_identity(),
-            anoma_account::key_digest(next.owner_signing_key().verifying_key()),
-        ))
-    };
-    let inception = key_event(0)?;
-    let identifier = inception.identifier(&chain.home);
-    let receipt = P256AccountFactory::new(chain.home.factory, chain.provider())
-        .createAccount(
-            anoma_account::factory_external_identity(&inception.external_identity),
-            inception.next_key_digest,
-        )
-        .send()
-        .await
-        .context("send the account creation")?
-        .get_receipt()
-        .await?;
-    ensure!(receipt.status(), "the account creation reverted");
-    let account = P256Account::new(identifier.0, chain.provider());
-    for sequence_number in 1..=rotations {
-        let signed = SignedKeyEvent::sign(
-            chain.home.chain_id,
-            identifier,
-            None,
-            key_event(sequence_number)?,
-            &phrase.internal_identity(identity, sequence_number)?,
-        )?;
-        let receipt = account
-            .rotate(
-                signed.key_event.external_identity,
-                signed.key_event.next_key_digest,
-                signed.signature,
-            )
-            .send()
-            .await
-            .with_context(|| format!("send rotation {sequence_number}"))?
-            .get_receipt()
-            .await?;
-        ensure!(receipt.status(), "rotation {sequence_number} reverted");
-    }
-    Ok(identifier)
 }

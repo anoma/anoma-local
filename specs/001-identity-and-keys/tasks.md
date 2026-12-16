@@ -216,7 +216,7 @@ description: "Task list of the feature Identity and Keys"
 
 **Purpose**: Measurements, documentation and the final checks.
 
-- [ ] T073 [P] Add the benchmark `crates/integration-test/benches/rotation_times.rs` with its `[[bench]]` entry (`required-features = ["slow-tests"]`) in `crates/integration-test/Cargo.toml` and a recipe `crates-rotation-times` in `justfile` (D13): the time from the start of a rotation to the settlement of its moves for 1, 8 and 32 tokens (SC-008), the scan time against the number of discovery keys, and the restore time of an identity that rotated three times, printed as a Markdown table.
+- [X] T073 [P] Add the benchmark `crates/integration-test/benches/rotation_times.rs` with its `[[bench]]` entry (`required-features = ["slow-tests"]`) in `crates/integration-test/Cargo.toml` and a recipe `crates-rotation-times` in `justfile` (D13): the time from the start of a rotation to the settlement of its moves for 1, 8 and 32 tokens (SC-008), the scan time against the number of discovery keys, and the restore time of an identity that rotated three times, printed as a Markdown table.
 - [ ] T074 Run `just crates-rotation-times` and the gas snapshot on the reference device, and record the tables with the device and the date in D13 and D4 of `specs/001-identity-and-keys/research.md`.
 - [X] T075 [P] Write a test in `crates/wallet/tests/secrets.rs` that formats each `Error` variant and each secret type with `Display` and `Debug` and finds no byte of the test secrets in the output (FR-021).
 - [X] T076 [P] Update `README.md`: the layout and components tables with `anoma-wallet` and `anoma-wallet-cli`, and the use of the command-line wallet.

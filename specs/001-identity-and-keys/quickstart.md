@@ -65,7 +65,7 @@ Each user story has one test file:
 ## Measurements
 
 ```bash
-NARGO=nargo BB=bb cargo bench -p anoma-integration-test --features slow-tests --bench rotation_times
+just crates-rotation-times
 ```
 
 Expected: a Markdown table with the time from the start of a rotation to the settlement of its moves for 1, 8 and 32 tokens, the scan time against the number of discovery keys, and the restore time, on the reference device (D13). The plan reports the table in research.md.
