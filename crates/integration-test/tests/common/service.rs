@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use alloy::primitives::TxHash;
 use alloy::providers::Provider;
+use alloy::rpc::types::TransactionReceipt;
 use alloy::signers::local::PrivateKeySigner;
 use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::Chain;
@@ -21,6 +22,8 @@ use anoma_wallet::resolver::RpcKeyStateReader;
 use anoma_wallet::store::MemoryStore;
 use anyhow::{Context, ensure};
 use nostr_sdk::local_relay::LocalRelay;
+
+use super::RpcWallet;
 
 /// How long each pool keeps each submission, longer than each test.
 pub const POOL_LIFETIME: Duration = Duration::from_secs(3600);
@@ -59,12 +62,18 @@ impl LocalPool {
 
     /// A new client of the pool, with its own Nostr key.
     pub async fn connect(&self) -> anyhow::Result<NostrIntentPool> {
-        Ok(NostrIntentPool::connect(
-            &[self.relay.url().await],
-            self.blossom.clone(),
-            POOL_LIFETIME,
+        self.connect_with_lifetime(POOL_LIFETIME).await
+    }
+
+    /// A new client of the pool whose submissions expire `lifetime` after it puts them in the pool.
+    pub async fn connect_with_lifetime(
+        &self,
+        lifetime: Duration,
+    ) -> anyhow::Result<NostrIntentPool> {
+        Ok(
+            NostrIntentPool::connect(&[self.relay.url().await], self.blossom.clone(), lifetime)
+                .await?,
         )
-        .await?)
     }
 }
 
@@ -79,6 +88,17 @@ pub async fn service(
 ) -> anyhow::Result<TestService> {
     let mut wallet = super::wallet_with_pools(chain, Vec::<MemoryIntentPool>::new()).await?;
     wallet.create_identity(phrase)?;
+    service_on(chain, wallet, pools, minimum_fees, open).await
+}
+
+/// The solver service of identity 0 of `wallet` on the pools, as `service` makes it.
+pub async fn service_on(
+    chain: &Chain,
+    wallet: RpcWallet,
+    pools: Vec<NostrIntentPool>,
+    minimum_fees: Vec<MinimumFee>,
+    open: bool,
+) -> anyhow::Result<TestService> {
     let gas_key = PrivateKeySigner::random();
     chain.fund(gas_key.address()).await?;
     let submitter = AlloySubmitter::new(chain.provider(), gas_key, chain.deployment).await?;
@@ -102,13 +122,17 @@ pub async fn service(
 pub async fn round(service: &mut TestService, chain: &Chain) -> anyhow::Result<RoundReport> {
     let report = service.round().await?;
     if let Some(hash) = report.sent {
-        wait_for_receipt(chain, hash).await?;
+        ensure!(
+            receipt(chain, hash).await?.status(),
+            "the transaction {hash} reverts"
+        );
     }
     Ok(report)
 }
 
-async fn wait_for_receipt(chain: &Chain, hash: TxHash) -> anyhow::Result<()> {
-    let receipt = tokio::time::timeout(RECEIPT_TIMEOUT, async {
+/// The receipt of a sent transaction, when its block comes.
+pub async fn receipt(chain: &Chain, hash: TxHash) -> anyhow::Result<TransactionReceipt> {
+    tokio::time::timeout(RECEIPT_TIMEOUT, async {
         loop {
             if let Some(receipt) = chain.provider().get_transaction_receipt(hash).await? {
                 return anyhow::Ok(receipt);
@@ -117,7 +141,5 @@ async fn wait_for_receipt(chain: &Chain, hash: TxHash) -> anyhow::Result<()> {
         }
     })
     .await
-    .with_context(|| format!("no receipt of the transaction {hash} in time"))??;
-    ensure!(receipt.status(), "the transaction {hash} reverts");
-    Ok(())
+    .with_context(|| format!("no receipt of the transaction {hash} in time"))?
 }
