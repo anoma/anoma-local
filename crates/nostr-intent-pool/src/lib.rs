@@ -128,7 +128,7 @@ impl IntentPool for NostrIntentPool {
 
     /// Deletes the blob, then publishes a deletion request of the key of the token. It does nothing with a receipt of
     /// another pool, if the relays hold no submission event of that key with the id of the receipt, or if they hold its
-    /// deletion request already. On an error, a later withdrawal tries again.
+    /// deletion request already. After an error at either step, a later withdrawal does both steps.
     async fn withdraw(&mut self, receipt: &Receipt<EventId>) -> Result<(), Error> {
         if receipt.pool.parse::<PoolLocator>().ok().as_ref() != Some(&self.locator) {
             return Ok(());
@@ -147,11 +147,7 @@ impl IntentPool for NostrIntentPool {
         else {
             return Ok(());
         };
-        let blob_hash = hex::encode(blob_hash);
-        blossom::client(&self.blossom_server, keys.clone())
-            .delete(&blob_hash)
-            .await
-            .map_err(|reason| Error::Delete { blob_hash, reason })?;
+        self.delete_blob(&keys, hex::encode(blob_hash)).await?;
         self.publish(&event::deletion(&keys, receipt.id)?).await
     }
 
@@ -236,6 +232,20 @@ impl NostrIntentPool {
             .iter()
             .map(|event| event.created_at + Duration::from_secs(1))
             .fold(Timestamp::now(), Ord::max))
+    }
+
+    /// Deletes the blob of the key. A Blossom server can refuse a second deletion of a key, so a blob that the server
+    /// does not list for the key counts as deleted.
+    async fn delete_blob(&self, keys: &Keys, blob_hash: String) -> Result<(), Error> {
+        let blossom = blossom::client(&self.blossom_server, keys.clone());
+        let Err(reason) = blossom.delete(&blob_hash).await else {
+            return Ok(());
+        };
+        let listed = blossom.list(&keys.public_key().to_hex()).await;
+        if listed.is_ok_and(|blobs| blobs.iter().all(|blob| blob.sha256 != blob_hash)) {
+            return Ok(());
+        }
+        Err(Error::Delete { blob_hash, reason })
     }
 
     /// Sends the event to all relays, and fails if no relay accepts it.
