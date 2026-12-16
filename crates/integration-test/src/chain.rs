@@ -53,13 +53,24 @@ impl Chain {
     /// AnomaVerifier and the P256AccountFactory. Two chains with different chain IDs can run at the same time, as a
     /// home chain and a settlement chain.
     pub async fn deploy(keys: &WrapKeys, work: &Path, chain_id: u64) -> anyhow::Result<Self> {
-        Self::deploy_with_groth16_verifier(&solidity_verifier(keys)?, work, chain_id).await
+        Self::deploy_with_groth16_verifier(&solidity_verifier(keys)?, work, chain_id, None).await
+    }
+
+    /// Deploys as `deploy` does, on `port` of anvil, for a chain that other processes use.
+    pub async fn deploy_on_port(
+        keys: &WrapKeys,
+        work: &Path,
+        chain_id: u64,
+        port: u16,
+    ) -> anyhow::Result<Self> {
+        Self::deploy_with_groth16_verifier(&solidity_verifier(keys)?, work, chain_id, Some(port))
+            .await
     }
 
     /// Spawns anvil as `deploy` does, with a Groth16 verifier that accepts as the proof of a transaction the ABI
     /// encoding of its public input, so that a test executes actions with no proof (`execute_unproved`).
     pub async fn deploy_with_mock_verifier(work: &Path, chain_id: u64) -> anyhow::Result<Self> {
-        Self::deploy_with_groth16_verifier(MOCK_GROTH16_VERIFIER, work, chain_id).await
+        Self::deploy_with_groth16_verifier(MOCK_GROTH16_VERIFIER, work, chain_id, None).await
     }
 
     /// The provider of the chain, with the signer of the first anvil account.
@@ -116,12 +127,15 @@ impl Chain {
         source: &str,
         work: &Path,
         chain_id: u64,
+        port: Option<u16>,
     ) -> anyhow::Result<Self> {
-        let anvil = Anvil::new()
+        let mut anvil = Anvil::new()
             .chain_id(chain_id)
-            .args(["--hardfork", "osaka"])
-            .try_spawn()
-            .context("spawn anvil")?;
+            .args(["--hardfork", "osaka"]);
+        if let Some(port) = port {
+            anvil = anvil.port(port);
+        }
+        let anvil = anvil.try_spawn().context("spawn anvil")?;
         let signer: PrivateKeySigner = anvil.keys()[0].clone().into();
         // A test can revert anvil to a snapshot, which lowers the nonce of the account, so the provider asks for the
         // nonce of each transaction.

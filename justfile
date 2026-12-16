@@ -311,6 +311,10 @@ crates-prove-times: circuits-keys
 crates-execution-gas: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench execution_gas
 
+# Run anvil on the given port with the contracts of the test wrap keys, write their deployment file, and print the RPC URL
+local-chain deployment="deployment.json" port="8545": circuits-keys
+    NARGO={{ nargo }} BB={{ bb }} cargo run -p anoma-integration-test --bin local_chain -- target/tmp/wrap-keys "{{ deployment }}" {{ port }}
+
 # Run a Nostr relay and a Blossom server in memory on the given ports, and print their pool locator
 local-pool relay-port="7777" blossom-port="3000":
     cargo run -p anoma-integration-test --bin local_pool -- {{ relay-port }} {{ blossom-port }}

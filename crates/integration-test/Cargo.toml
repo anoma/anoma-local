@@ -29,7 +29,7 @@ nostr-sdk = { workspace = true, features = ["local-relay"] }
 p256 = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
 toml = { workspace = true }
 
 [dev-dependencies]
