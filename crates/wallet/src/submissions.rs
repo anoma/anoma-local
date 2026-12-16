@@ -42,8 +42,7 @@ pub enum Disclosed {
 /// The text that the wallet shows before it sends an open submission: what each party that reads the pools then reads
 /// in its payload (FR-025).
 pub fn open_disclosure(disclosed: &Disclosed) -> String {
-    let tokens =
-        |tokens: &Tokens| format!("{} tokens of the kind {}", tokens.quantity, tokens.kind);
+    let tokens = |tokens: &Tokens| format!("{} of the kind {}", tokens.quantity, tokens.kind);
     let mut text = String::from(
         "Each party that reads the pools can read the payload of an open submission, and any solver can fill it.\n",
     );
