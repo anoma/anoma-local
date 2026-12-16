@@ -126,7 +126,7 @@ description: "Task list of the feature Intent Infrastructure"
 
 ### Tests for User Story 2
 
-- [ ] T035 [P] [US2] Write the end-to-end test `crates/integration-test/tests/intent_infrastructure_fee.rs` (`slow-tests`), as the row of quickstart.md and the US2 scenarios 1 to 4 describe it: 8 intents that balance and 8 transfers that leave a fee, one submission with a changed proof and one whose resource is already spent; the 16 valid ones settle (SC-003); a transfer below the minimum fee stays open and the wallet shows it as not settled; no sent transaction holds a nullifier that was on chain at the second scan (SC-004).
+- [X] T035 [P] [US2] Write the end-to-end test `crates/integration-test/tests/intent_infrastructure_fee.rs` (`slow-tests`), as the row of quickstart.md and the US2 scenarios 1 to 4 describe it: 8 intents that balance and 8 transfers that leave a fee, one submission with a changed proof and one whose resource is already spent; the 16 valid ones settle (SC-003); a transfer below the minimum fee stays open and the wallet shows it as not settled; no sent transaction holds a nullifier that was on chain at the second scan (SC-004).
 - [X] T036 [P] [US2] Extend `crates/solver/tests/minimum_fee.rs`: a partial transaction that leaves a fee below the minimum for that type and kind is skipped, and one at the minimum is filled; the minimums for intents and for fees of one kind are separate.
 
 ### Implementation for User Story 2
