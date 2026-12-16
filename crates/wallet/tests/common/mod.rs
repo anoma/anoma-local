@@ -17,9 +17,9 @@ use anoma_intent_pool::MemoryIntentPool;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
-use anoma_wallet::WalletParts;
 use anoma_wallet::chain::{ExecutedAction, MemoryChainReader, PayloadBlob, PayloadKind};
 use anoma_wallet::resolver::MemoryKeyStateReader;
+use anoma_wallet::{SolverChoice, WalletParts};
 
 pub const HOME: HomeDeployment = HomeDeployment {
     chain_id: 31_337,
@@ -107,16 +107,24 @@ impl CircuitProver for RecordingProver {
 
 pub type Parts = WalletParts<MemoryKeyStateReader, MemoryChainReader, MemoryIntentPool>;
 
-/// The parts of a wallet on the memory chains of `HOME` and `DEPLOYMENT`.
-pub fn parts(prover: Arc<RecordingProver>, solver: GrumpkinPublicKeys) -> Parts {
+/// The parts of a wallet on the memory chains of `HOME` and `DEPLOYMENT`, with one memory pool.
+pub fn parts(prover: Arc<RecordingProver>) -> Parts {
+    parts_with_pools(prover, vec![MemoryIntentPool::new(POOL_LIFETIME)])
+}
+
+/// The parts of a wallet on the memory chains of `HOME` and `DEPLOYMENT`, with the pools.
+pub fn parts_with_pools<P>(
+    prover: Arc<RecordingProver>,
+    pools: Vec<P>,
+) -> WalletParts<MemoryKeyStateReader, MemoryChainReader, P> {
     WalletParts {
         key_states: MemoryKeyStateReader::new(HOME.chain_id),
         chain: MemoryChainReader::new(DEPLOYMENT.verifier.chain_id),
-        pool: MemoryIntentPool::new(POOL_LIFETIME),
+        pools,
         prover,
         home: HOME,
         deployment: DEPLOYMENT,
-        solver,
+        move_solvers: SolverChoice::default(),
     }
 }
 

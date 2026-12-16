@@ -198,7 +198,7 @@ pub fn mint(issuer: &Party, created: Resource, rcv: u64) -> anyhow::Result<Actio
 }
 
 /// The proved action of `owner` that gives up `token` for an intent with `terms`, and leaves `fee` of `token` as the
-/// explicit fee. The intent carries the payload for the solver, encrypted to its keys and kept out of the events of the
+/// explicit fee. The intent carries the payload for each solver, encrypted to its keys and kept out of the events of the
 /// verifier; `seed` makes the intent key and the rcv of the action.
 #[expect(
     clippy::too_many_arguments,
@@ -211,7 +211,7 @@ pub fn propose(
     terms: Terms,
     fee: Option<NonZeroU128>,
     receiver: GrumpkinPublicKeys,
-    solver: &GrumpkinPublicKeys,
+    solvers: &[GrumpkinPublicKeys],
     seed: u64,
 ) -> anyhow::Result<Vec<ProvedAction>> {
     let fee_quantity = fee.map_or(0, NonZeroU128::get);
@@ -247,11 +247,21 @@ pub fn propose(
         seed,
     )?;
     for created in witness.created_mut() {
-        created.app_data = GrumpkinDiscovery.app_data(
-            solver,
-            &payload.to_fields(),
-            DeletionCriterion::Immediately,
-        )?;
+        for solver in solvers {
+            let app_data = GrumpkinDiscovery.app_data(
+                solver,
+                &payload.to_fields(),
+                DeletionCriterion::Immediately,
+            )?;
+            created
+                .app_data
+                .resource_payload
+                .extend(app_data.resource_payload);
+            created
+                .app_data
+                .discovery_payload
+                .extend(app_data.discovery_payload);
+        }
     }
     Ok(action::prove(circuit_prover(), &witness)?.actions)
 }

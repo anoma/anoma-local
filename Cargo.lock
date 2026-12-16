@@ -1060,8 +1060,10 @@ dependencies = [
  "anoma-groth16-wrap",
  "anoma-intent",
  "anoma-intent-pool",
+ "anoma-nostr-intent-pool",
  "anoma-prover",
  "anoma-solver",
+ "anoma-solver-service",
  "anoma-token",
  "anoma-wallet",
  "anyhow",
@@ -1158,6 +1160,35 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "anoma-solver-service"
+version = "0.1.0"
+dependencies = [
+ "alloy",
+ "anoma-account",
+ "anoma-arm",
+ "anoma-bindings",
+ "anoma-discovery",
+ "anoma-groth16-wrap",
+ "anoma-integration-test",
+ "anoma-intent",
+ "anoma-intent-pool",
+ "anoma-nostr-intent-pool",
+ "anoma-prover",
+ "anoma-solver",
+ "anoma-token",
+ "anoma-wallet",
+ "anyhow",
+ "clap",
+ "nostr",
+ "rand_core 0.6.4",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -5858,6 +5889,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signal-hook-registry"
+version = "1.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+dependencies = [
+ "errno",
+ "libc",
+]
+
+[[package]]
 name = "signature"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6232,6 +6273,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

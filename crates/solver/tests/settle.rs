@@ -34,7 +34,7 @@ async fn solve_settles_the_intents_that_balance_together_and_skips_them_once_the
     let [apple, banana, cherry] = issuers();
     let [alice_keys, bob_keys, carol_keys, sally_keys] =
         std::array::from_fn(|_| GrumpkinSecretKeys::random());
-    let solver = solver(&sally, &sally_keys);
+    let solver = solver(&sally, &sally_keys)?;
 
     let mints = [
         fixtures::mint(&apple, token(&apple, 4, &alice, 11)?, 21)?,
@@ -161,7 +161,7 @@ async fn solve_settles_the_intents_that_balance_together_and_skips_them_once_the
 fn solve_skips_a_submission_with_a_nullifier_in_the_spent_set() -> anyhow::Result<()> {
     let [alice, bob, dave, sally] = [1u64, 2, 5, 4].map(Party::new);
     let [apple, banana, _] = issuers();
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let (apples, bananas, wanted) = (4, 7, 3);
     let mints = [
         fixtures::mint(&apple, token(&apple, apples, &alice, 11)?, 21)?,
@@ -220,7 +220,7 @@ fn solve_skips_a_submission_with_a_nullifier_in_the_spent_set() -> anyhow::Resul
 fn solve_skips_a_submission_with_a_logic_outside_its_logics() -> anyhow::Result<()> {
     let [alice, bob, sally] = [1u64, 2, 4].map(Party::new);
     let [apple, banana, _] = issuers();
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let mints = [
         fixtures::mint(&apple, token(&apple, 4, &alice, 11)?, 21)?,
         fixtures::mint(&banana, token(&banana, 7, &bob, 12)?, 22)?,
@@ -238,7 +238,7 @@ fn solve_skips_a_submission_with_a_logic_outside_its_logics() -> anyhow::Result<
         },
         None,
         GrumpkinSecretKeys::random().public_keys(),
-        &solver.secret_keys.public_keys(),
+        &[solver.secret_keys.public_keys()],
         101,
     )?;
     let bob_actions = propose(
@@ -274,7 +274,7 @@ fn solve_skips_a_submission_with_a_logic_outside_its_logics() -> anyhow::Result<
 fn solve_fills_a_copied_intent_once() -> anyhow::Result<()> {
     let [alice, bob, sally] = [1u64, 2, 4].map(Party::new);
     let [apple, banana, _] = issuers();
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let (apples, wanted_bananas, bananas, wanted_apples) = (4, 3, 7, 3);
     let mints = [
         fixtures::mint(&apple, token(&apple, apples, &alice, 11)?, 21)?,
@@ -334,7 +334,7 @@ fn solve_fills_a_copied_intent_once() -> anyhow::Result<()> {
 fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
     let [alice, bob, dave, sally] = [1u64, 2, 5, 4].map(Party::new);
     let [apple, banana, _] = issuers();
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let (apples, bananas) = (4, 7);
     let (alice_wants, bob_wants, dave_wants) = (4, 3, 3);
     let mints = [
@@ -409,8 +409,8 @@ fn solve_skips_an_intent_with_an_invalid_proof() -> anyhow::Result<()> {
 fn solve_skips_an_intent_whose_payload_is_for_another_solver() -> anyhow::Result<()> {
     let [alice, bob, dave, sally, trent] = [1u64, 2, 5, 4, 6].map(Party::new);
     let [apple, banana, _] = issuers();
-    let other_solver = solver(&trent, &GrumpkinSecretKeys::random());
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let other_solver = solver(&trent, &GrumpkinSecretKeys::random())?;
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let (apples, bananas) = (4, 7);
     let (alice_wants, bob_wants, dave_wants) = (4, 3, 3);
     let mints = [

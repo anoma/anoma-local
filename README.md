@@ -18,18 +18,19 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 | `crates/discovery` | The `Discovery` trait, and its scheme with ECIES on Grumpkin and Poseidon2 and trial decryption |
 | `crates/intent` | The intent resource, its logic, and the payload for the solver |
 | `crates/token` | The token resource and its logic, whose owner or issuer signs with a P-256 key |
-| `crates/intent-pool` | The `IntentPool` trait, and a pool in memory |
-| `crates/nostr-intent-pool` | An `IntentPool` on Nostr relays, with the proved actions of each intent in a Blossom blob |
+| `crates/intent-pool` | The `IntentPool` trait, the submission and the solver announcement, and a pool in memory |
+| `crates/nostr-intent-pool` | An `IntentPool` on Nostr relays, with the proved actions of each submission in a Blossom blob |
 | `crates/solver` | A solver of intents, the `Matcher` trait, and a matcher with the CP-SAT solver of OR-Tools |
+| `crates/solver-service` | The solver service `anoma-solver`: it reads the pools, fills the submissions with the solver, sends the transaction to the AnomaVerifier through a `TransactionSubmitter`, and announces the solver in the pools |
 | `crates/bindings` | The Rust bindings of the `AnomaVerifier`, the `P256Account` and its factory |
 | `crates/account` | The client of the `P256Account`: key digests, rotation messages and signatures of a P-256 key |
 | `crates/belt-ffi` | The commitment tree of `crates/arm` as a command, which the differential contract tests run |
-| `crates/integration-test` | The fixtures and the anvil chain of the end-to-end tests |
+| `crates/integration-test` | The fixtures and the anvil chain of the end-to-end tests, and the commands `local_chain` and `local_pool` for a manual walk-through |
 | `indexer/` | A Ponder indexer of the events of the `AnomaVerifier`: a public instance on Postgres, or a local instance with no database to install |
 
 ## Components
 
-The resource machine in `crates/arm`, the provers of actions and transactions, the intent and the solver use the components below only through their traits. An implementation can change without a change to the code that uses it.
+The resource machine in `crates/arm`, the provers of actions and transactions, the intent, the solver and the solver service use the components below only through their traits. An implementation can change without a change to the code that uses it.
 
 | Trait | Module | Implementation | Job |
 | --- | --- | --- | --- |
@@ -38,8 +39,9 @@ The resource machine in `crates/arm`, the provers of actions and transactions, t
 | `ResourceLogic` | `anoma_prover::resource_logic` | `TrivialLogic`, `IntentLogic` in `crates/intent`, `TokenLogic` in `crates/token` | Names the circuit of a logic, and makes its private inputs from the action of its resource |
 | `Signer` | `anoma_token` | Each P-256 key that signs messages with ECDSA over SHA-256, such as `p256::ecdsa::SigningKey` | Signs the action tree root for the owner or the issuer of a token |
 | `Discovery` | `anoma_discovery` | `GrumpkinDiscovery` | Makes a created resource discoverable for its receiver, and finds the resources of a receiver |
-| `IntentPool` | `anoma_intent_pool` | `MemoryIntentPool`, `NostrIntentPool` in `crates/nostr-intent-pool` | Holds the intents for the solvers until the chain executes their fills |
+| `IntentPool` | `anoma_intent_pool` | `MemoryIntentPool`, `NostrIntentPool` in `crates/nostr-intent-pool` | Holds the submissions and the solver announcements for the pool lifetime, and drops a submission when the holder of its withdrawal token asks |
 | `Matcher` | `anoma_solver::matching` | `CpSatMatcher` | Chooses the intents that balance together |
+| `TransactionSubmitter` | `anoma_solver_service::submitter` | `AlloySubmitter`, which signs with the key of the gas address | Estimates and sends a proved transaction to the AnomaVerifier, pays its gas, tells whether a block holds it, and signs the announcement for the gas address |
 
 Each implementation must keep these constraints:
 
@@ -48,7 +50,8 @@ Each implementation must keep these constraints:
 - A resource logic is a Noir circuit whose public inputs are the tag, `is_consumed`, the action tree root and the app data hash. A new logic is a new circuit with its own logic ref.
 - A signer signs with ECDSA over SHA-256, as keriox and the secure element of a device do. The token logic accepts only the low s, so `TokenLogic` normalizes the signature.
 - A discovery scheme encrypts BN254 field elements, as the plaintext of a resource and the intent payload are field elements. Its public keys are in the intent payload, so a new scheme also changes the payloads.
-- The methods of an intent pool are async, so that a pool on a network can wait for its answers. The pool checks no proof; the solver does.
+- The methods of an intent pool are async, so that a pool on a network can wait for its answers. The pool checks no proof and no announcement; the solver and the wallet do.
+- A transaction submitter sends from one gas address, which the solver announcement names and the submitter signs.
 
 The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of the end-to-end tests are its client.
 
@@ -77,6 +80,32 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 `just crates-prove-times` prints the time of each proof of a wrap, a transfer, an unwrap, a transfer with change and a split into three as a Markdown table. `just crates-execution-gas` executes them on anvil with the Osaka hardfork and prints their gas. Both use the same keys.
 
 `just crates-groth16-verifier` writes the Solidity verifier of these keys to `contracts/src/Groth16Verifier.sol`. Pass another path as an argument to write it elsewhere. The verifier contains the Groth16 verifying key of the root circuit, so each change of the root circuit or of the keys needs a new verifier. A comment below its license identifier names the key hash of the root circuit, and `just groth16-verifier-check` checks that hash against the compiled root circuit. CI runs this check only for `main`, so the root circuit can change on `next` without a new setup. The committed verifier comes from a single-party setup on one machine: only that machine has the proving key, and it can make false proofs. Use it for tests only.
+
+## A solver on a local chain
+
+`anoma-solver` runs a solver. Each round reads the pools, fills the submissions for the payload keys of its identity and the open submissions, proves the transaction, and sends it to the AnomaVerifier from its gas address. The solver also announces its keys, its minimum fees and its gas address in the pools. Its identity is in a wallet store that `anoma-wallet identity new` makes. `cargo build -p anoma-wallet-cli -p anoma-solver-service` builds both commands in `target/debug`.
+
+Run each command in its own terminal, from the root of the repository:
+
+```bash
+just local-chain deployment.json
+```
+
+```bash
+just local-pool
+```
+
+The first runs anvil on port 8545 with the contracts, writes their deployment file, and prints the RPC URL and the directory of the wrap keys. Anvil makes a block every 2 seconds, and the solver runs a round at each new block. The second runs a Nostr relay on port 7777 and a Blossom server on port 3000, and prints their pool locator `ws://127.0.0.1:7777@http://127.0.0.1:3000`. Both keep their state in memory only. Then make the identity of the solver, and run the solver with a funded gas key, here the second test key of anvil, and the directory of the wrap keys that the first command prints:
+
+```bash
+anoma-wallet --store solver --store-secret-file solver.secret --rpc-url http://127.0.0.1:8545 --deployment deployment.json identity new
+```
+
+```bash
+anoma-solver run --store solver --store-secret-file solver.secret --rpc-url http://127.0.0.1:8545 --pool ws://127.0.0.1:7777@http://127.0.0.1:3000 --pool-lifetime 86400 --private-key-file gas.key --circuits circuits --wrap-keys target/tmp/wrap-keys/0x… --minimum-fee intent:<issuer>:0 --minimum-fee fee:<issuer>:1
+```
+
+A wallet that gives the same `--pool` and a `--pool-lifetime` lists the solver with `solver list`, and chooses it with `--solver` and the identifier string of the solver. `specs/002-intent-infrastructure/quickstart.md` walks through a swap of two wallets.
 
 ## Deployment
 

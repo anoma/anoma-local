@@ -43,18 +43,13 @@ async fn transfers_on_the_settlement_chain_bind_the_key_state_of_the_home_chain(
     let home = Chain::deploy_with_mock_verifier(home_work.path(), HOME_CHAIN_ID).await?;
     let settlement = Chain::deploy(&wrapper.keys, settlement_work.path(), ANVIL_CHAIN_ID).await?;
     let [sally, apple] = [4u64, 1001].map(Party::new);
-    let solver = common::solver(&sally);
+    let mut solver = common::solver(&sally);
+    let choice = common::choice(&solver);
     let (phrase, sender_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
-    let mut wallet = Wallet::create(
-        MemoryStore::default(),
-        common::parts(&home, &settlement, &solver),
-    )
-    .await?;
-    let mut sender = Wallet::create(
-        MemoryStore::default(),
-        common::parts(&home, &settlement, &solver),
-    )
-    .await?;
+    let mut wallet =
+        Wallet::create(MemoryStore::default(), common::parts(&home, &settlement)).await?;
+    let mut sender =
+        Wallet::create(MemoryStore::default(), common::parts(&home, &settlement)).await?;
     let identity = wallet.create_identity(&phrase)?;
     sender.create_identity(&sender_phrase)?;
     let kind = TokenKind {
@@ -65,6 +60,7 @@ async fn transfers_on_the_settlement_chain_bind_the_key_state_of_the_home_chain(
         kind,
         quantity: FEE,
     };
+    solver.minimum_fees = vec![common::fee_minimum(kind, FEE)];
     let sender_owner = sender_phrase.internal_identity(0, 0)?.external_identity();
     let mint = common::mint(
         &apple,
@@ -77,9 +73,9 @@ async fn transfers_on_the_settlement_chain_bind_the_key_state_of_the_home_chain(
 
     // Before the rotation, the transfer binds the external identity of the inception.
     let before = sender
-        .transfer(0, &identity.identifier_string, kind, BEFORE, fee)
+        .transfer(0, &identity.identifier_string, kind, BEFORE, fee, &choice)
         .await?;
-    let pooled = common::pooled(&sender, &[before.pool_id]).await?;
+    let pooled = common::pooled(&sender, &[before.submission.blob_hash]).await?;
     common::settle(
         &settlement,
         &wrapper,
@@ -113,14 +109,14 @@ async fn transfers_on_the_settlement_chain_bind_the_key_state_of_the_home_chain(
         )
         .await?;
     assert!(submission.account_created);
-    let moved = wallet.send_moves(&rotation.moves).await?;
+    let moved = wallet.send_moves(&rotation.moves, &choice).await?;
 
     // After the rotation, the same identifier string resolves to key event 1 on the home chain.
     let after = sender
-        .transfer(0, &identity.identifier_string, kind, AFTER, fee)
+        .transfer(0, &identity.identifier_string, kind, AFTER, fee, &choice)
         .await?;
-    let mut pooled = common::pooled(&sender, &[after.pool_id]).await?;
-    pooled.extend(common::pooled(&wallet, &[moved[0].pool_id]).await?);
+    let mut pooled = common::pooled(&sender, &[after.submission.blob_hash]).await?;
+    pooled.extend(common::pooled(&wallet, &[moved[0].submission.blob_hash]).await?);
     common::settle(
         &settlement,
         &wrapper,

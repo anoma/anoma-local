@@ -3,9 +3,11 @@
 mod parts;
 
 use std::fs;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloy::providers::{Provider, ProviderBuilder};
 use alloy::signers::local::PrivateKeySigner;
@@ -13,19 +15,24 @@ use anoma_arm::Fr;
 use anoma_arm::field::{from_bytes, to_hex};
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, DeploymentFile, Deployments, HomeDeployment};
+use anoma_intent_pool::SubmissionType;
+use anoma_nostr_intent_pool::PoolLocator;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{ExternalIdentity, IdentifierString, SignedKeyEvent};
 use anoma_wallet::intents::Tokens;
 use anoma_wallet::restore::{GAP_LIMIT, RestoreReport};
 use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::scan::{KeyEventId, ScanReport};
+use anoma_wallet::solvers::FeeWarning;
 use anoma_wallet::store::{
-    IdentityKind, IntentState, ResourceRecord, ResourceState, SqlCipherStore, StoreHeader, StoreTx,
-    TransactionKind, TransactionState, WalletStore,
+    Carried, IdentityKind, IntentState, ResourceRecord, ResourceState, SqlCipherStore, StoreHeader,
+    StoreTx, SubmissionState, TransactionKind, TransactionState, WalletStore,
 };
+use anoma_wallet::submissions::{Disclosed, open_disclosure};
 use anoma_wallet::submit::{EthereumKeyEventSubmitter, KeyEventSubmitter};
 use anoma_wallet::transaction::{Fee, Move, SentMove, UnmovedReason, UnmovedResource};
-use anoma_wallet::{Error, TokenKind, Wallet};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
+use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -47,7 +54,7 @@ struct Cli {
 }
 
 /// The options of each command. Secrets come only from a prompt or from a file that an option names (FR-021).
-#[derive(Debug, clap::Args)]
+#[derive(Clone, Debug, clap::Args)]
 struct GlobalOptions {
     /// The directory of the wallet store [default: ~/.anoma-local/wallet].
     #[arg(long, env = "ANOMA_WALLET_STORE", value_name = "DIR")]
@@ -78,36 +85,43 @@ struct GlobalOptions {
     #[arg(long, env = "ANOMA_DEPLOYMENT", value_name = "FILE")]
     deployment: Option<PathBuf>,
 
-    /// A Nostr relay of the intent pool.
+    /// A pool: its relays, separated by commas, then `@` and its Blossom server. Give it once for each pool.
     #[arg(
         long,
-        env = "ANOMA_POOL_RELAYS",
-        value_name = "URL",
-        value_delimiter = ','
+        env = "ANOMA_POOLS",
+        value_name = "RELAYS@BLOSSOM",
+        value_delimiter = ' '
     )]
-    pool_relay: Vec<String>,
+    pool: Vec<PoolLocator>,
 
-    /// The Blossom server of the intent pool.
-    #[arg(
-        long,
-        env = "ANOMA_POOL_BLOSSOM",
-        value_name = "URL",
-        requires = "pool_relay"
-    )]
-    pool_blossom: Option<String>,
-
-    /// How long the pool keeps each submission, in seconds.
+    /// How long each pool keeps each submission, in seconds.
     #[arg(
         long,
         env = "ANOMA_POOL_LIFETIME",
         value_name = "SECONDS",
-        requires = "pool_relay"
+        requires = "pool"
     )]
     pool_lifetime: Option<u64>,
 
-    /// The discovery key and the encryption key of the solver, in the hexadecimal form of `to_fields`.
-    #[arg(long, env = "ANOMA_SOLVER", value_name = "KEYS")]
-    solver: Option<String>,
+    /// A solver: the identifier string of an announced solver, or its discovery key and encryption key in the
+    /// hexadecimal form of `to_fields`. Give it once for each solver.
+    #[arg(
+        long,
+        env = "ANOMA_SOLVER",
+        value_name = "SOLVER",
+        value_delimiter = ' '
+    )]
+    solver: Vec<String>,
+
+    /// Makes the submission open: each party that reads the pools reads its payload, and any solver can fill it. The
+    /// command shows what the payload discloses and asks for a confirmation. The moves that `scan` and
+    /// `identity follow` send are never open.
+    #[arg(long)]
+    open: bool,
+
+    /// Skips the confirmations of --open and of a fee below the minimum fee of a chosen solver.
+    #[arg(long)]
+    yes: bool,
 
     /// The directory of the compiled circuits, for the commands that prove.
     #[arg(long, env = "ANOMA_CIRCUITS", value_name = "DIR")]
@@ -119,6 +133,7 @@ struct GlobalOptions {
 }
 
 #[derive(Debug, Subcommand)]
+#[expect(clippy::large_enum_variant, reason = "each run parses one command")]
 enum Command {
     /// The identities of the wallet.
     #[command(subcommand)]
@@ -201,6 +216,12 @@ enum Command {
     /// The fees of the moves that the rotation and the scan send.
     #[command(subcommand)]
     FeePolicy(FeePolicyCommand),
+    /// The submissions of the wallet in the pools.
+    #[command(subcommand)]
+    Submission(SubmissionCommand),
+    /// The solvers that announce themselves in the pools, and the submissions of each chosen solver.
+    #[command(subcommand)]
+    Solver(SolverCommand),
 }
 
 /// Why the keys of an identity rotate.
@@ -285,6 +306,20 @@ impl FromStr for Commitment {
     }
 }
 
+impl Command {
+    /// Whether the command puts a submission in the pools.
+    fn sends_a_submission(&self) -> bool {
+        matches!(
+            self,
+            Self::Transfer { .. }
+                | Self::Mint { .. }
+                | Self::Intent(IntentCommand::New { .. } | IntentCommand::Cancel { .. })
+                | Self::Rotate { .. }
+                | Self::Move(MoveCommand::Send { .. })
+        )
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum IdentityCommand {
     /// Generates a phrase, shows it one time, and creates identity 0 in a new store.
@@ -319,8 +354,8 @@ enum IssuerCommand {
 #[derive(Debug, Subcommand)]
 #[expect(clippy::large_enum_variant, reason = "each run parses one command")]
 enum IntentCommand {
-    /// Gives up tokens for other tokens through the solver. The solver keeps what `--give` gives beyond what the
-    /// matched intents want.
+    /// Gives up tokens for other tokens through the solver. The solver keeps the fee and what `--give` gives beyond
+    /// what the matched intents want.
     New {
         /// The identity that gives.
         #[arg(long, value_name = "IDENTITY")]
@@ -331,6 +366,10 @@ enum IntentCommand {
         /// The identifier string of the issuer of the tokens that the intent wants, and their quantity.
         #[arg(long, value_name = "ISSUER:N")]
         want: IssuerQuantity,
+        /// The identifier string of the issuer of the tokens that the intent leaves for the solver, and their quantity
+        /// [default: no fee].
+        #[arg(long, value_name = "ISSUER:N")]
+        fee: Option<IssuerQuantity>,
     },
     /// The intents, with their states.
     List,
@@ -342,6 +381,48 @@ enum IntentCommand {
         #[arg(long, value_name = "N")]
         fee: u128,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SolverCommand {
+    /// Each solver with a valid announcement in the pools of --pool: its identifier string, its gas address, its logics
+    /// and its minimum fees.
+    List,
+    /// For each chosen solver, its submissions with their states, and the time to settle of each settled one.
+    Records,
+}
+
+#[derive(Debug, Subcommand)]
+enum SubmissionCommand {
+    /// The submissions, with their states, and each pool with the time at which the submission leaves or left it.
+    List,
+    /// Puts a submission that is open in the pools of --pool again, or in the pools of its record.
+    Resend {
+        #[arg(value_name = "BLOB-HASH")]
+        blob_hash: BlobHash,
+    },
+    /// Asks the pools of --pool, or the pools of its record, to drop a submission. A solver that has the submission can
+    /// still fill it.
+    Withdraw {
+        #[arg(value_name = "BLOB-HASH")]
+        blob_hash: BlobHash,
+    },
+}
+
+/// The SHA-256 hash of the blob of a submission, as 64 hexadecimal digits.
+#[derive(Clone, Copy, Debug)]
+struct BlobHash([u8; 32]);
+
+impl FromStr for BlobHash {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bytes = alloy::hex::decode(text)
+            .map_err(|error| format!("the blob hash {text} is not hexadecimal: {error}"))?;
+        Ok(Self(bytes.try_into().map_err(|_| {
+            format!("the blob hash {text} is not 64 hexadecimal digits")
+        })?))
+    }
 }
 
 /// A quantity of the tokens of an issuer, as `<ISSUER>:<N>`.
@@ -376,6 +457,9 @@ fn main() -> ExitCode {
             Err(error) => fail(&error),
         };
     };
+    if command.sends_a_submission() {
+        check_sending(&cli.global);
+    }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => return fail(&error),
@@ -390,6 +474,108 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => fail(error.as_ref()),
+    }
+}
+
+/// Exits with a usage error if a command that sends a submission has no pool, or no solver and no `--open`.
+fn check_sending(global: &GlobalOptions) {
+    let missing = if global.pool.is_empty() {
+        "--pool"
+    } else if global.solver.is_empty() && !global.open {
+        "--solver or --open"
+    } else {
+        return;
+    };
+    Cli::command()
+        .error(
+            ErrorKind::MissingRequiredArgument,
+            format!("the command sends a submission: it needs {missing}"),
+        )
+        .exit()
+}
+
+/// A submission that a command is about to send: what its payload discloses, its type and its fee.
+struct Sending {
+    disclosed: Disclosed,
+    submission_type: SubmissionType,
+    fee: Tokens,
+}
+
+/// Shows on standard error, for each submission, each chosen solver that does not take its fee and, with `--open`,
+/// what its payload discloses. Then asks for a confirmation unless `--yes` is given (FR-025, FR-028).
+async fn confirm_send(
+    global: &GlobalOptions,
+    wallet: &CliWallet,
+    choice: &SolverChoice,
+    sending: &[Sending],
+) -> Result<(), CliError> {
+    let mut warned = false;
+    for submission in sending {
+        let warnings = wallet
+            .fee_warnings(choice, submission.submission_type, submission.fee)
+            .await?;
+        for warning in &warnings {
+            eprintln!("{}", fee_warning_line(warning, submission.fee));
+        }
+        warned |= !warnings.is_empty();
+        if global.open {
+            eprint!("{}", open_disclosure(&submission.disclosed));
+        }
+    }
+    if global.yes || sending.is_empty() || (!warned && !global.open) {
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() {
+        return Err("the submission needs a confirmation on a terminal, or --yes".into());
+    }
+    match sending.len() {
+        1 => eprint!("Send the submission? [y/N] "),
+        count => eprint!("Send the {count} submissions? [y/N] "),
+    }
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| format!("cannot read the confirmation: {error}"))?;
+    match answer.trim().to_lowercase().as_str() {
+        "y" | "yes" => Ok(()),
+        _ => Err("the submission is not confirmed".into()),
+    }
+}
+
+/// A move that a command is about to send: its fee payload discloses its fee.
+fn move_sending(fee: Fee) -> Sending {
+    let fee = Tokens {
+        kind: fee.kind,
+        quantity: fee.quantity,
+    };
+    Sending {
+        disclosed: Disclosed::Fee(fee),
+        submission_type: SubmissionType::Fee,
+        fee,
+    }
+}
+
+/// The token kind of a resource of the wallet.
+fn resource_kind(wallet: &mut CliWallet, commitment: Fr) -> Result<TokenKind, CliError> {
+    Ok(wallet
+        .resources()?
+        .iter()
+        .find(|record| record.commitment == commitment)
+        .map(|record| kind_of(&record.resource))
+        .ok_or(Error::UnknownResource { commitment })?)
+}
+
+/// The line of a fee warning: the solver does not fill a submission with this fee.
+fn fee_warning_line(warning: &FeeWarning, fee: Tokens) -> String {
+    match warning.minimum {
+        Some(minimum) => format!(
+            "warning: the solver {} takes a fee of at least {minimum} of {}, and the fee is {}",
+            warning.solver, fee.kind, fee.quantity
+        ),
+        None => format!(
+            "warning: the solver {} takes no fee of {} for this submission",
+            warning.solver, fee.kind
+        ),
     }
 }
 
@@ -414,6 +600,9 @@ struct Output {
 }
 
 async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliError> {
+    if command.sends_a_submission() && global.open && !global.yes && !io::stdin().is_terminal() {
+        return Err("an open submission needs a confirmation on a terminal, or --yes".into());
+    }
     match command {
         Command::Identity(IdentityCommand::New) => identity_new(global).await,
         Command::Identity(IdentityCommand::Add { phrase_file }) => {
@@ -528,24 +717,18 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
         }
         Command::Move(MoveCommand::List) => move_list(global).await,
         Command::Move(MoveCommand::Send { resources, fee }) => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
             let consumed: Vec<Fr> = resources.iter().map(|resource| resource.0).collect();
-            let first = consumed[0];
-            let kind = wallet
-                .resources()?
-                .iter()
-                .find(|record| record.commitment == first)
-                .map(|record| kind_of(&record.resource))
-                .ok_or(Error::UnknownResource { commitment: first })?;
-            let sent = wallet
-                .send_moves(&[Move {
-                    consumed,
-                    fee: Fee {
-                        kind,
-                        quantity: fee,
-                    },
-                }])
-                .await?;
+            let moved = Move {
+                fee: Fee {
+                    kind: resource_kind(&mut wallet, consumed[0])?,
+                    quantity: fee,
+                },
+                consumed,
+            };
+            confirm_send(global, &wallet, &choice, &[move_sending(moved.fee)]).await?;
+            let sent = wallet.send_moves(&[moved], &choice).await?;
             Ok(sent_moves_output(&sent))
         }
         Command::FeePolicy(FeePolicyCommand::Set { kind, fee }) => {
@@ -558,8 +741,22 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             })
         }
         Command::Intent(IntentCommand::Cancel { intent, fee }) => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
-            let sent = wallet.cancel_intent(intent, fee).await?;
+            let offered = wallet
+                .intents()?
+                .into_iter()
+                .find(|record| record.id == intent && record.state == IntentState::Open)
+                .and_then(|record| record.offered.first().copied());
+            // For an intent that is not open, `cancel_intent` fails before it sends anything.
+            if let Some(first) = offered {
+                let fee = Fee {
+                    kind: resource_kind(&mut wallet, first)?,
+                    quantity: fee,
+                };
+                confirm_send(global, &wallet, &choice, &[move_sending(fee)]).await?;
+            }
+            let sent = wallet.cancel_intent(intent, fee, &choice).await?;
             let mut output = sent_moves_output(std::slice::from_ref(&sent));
             output.text.push_str(&format!(
                 "intent {intent} is cancelled when move {} settles\n",
@@ -597,8 +794,24 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             quantity,
             fee,
         } => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
             let kind = wallet.token_kind(&kind).await?;
+            let fee_tokens = Tokens {
+                kind,
+                quantity: fee,
+            };
+            confirm_send(
+                global,
+                &wallet,
+                &choice,
+                &[Sending {
+                    disclosed: Disclosed::Fee(fee_tokens),
+                    submission_type: SubmissionType::Fee,
+                    fee: fee_tokens,
+                }],
+            )
+            .await?;
             let sent = wallet
                 .transfer(
                     from,
@@ -609,16 +822,18 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                         kind,
                         quantity: fee,
                     },
+                    &choice,
                 )
                 .await?;
             Ok(Output {
                 text: format!(
-                    "transaction {} in the pool as {}\n",
-                    sent.transaction, sent.pool_id
+                    "transaction {} in the pools as {}\n",
+                    sent.transaction,
+                    alloy::hex::encode(sent.submission.blob_hash)
                 ),
                 json: json!({
                     "transaction": sent.transaction,
-                    "poolId": sent.pool_id.to_string(),
+                    "blobHash": alloy::hex::encode(sent.submission.blob_hash),
                     "created": sent.created.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                 }),
             })
@@ -629,22 +844,47 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             quantity,
             fee,
         } => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
-            let sent = wallet.mint(issuer, &to, quantity, fee).await?;
+            let issuer_string = wallet.identifier_string(issuer).await?;
+            let fee_tokens = Tokens {
+                kind: wallet.token_kind(&issuer_string).await?,
+                quantity: fee,
+            };
+            confirm_send(
+                global,
+                &wallet,
+                &choice,
+                &[Sending {
+                    disclosed: Disclosed::Fee(fee_tokens),
+                    submission_type: SubmissionType::Fee,
+                    fee: fee_tokens,
+                }],
+            )
+            .await?;
+            let sent = wallet.mint(issuer, &to, quantity, fee, &choice).await?;
             Ok(Output {
                 text: format!(
-                    "transaction {} in the pool as {}: {quantity} of {}\n",
-                    sent.transaction, sent.pool_id, sent.kind
+                    "transaction {} in the pools as {}: {quantity} of {}\n",
+                    sent.transaction,
+                    alloy::hex::encode(sent.submission.blob_hash),
+                    sent.kind
                 ),
                 json: json!({
                     "transaction": sent.transaction,
-                    "poolId": sent.pool_id.to_string(),
+                    "blobHash": alloy::hex::encode(sent.submission.blob_hash),
                     "kind": sent.kind.to_string(),
                     "created": to_hex(sent.created),
                 }),
             })
         }
-        Command::Intent(IntentCommand::New { from, give, want }) => {
+        Command::Intent(IntentCommand::New {
+            from,
+            give,
+            want,
+            fee,
+        }) => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
             let offer = Tokens {
                 kind: wallet.token_kind(&give.issuer).await?,
@@ -654,18 +894,53 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 kind: wallet.token_kind(&want.issuer).await?,
                 quantity: want.quantity,
             };
-            let created = wallet.create_intent(from, offer, want, None).await?;
+            let fee = match fee {
+                Some(fee) => Some(Tokens {
+                    kind: wallet.token_kind(&fee.issuer).await?,
+                    quantity: fee.quantity,
+                }),
+                None => None,
+            };
+            // The solver applies the minimum fee of the offer kind to an intent with no fee.
+            let fee_or_none = fee.unwrap_or(Tokens {
+                kind: offer.kind,
+                quantity: 0,
+            });
+            confirm_send(
+                global,
+                &wallet,
+                &choice,
+                &[Sending {
+                    disclosed: Disclosed::Intent { offer, want, fee },
+                    submission_type: SubmissionType::Intent,
+                    fee: fee_or_none,
+                }],
+            )
+            .await?;
+            let created = wallet
+                .create_intent(from, offer, want, fee, None, &choice)
+                .await?;
             Ok(Output {
                 text: format!(
-                    "intent {} in the pool as {}\n",
-                    created.intent, created.pool_id
+                    "intent {} in the pools as {}\n",
+                    created.intent,
+                    alloy::hex::encode(created.submission.blob_hash)
                 ),
                 json: json!({
                     "intent": created.intent,
-                    "poolId": created.pool_id.to_string(),
+                    "blobHash": alloy::hex::encode(created.submission.blob_hash),
                     "offered": created.offered.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                 }),
             })
+        }
+        Command::Submission(SubmissionCommand::List) => submission_list(global).await,
+        Command::Solver(SolverCommand::List) => solver_list(global).await,
+        Command::Solver(SolverCommand::Records) => solver_records(global).await,
+        Command::Submission(SubmissionCommand::Resend { blob_hash }) => {
+            submission_resend(global, blob_hash.0).await
+        }
+        Command::Submission(SubmissionCommand::Withdraw { blob_hash }) => {
+            submission_withdraw(global, blob_hash.0).await
         }
         Command::Intent(IntentCommand::List) => {
             let mut wallet = open(global, Use::Local).await?;
@@ -888,6 +1163,7 @@ async fn rotate(
     phrase_file: Option<&Path>,
 ) -> Result<Output, CliError> {
     let phrase = read_phrase(phrase_file)?;
+    let choice = parts::solver_choice(global)?;
     let mut wallet = open(global, Use::Send).await?;
     let reason = match reason {
         Reason::Theft => RotationReason::Theft,
@@ -904,7 +1180,19 @@ async fn rotate(
             )
         })?;
     }
-    let sent = match wallet.send_moves(&rotation.moves).await {
+    let sending: Vec<Sending> = rotation
+        .moves
+        .iter()
+        .map(|planned| move_sending(planned.fee))
+        .collect();
+    let sent = match confirm_send(global, &wallet, &choice, &sending).await {
+        Ok(()) => wallet
+            .send_moves(&rotation.moves, &choice)
+            .await
+            .map_err(CliError::from),
+        Err(error) => Err(error),
+    };
+    let sent = match sent {
         Ok(sent) => sent,
         Err(error) => {
             if out.is_none() {
@@ -965,11 +1253,15 @@ async fn identity_follow(
     }
     let (sent, not_sent) = match parts::require_sending(global) {
         Ok(()) if !followed.moves.is_empty() => {
-            let sent = wallet.send_moves(&followed.moves).await.map_err(|error| {
-                format!(
-                    "the wallet keeps the key events of identity {identity}, but the moves are not sent: {error}"
-                )
-            })?;
+            let choice = wallet.parts().move_solvers.clone();
+            let sent = wallet
+                .send_moves(&followed.moves, &choice)
+                .await
+                .map_err(|error| {
+                    format!(
+                        "the wallet keeps the key events of identity {identity}, but the moves are not sent: {error}"
+                    )
+                })?;
             (sent, None)
         }
         Ok(()) => (Vec::new(), None),
@@ -1167,13 +1459,13 @@ fn resource_json(record: &ResourceRecord) -> Value {
     })
 }
 
-fn sent_moves_output<I: std::fmt::Display>(sent: &[SentMove<I>]) -> Output {
+fn sent_moves_output(sent: &[SentMove]) -> Output {
     let mut text = String::new();
     for sent_move in sent {
         text.push_str(&format!(
-            "move {} in the pool as {}: {} resources\n",
+            "move {} in the pools as {}: {} resources\n",
             sent_move.transaction,
-            sent_move.pool_id,
+            alloy::hex::encode(sent_move.submission.blob_hash),
             sent_move.consumed.len()
         ));
     }
@@ -1184,7 +1476,7 @@ fn sent_moves_output<I: std::fmt::Display>(sent: &[SentMove<I>]) -> Output {
                 .map(|sent_move| {
                     json!({
                         "transaction": sent_move.transaction,
-                        "poolId": sent_move.pool_id.to_string(),
+                        "blobHash": alloy::hex::encode(sent_move.submission.blob_hash),
                         "consumed": sent_move.consumed.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                         "created": sent_move.created.iter().map(|commitment| to_hex(*commitment)).collect::<Vec<_>>(),
                     })
@@ -1220,6 +1512,243 @@ fn unmoved_text(unmoved: &[UnmovedResource]) -> String {
         .collect()
 }
 
+/// The submission records, with their states, and each pool with the time at which the submission leaves or left it.
+async fn submission_list(global: &GlobalOptions) -> Result<Output, CliError> {
+    let mut wallet = open(global, Use::Local).await?;
+    let now = unix_now();
+    let mut text = String::new();
+    let mut list = Vec::new();
+    for record in wallet.submissions()? {
+        let blob_hash = alloy::hex::encode(record.blob_hash);
+        let submission_type = submission_type_name(record.submission_type);
+        let state = submission_state_name(record.state);
+        let left = record.left_pools(now);
+        let mut pools: Vec<(&str, u64)> = Vec::new();
+        for receipt in &record.receipts {
+            match pools.iter_mut().find(|(pool, _)| *pool == receipt.pool) {
+                Some((_, expires_at)) => *expires_at = (*expires_at).max(receipt.expires_at),
+                None => pools.push((&receipt.pool, receipt.expires_at)),
+            }
+        }
+        text.push_str(&format!(
+            "{blob_hash} {submission_type} {state}{}\n",
+            if record.is_open {
+                ", open to each solver"
+            } else {
+                ""
+            }
+        ));
+        for (pool, expires_at) in &pools {
+            let verb = if left.contains(pool) {
+                "left"
+            } else {
+                "leaves"
+            };
+            text.push_str(&format!("  {pool}: {verb} at {expires_at}\n"));
+        }
+        let (carries, id) = match record.carries {
+            Carried::Intent(id) => ("intent", id),
+            Carried::Transaction(id) => ("transaction", id),
+        };
+        list.push(json!({
+            "blobHash": blob_hash,
+            "type": submission_type,
+            "state": state,
+            "open": record.is_open,
+            "solvers": record.solvers.len(),
+            "createdAt": record.created_at,
+            "settledBlock": record.settlement.map(|settlement| settlement.block),
+            (carries): id,
+            "pools": pools
+                .iter()
+                .map(|(pool, expires_at)| json!({
+                    "pool": pool,
+                    "expiresAt": expires_at,
+                    "left": left.contains(pool),
+                }))
+                .collect::<Vec<_>>(),
+        }));
+    }
+    Ok(Output {
+        text,
+        json: Value::Array(list),
+    })
+}
+
+/// Each solver with a valid announcement in the pools.
+async fn solver_list(global: &GlobalOptions) -> Result<Output, CliError> {
+    let wallet = open(global, Use::Pools).await?;
+    let mut text = String::new();
+    let mut list = Vec::new();
+    for announcement in wallet.solvers().await? {
+        text.push_str(&format!(
+            "{} gas {}\n",
+            announcement.identifier, announcement.submitter
+        ));
+        for logic_ref in &announcement.logic_refs {
+            text.push_str(&format!("  logic {}\n", to_hex(*logic_ref)));
+        }
+        let mut minimum_fees = Vec::new();
+        for minimum in &announcement.minimum_fees {
+            let kind = TokenKind {
+                logic_ref: minimum.logic_ref,
+                label_ref: minimum.label_ref,
+            };
+            let submission_type = submission_type_name(minimum.submission_type);
+            text.push_str(&format!(
+                "  minimum fee {} of {kind} for the submission type {submission_type}\n",
+                minimum.quantity
+            ));
+            minimum_fees.push(json!({
+                "type": submission_type,
+                "kind": kind.to_string(),
+                "quantity": minimum.quantity.to_string(),
+            }));
+        }
+        list.push(json!({
+            "identifierString": announcement.identifier,
+            "gasAddress": announcement.submitter.to_string(),
+            "logicRefs": announcement.logic_refs.iter().map(|logic_ref| to_hex(*logic_ref)).collect::<Vec<_>>(),
+            "minimumFees": minimum_fees,
+            "sequenceNumber": announcement.sequence_number,
+            "createdAt": announcement.created_at,
+        }));
+    }
+    Ok(Output {
+        text,
+        json: Value::Array(list),
+    })
+}
+
+/// The submissions of each chosen solver, with their states and times to settle.
+async fn solver_records(global: &GlobalOptions) -> Result<Output, CliError> {
+    let mut wallet = open(global, Use::Local).await?;
+    let mut text = String::new();
+    let mut list = Vec::new();
+    for record in wallet.solver_records()? {
+        let solver = parts::solver_text(&record.solver);
+        text.push_str(&format!("{solver}\n"));
+        let mut submissions = Vec::new();
+        for submission in &record.submissions {
+            let blob_hash = alloy::hex::encode(submission.blob_hash);
+            let state = submission_state_name(submission.state);
+            text.push_str(&format!("  {blob_hash} {state}"));
+            if let Some(seconds) = submission.time_to_settle {
+                text.push_str(&format!(" in {seconds} s"));
+            }
+            text.push('\n');
+            submissions.push(json!({
+                "blobHash": blob_hash,
+                "state": state,
+                "createdAt": submission.created_at,
+                "timeToSettle": submission.time_to_settle,
+            }));
+        }
+        list.push(json!({
+            "solver": solver,
+            "submissions": submissions,
+        }));
+    }
+    Ok(Output {
+        text,
+        json: Value::Array(list),
+    })
+}
+
+fn submission_type_name(submission_type: SubmissionType) -> &'static str {
+    match submission_type {
+        SubmissionType::Intent => "intent",
+        SubmissionType::Fee => "fee",
+    }
+}
+
+fn submission_state_name(state: SubmissionState) -> &'static str {
+    match state {
+        SubmissionState::Open => "open",
+        SubmissionState::Settled => "settled",
+        SubmissionState::Void => "void",
+    }
+}
+
+/// The time in Unix seconds.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Puts the submission in the pools again.
+async fn submission_resend(
+    global: &GlobalOptions,
+    blob_hash: [u8; 32],
+) -> Result<Output, CliError> {
+    let (mut wallet, pools) = open_with_pools(global, blob_hash).await?;
+    let resent = wallet.resend_submission(blob_hash).await?;
+    let refused = refusals(&pools, &resent.refused);
+    let mut text = format!(
+        "submission {} in the pools again until {}\n",
+        alloy::hex::encode(blob_hash),
+        resent.expires_at
+    );
+    for (pool, error) in &refused {
+        text.push_str(&format!("  {pool} refused it: {error}\n"));
+    }
+    Ok(Output {
+        text,
+        json: json!({
+            "blobHash": alloy::hex::encode(blob_hash),
+            "expiresAt": resent.expires_at,
+            "refused": refused
+                .iter()
+                .map(|(pool, error)| json!({ "pool": pool, "error": error }))
+                .collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// Asks the pools to drop the submission.
+async fn submission_withdraw(
+    global: &GlobalOptions,
+    blob_hash: [u8; 32],
+) -> Result<Output, CliError> {
+    let (mut wallet, pools) = open_with_pools(global, blob_hash).await?;
+    let failed = wallet.withdraw_submission(blob_hash).await?;
+    let failed = refusals(&pools, &failed);
+    let mut text = format!(
+        "the pools were asked to drop the submission {}. A solver that has the submission can still fill it.\n",
+        alloy::hex::encode(blob_hash)
+    );
+    for (pool, error) in &failed {
+        text.push_str(&format!("  {pool} failed: {error}\n"));
+    }
+    Ok(Output {
+        text,
+        json: json!({
+            "blobHash": alloy::hex::encode(blob_hash),
+            "failed": failed
+                .iter()
+                .map(|(pool, error)| json!({ "pool": pool, "error": error }))
+                .collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// The locator of each pool of an index that the wallet gives, with the error.
+fn refusals<'a>(
+    pools: &'a [PoolLocator],
+    indices: &'a [(usize, String)],
+) -> Vec<(String, &'a str)> {
+    indices
+        .iter()
+        .map(|(index, error)| {
+            let pool = pools
+                .get(*index)
+                .map_or_else(|| format!("pool {index}"), ToString::to_string);
+            (pool, error.as_str())
+        })
+        .collect()
+}
+
 fn unmoved_json(unmoved: &[UnmovedResource]) -> Value {
     Value::Array(
         unmoved
@@ -1243,8 +1772,43 @@ fn key_event_ids_json(ids: &[KeyEventId]) -> Value {
     )
 }
 
+/// Opens the wallet with the pools of `--pool`, else with the pools of the record of the submission `blob_hash`. Gives
+/// the locators of the pools in their order.
+async fn open_with_pools(
+    global: &GlobalOptions,
+    blob_hash: [u8; 32],
+) -> Result<(CliWallet, Vec<PoolLocator>), CliError> {
+    let (mut store, directory, home, deployment) = open_store(global)?;
+    let mut global = global.clone();
+    if global.pool.is_empty() {
+        let record = store
+            .transaction(|tx| tx.submissions())?
+            .into_iter()
+            .find(|record| record.blob_hash == blob_hash)
+            .ok_or(Error::UnknownSubmission { blob_hash })?;
+        for receipt in &record.receipts {
+            let locator: PoolLocator = receipt.pool.parse()?;
+            if !global.pool.contains(&locator) {
+                global.pool.push(locator);
+            }
+        }
+    }
+    let parts = parts::wallet_parts(&global, home, deployment, &directory, Use::Pools).await?;
+    Ok((Wallet::open(store, parts).await?, global.pool))
+}
+
 /// Opens the store and the wallet on the deployments in the store.
 async fn open(global: &GlobalOptions, use_: Use) -> Result<CliWallet, CliError> {
+    let (store, directory, home, deployment) = open_store(global)?;
+    let parts = parts::wallet_parts(global, home, deployment, &directory, use_).await?;
+    Ok(Wallet::open(store, parts).await?)
+}
+
+/// Opens the store, and gives its directory and the deployments of the wallet: those of `--deployment`, else those in
+/// the store.
+fn open_store(
+    global: &GlobalOptions,
+) -> Result<(SqlCipherStore, PathBuf, HomeDeployment, Deployment), CliError> {
     let directory = store_directory(global)?;
     let database = directory.join(STORE_FILE);
     if !database.exists() {
@@ -1267,8 +1831,7 @@ async fn open(global: &GlobalOptions, use_: Use) -> Result<CliWallet, CliError> 
         }
         None => (settings.home, settings.deployment),
     };
-    let parts = parts::wallet_parts(global, home, deployment, &directory, use_).await?;
-    Ok(Wallet::open(store, parts).await?)
+    Ok((store, directory, home, deployment))
 }
 
 /// The deployments of a new wallet: those of the deployment file, else those of the chains of the RPCs in the map of

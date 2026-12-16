@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU128;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use anoma_arm::resource::Resource;
 use anoma_discovery::{
     Discovery, DiscoveryPublicKeys, GrumpkinDiscovery, GrumpkinPublicKeys, GrumpkinSecretKeys,
 };
-use anoma_intent::{IntentPayload, Offer};
+use anoma_intent::{ExplicitFee, IntentPayload, Offer};
 use anoma_intent_pool::{
     IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Receipt,
     SolverAnnouncement, Submission,
@@ -29,7 +30,7 @@ use anoma_wallet::intents::Tokens;
 use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::store::{IntentState, MemoryStore, ResourceOwner};
 use anoma_wallet::transaction::{Balance, Fee};
-use anoma_wallet::{Error, TokenKind, Wallet, WalletParts};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use anyhow::Context;
 use common::RecordingProver;
 
@@ -43,13 +44,15 @@ struct Setup {
     chain: MemoryChainReader,
     prover: Arc<RecordingProver>,
     solver: GrumpkinSecretKeys,
+    /// The choice of `solver`.
+    choice: SolverChoice,
 }
 
 impl Setup {
     async fn new() -> anyhow::Result<Self> {
         let prover = Arc::new(RecordingProver::default());
         let solver = GrumpkinSecretKeys::random();
-        let parts = common::parts(prover.clone(), solver.public_keys());
+        let parts = common::parts(prover.clone());
         let chain = parts.chain.clone();
         let phrase = RecoveryPhrase::generate();
         let mut wallet = Wallet::create(MemoryStore::default(), parts).await?;
@@ -59,6 +62,7 @@ impl Setup {
             phrase,
             chain,
             prover,
+            choice: SolverChoice::keys(solver.public_keys()),
             solver,
         })
     }
@@ -101,15 +105,13 @@ impl Setup {
         Ok(resource)
     }
 
-    /// The actions of the pooled intent.
-    async fn actions(&self, id: MemorySubmissionId) -> anyhow::Result<Vec<ProvedAction>> {
-        self.wallet
-            .parts()
-            .pool
+    /// The actions of the pooled submission with the blob hash.
+    async fn actions(&self, blob_hash: [u8; 32]) -> anyhow::Result<Vec<ProvedAction>> {
+        self.wallet.parts().pools[0]
             .submissions()
             .await?
             .into_iter()
-            .find(|intent| intent.id == id)
+            .find(|intent| intent.submission.blob_hash() == blob_hash)
             .map(|intent| intent.submission.actions)
             .context("the pool has the intent")
     }
@@ -117,9 +119,9 @@ impl Setup {
     /// The payload of the pooled intent, as the solver decrypts it.
     async fn payload(
         &self,
-        id: MemorySubmissionId,
+        blob_hash: [u8; 32],
     ) -> anyhow::Result<IntentPayload<GrumpkinPublicKeys>> {
-        self.actions(id)
+        self.actions(blob_hash)
             .await?
             .iter()
             .flat_map(|proved| &proved.action.resources)
@@ -133,14 +135,14 @@ impl Setup {
     /// Puts in a new block the actions of the pooled intent and the action of the solver that fills it, as `fill` of
     /// `anoma-intent` builds it: it consumes the intent and creates the resource of its terms for the receiver of the
     /// payload. Returns that resource.
-    async fn fill(&self, id: MemorySubmissionId) -> anyhow::Result<Resource> {
-        let payload = self.payload(id).await?;
+    async fn fill(&self, blob_hash: [u8; 32]) -> anyhow::Result<Resource> {
+        let payload = self.payload(blob_hash).await?;
         let intent_nullifier = payload
             .intent(common::intent_logic_ref())
             .nullifier(payload.nullifier_key)?;
         let filling = payload.terms.filling_resource(intent_nullifier);
         let mut actions: Vec<Action> = self
-            .actions(id)
+            .actions(blob_hash)
             .await?
             .into_iter()
             .map(|proved| proved.action)
@@ -240,7 +242,14 @@ async fn create_intent_binds_a_new_unpublished_external_identity_for_each_intent
     for index in 0..intents {
         let created = setup
             .wallet
-            .create_intent(0, tokens(apple(), 4), tokens(banana(), 2), None)
+            .create_intent(
+                0,
+                tokens(apple(), 4),
+                tokens(banana(), 2),
+                None,
+                None,
+                &setup.choice,
+            )
             .await?;
 
         assert_eq!(
@@ -251,7 +260,7 @@ async fn create_intent_binds_a_new_unpublished_external_identity_for_each_intent
                 unpublished: Some(index),
             }
         );
-        let payload = setup.payload(created.pool_id).await?;
+        let payload = setup.payload(created.submission.blob_hash).await?;
         let receiver = setup.unpublished(index)?.external_identity();
         assert_eq!(
             payload_keys(&payload),
@@ -281,9 +290,18 @@ async fn create_intent_binds_no_key_of_a_published_external_identity() -> anyhow
     for identity in [0, 1] {
         let created = setup
             .wallet
-            .create_intent(identity, tokens(apple(), 4), tokens(banana(), 2), None)
+            .create_intent(
+                identity,
+                tokens(apple(), 4),
+                tokens(banana(), 2),
+                None,
+                None,
+                &setup.choice,
+            )
             .await?;
-        keys.extend(payload_keys(&setup.payload(created.pool_id).await?));
+        keys.extend(payload_keys(
+            &setup.payload(created.submission.blob_hash).await?,
+        ));
     }
 
     let published: BTreeSet<Fr> = [setup.published(0)?, setup.published(1)?]
@@ -306,11 +324,18 @@ async fn create_intent_pools_an_intent_whose_payload_describes_its_actions() -> 
 
     let created = setup
         .wallet
-        .create_intent(0, tokens(apple(), offered), tokens(banana(), wanted), None)
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), wanted),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
 
     assert_eq!(created.offered, [token.commitment()]);
-    let payload = setup.payload(created.pool_id).await?;
+    let payload = setup.payload(created.submission.blob_hash).await?;
     assert_eq!(
         payload.offer,
         Offer {
@@ -327,7 +352,8 @@ async fn create_intent_pools_an_intent_whose_payload_describes_its_actions() -> 
         ),
         (banana().logic_ref, banana().label_ref, wanted)
     );
-    let actions = setup.actions(created.pool_id).await?;
+    assert_eq!(payload.fee, None, "the intent leaves no explicit fee");
+    let actions = setup.actions(created.submission.blob_hash).await?;
     assert!(
         payload.check(&actions, common::intent_logic_ref()).is_ok(),
         "the delta of the actions is the offer minus the intent"
@@ -385,6 +411,143 @@ async fn create_intent_pools_an_intent_whose_payload_describes_its_actions() -> 
 }
 
 #[tokio::test]
+async fn create_intent_with_an_explicit_fee_gives_up_the_offer_and_the_fee_and_states_the_fee_in_the_payload()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let (held, offered, fee) = (10, 4, 2);
+    setup.receive(&setup.published(0)?, apple(), held, 1)?;
+    setup.wallet.scan().await?;
+
+    let created = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), 3),
+            Some(tokens(apple(), fee)),
+            None,
+            &setup.choice,
+        )
+        .await?;
+
+    let payload = setup.payload(created.submission.blob_hash).await?;
+    assert_eq!(
+        payload.fee,
+        Some(ExplicitFee {
+            logic_ref: apple().logic_ref,
+            label_ref: apple().label_ref,
+            quantity: NonZeroU128::new(fee).context("the fee is above 0")?,
+        })
+    );
+    let actions = setup.actions(created.submission.blob_hash).await?;
+    assert!(
+        payload.check(&actions, common::intent_logic_ref()).is_ok(),
+        "the delta of the actions is the offer plus the fee minus the intent"
+    );
+    let filling = setup.fill(created.submission.blob_hash).await?;
+    setup.wallet.scan().await?;
+    assert_eq!(setup.intent_state(created.intent)?, IntentState::Settled);
+    assert_eq!(
+        setup.balance(apple())?.unspent,
+        held - offered - fee,
+        "the change is what the offer and the fee leave"
+    );
+    assert_eq!(setup.balance(banana())?.unspent, filling.quantity);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_with_an_explicit_fee_of_another_kind_keeps_the_change_of_each_kind()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let (apples, offered, cherries, fee) = (10, 4, 5, 2);
+    let owner = setup.published(0)?;
+    let apple_token = setup.receive(&owner, apple(), apples, 1)?;
+    let cherry_token = setup.receive(&owner, cherry(), cherries, 3)?;
+    setup.wallet.scan().await?;
+
+    let created = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), 3),
+            Some(tokens(cherry(), fee)),
+            None,
+            &setup.choice,
+        )
+        .await?;
+
+    assert_eq!(
+        created.offered.iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([&apple_token.commitment(), &cherry_token.commitment()]),
+        "the intent gives up the resources of the offer and of the fee"
+    );
+    assert_eq!(setup.balance(cherry())?.reserved, cherries);
+    let payload = setup.payload(created.submission.blob_hash).await?;
+    let actions = setup.actions(created.submission.blob_hash).await?;
+    assert!(
+        payload.check(&actions, common::intent_logic_ref()).is_ok(),
+        "the delta of the actions is the offer plus the fee minus the intent"
+    );
+    setup.fill(created.submission.blob_hash).await?;
+    setup.wallet.scan().await?;
+    assert_eq!(setup.balance(apple())?.unspent, apples - offered);
+    assert_eq!(setup.balance(cherry())?.unspent, cherries - fee);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_with_an_explicit_fee_of_0_leaves_no_fee() -> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.receive(&setup.published(0)?, apple(), 10, 1)?;
+    setup.wallet.scan().await?;
+
+    let created = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 3),
+            Some(tokens(cherry(), 0)),
+            None,
+            &setup.choice,
+        )
+        .await?;
+
+    assert_eq!(setup.payload(created.submission.blob_hash).await?.fee, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_intent_with_too_little_for_the_offer_and_the_fee_gives_insufficient_funds()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let (held, offered) = (10, 9);
+    setup.receive(&setup.published(0)?, apple(), held, 1)?;
+    setup.wallet.scan().await?;
+    let fee = held - offered + 1;
+
+    let result = setup
+        .wallet
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), 3),
+            Some(tokens(apple(), fee)),
+            None,
+            &setup.choice,
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(Error::InsufficientFunds { needed, available, .. }) if needed == offered + fee && available == held),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_intent_makes_only_leaf_proofs_on_the_device() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     setup.receive(&setup.published(0)?, apple(), 10, 1)?;
@@ -392,7 +555,14 @@ async fn create_intent_makes_only_leaf_proofs_on_the_device() -> anyhow::Result<
 
     setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 3), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 3),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
 
     assert_eq!(
@@ -417,7 +587,14 @@ async fn create_intent_reserves_the_offered_resources() -> anyhow::Result<()> {
 
     setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 3), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 3),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
 
     assert_eq!(
@@ -439,6 +616,7 @@ async fn create_intent_reserves_the_offered_resources() -> anyhow::Result<()> {
                 kind: apple(),
                 quantity: 1,
             },
+            &setup.choice,
         )
         .await;
     assert!(
@@ -458,7 +636,14 @@ async fn create_intent_with_too_little_gives_insufficient_funds_and_takes_no_unp
 
     let result = setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 3), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 3),
+            None,
+            None,
+            &setup.choice,
+        )
         .await;
 
     assert!(
@@ -466,14 +651,21 @@ async fn create_intent_with_too_little_gives_insufficient_funds_and_takes_no_unp
         "{result:?}"
     );
     assert_eq!(setup.prover.proofs(), [], "the wallet proves nothing");
-    assert_eq!(setup.wallet.parts().pool.submissions().await?, []);
+    assert_eq!(setup.wallet.parts().pools[0].submissions().await?, []);
     assert_eq!(setup.wallet.intents()?, []);
 
     setup.receive(&owner, apple(), 1, 3)?;
     setup.wallet.scan().await?;
     let created = setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 3), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 3),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     assert_eq!(created.receiver.unpublished, Some(0));
     Ok(())
@@ -496,6 +688,8 @@ async fn create_intent_with_more_resources_than_an_action_takes_gives_too_many_r
             tokens(apple(), MAX_RESOURCES as u128),
             tokens(banana(), 3),
             None,
+            None,
+            &setup.choice,
         )
         .await;
 
@@ -513,7 +707,14 @@ async fn create_intent_from_an_unknown_identity_gives_unknown_identity() -> anyh
 
     let result = setup
         .wallet
-        .create_intent(3, tokens(apple(), 1), tokens(banana(), 1), None)
+        .create_intent(
+            3,
+            tokens(apple(), 1),
+            tokens(banana(), 1),
+            None,
+            None,
+            &setup.choice,
+        )
         .await;
 
     assert!(
@@ -531,7 +732,14 @@ async fn create_intent_as_an_alternative_offers_the_resources_of_the_other_inten
     setup.wallet.scan().await?;
     let first = setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
 
     let alternative = setup
@@ -540,17 +748,19 @@ async fn create_intent_as_an_alternative_offers_the_resources_of_the_other_inten
             0,
             tokens(apple(), 4),
             tokens(cherry(), 1),
+            None,
             Some(first.intent),
+            &setup.choice,
         )
         .await?;
 
     assert_eq!(alternative.offered, first.offered);
     assert_eq!(alternative.receiver.unpublished, Some(1));
-    let payload = setup.payload(alternative.pool_id).await?;
+    let payload = setup.payload(alternative.submission.blob_hash).await?;
     assert!(
         payload
             .check(
-                &setup.actions(alternative.pool_id).await?,
+                &setup.actions(alternative.submission.blob_hash).await?,
                 common::intent_logic_ref()
             )
             .is_ok(),
@@ -571,7 +781,14 @@ async fn create_intent_as_an_alternative_to_an_unknown_intent_gives_unknown_inte
 
     let result = setup
         .wallet
-        .create_intent(0, tokens(apple(), 1), tokens(banana(), 1), Some(7))
+        .create_intent(
+            0,
+            tokens(apple(), 1),
+            tokens(banana(), 1),
+            None,
+            Some(7),
+            &setup.choice,
+        )
         .await;
 
     assert!(
@@ -589,9 +806,16 @@ async fn create_intent_as_an_alternative_to_a_settled_intent_gives_intent_not_op
     setup.wallet.scan().await?;
     let first = setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
-    setup.fill(first.pool_id).await?;
+    setup.fill(first.submission.blob_hash).await?;
     setup.wallet.scan().await?;
 
     let result = setup
@@ -600,7 +824,9 @@ async fn create_intent_as_an_alternative_to_a_settled_intent_gives_intent_not_op
             0,
             tokens(apple(), 5),
             tokens(cherry(), 1),
+            None,
             Some(first.intent),
+            &setup.choice,
         )
         .await;
 
@@ -614,18 +840,9 @@ async fn create_intent_as_an_alternative_to_a_settled_intent_gives_intent_not_op
 #[tokio::test]
 async fn create_intent_whose_submission_fails_is_void_and_frees_its_resources() -> anyhow::Result<()>
 {
-    let solver = GrumpkinSecretKeys::random();
-    let parts = common::parts(Arc::new(RecordingProver::default()), solver.public_keys());
+    let choice = SolverChoice::keys(GrumpkinSecretKeys::random().public_keys());
+    let parts = common::parts_with_pools(Arc::new(RecordingProver::default()), vec![FailingPool]);
     let chain = parts.chain.clone();
-    let parts = WalletParts {
-        key_states: parts.key_states,
-        chain: parts.chain,
-        pool: FailingPool,
-        prover: parts.prover,
-        home: parts.home,
-        deployment: parts.deployment,
-        solver: parts.solver,
-    };
     let phrase = RecoveryPhrase::generate();
     let mut wallet = Wallet::create(MemoryStore::default(), parts).await?;
     wallet.create_identity(&phrase)?;
@@ -644,7 +861,14 @@ async fn create_intent_whose_submission_fails_is_void_and_frees_its_resources() 
     wallet.scan().await?;
 
     let result = wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &choice,
+        )
         .await;
 
     assert!(matches!(result, Err(Error::Pool(_))), "{result:?}");
@@ -669,7 +893,14 @@ async fn scan_finds_a_resource_of_an_unpublished_external_identity() -> anyhow::
     setup.wallet.scan().await?;
     setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     let token = setup.receive(&setup.unpublished(0)?.external_identity(), cherry(), 7, 3)?;
 
@@ -699,7 +930,14 @@ async fn scan_settles_an_intent_whose_filling_resource_is_on_chain() -> anyhow::
     setup.wallet.scan().await?;
     let created = setup
         .wallet
-        .create_intent(0, tokens(apple(), offered), tokens(banana(), wanted), None)
+        .create_intent(
+            0,
+            tokens(apple(), offered),
+            tokens(banana(), wanted),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     assert_eq!(
         setup.wallet.scan().await?.settled_intents,
@@ -707,7 +945,7 @@ async fn scan_settles_an_intent_whose_filling_resource_is_on_chain() -> anyhow::
         "the intent is open until its fill is on chain"
     );
 
-    let filling = setup.fill(created.pool_id).await?;
+    let filling = setup.fill(created.submission.blob_hash).await?;
     let report = setup.wallet.scan().await?;
 
     assert_eq!(report.settled_intents, [created.intent]);
@@ -760,13 +998,24 @@ async fn scan_keeps_open_an_intent_whose_receiver_gets_another_resource_of_the_w
     let wanted = 2;
     let created = setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), wanted), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), wanted),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     let receiver = setup.unpublished(0)?.external_identity();
     let token = setup.receive(&receiver, banana(), wanted, 3)?;
     assert_ne!(
         token.rand_seed,
-        setup.payload(created.pool_id).await?.terms.want_rand_seed,
+        setup
+            .payload(created.submission.blob_hash)
+            .await?
+            .terms
+            .want_rand_seed,
         "the premise is that the token is not the filling resource"
     );
 
@@ -786,7 +1035,14 @@ async fn scan_voids_an_intent_whose_offered_resource_someone_else_consumes_first
     setup.wallet.scan().await?;
     let created = setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
 
     let owner = setup.phrase.internal_identity(0, 0)?;
@@ -813,7 +1069,14 @@ async fn scan_voids_the_alternative_of_an_intent_that_settles() -> anyhow::Resul
     setup.wallet.scan().await?;
     let first = setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     let alternative = setup
         .wallet
@@ -821,11 +1084,13 @@ async fn scan_voids_the_alternative_of_an_intent_that_settles() -> anyhow::Resul
             0,
             tokens(apple(), 5),
             tokens(cherry(), 1),
+            None,
             Some(first.intent),
+            &setup.choice,
         )
         .await?;
 
-    setup.fill(alternative.pool_id).await?;
+    setup.fill(alternative.submission.blob_hash).await?;
     let report = setup.wallet.scan().await?;
 
     assert_eq!(report.settled_intents, [alternative.intent]);
@@ -855,10 +1120,17 @@ async fn scan_after_a_reorg_opens_again_an_intent_whose_fill_left_the_chain() ->
     setup.wallet.scan().await?;
     let created = setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     let fill_block = setup.chain.height();
-    setup.fill(created.pool_id).await?;
+    setup.fill(created.submission.blob_hash).await?;
     setup.wallet.scan().await?;
     assert_eq!(setup.intent_state(created.intent)?, IntentState::Settled);
 
@@ -887,9 +1159,16 @@ async fn transfer_spends_the_resources_of_an_unpublished_external_identity() -> 
     setup.wallet.scan().await?;
     let created = setup
         .wallet
-        .create_intent(0, tokens(apple(), 5), tokens(banana(), 3), None)
+        .create_intent(
+            0,
+            tokens(apple(), 5),
+            tokens(banana(), 3),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
-    let filling = setup.fill(created.pool_id).await?;
+    let filling = setup.fill(created.submission.blob_hash).await?;
     setup.wallet.scan().await?;
     let to = setup.wallet.identifier_string(1).await?;
 
@@ -904,11 +1183,12 @@ async fn transfer_spends_the_resources_of_an_unpublished_external_identity() -> 
                 kind: banana(),
                 quantity: 1,
             },
+            &setup.choice,
         )
         .await?;
 
     let [proved] = setup
-        .actions(sent.pool_id)
+        .actions(sent.submission.blob_hash)
         .await?
         .try_into()
         .map_err(|actions: Vec<_>| anyhow::anyhow!("one action, got {}", actions.len()))?;
@@ -936,6 +1216,14 @@ impl IntentPool for FailingPool {
 
     fn lifetime(&self) -> Duration {
         Duration::from_secs(3600)
+    }
+
+    fn id_to_bytes(id: &MemorySubmissionId) -> Vec<u8> {
+        MemoryIntentPool::id_to_bytes(id)
+    }
+
+    fn id_from_bytes(bytes: &[u8]) -> Option<MemorySubmissionId> {
+        MemoryIntentPool::id_from_bytes(bytes)
     }
 
     async fn submit(

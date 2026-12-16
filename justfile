@@ -307,9 +307,21 @@ crates-test-slow *args: circuits-keys
 crates-prove-times: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench prove_times
 
-# Print the gas of a wrap, a transfer, an unwrap, a transfer with change and a split into three on anvil with the Osaka hardfork as a Markdown table
+# Print the gas of a wrap, a transfer, an unwrap, a transfer with change and a split into three on anvil with the Osaka hardfork as a Markdown table, and the gas of a settlement of 2 and of 8 intents as a second one
 crates-execution-gas: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench execution_gas
+
+# Print the time and the bytes for one solver to read and check 10, 100 and 1,000 submissions of a local pool as a Markdown table
+crates-submission-scan: circuits-keys
+    NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench submission_scan
+
+# Run anvil on the given port with the contracts of the test wrap keys, write their deployment file, and print the RPC URL and the directory of the wrap keys
+local-chain deployment="deployment.json" port="8545": circuits-keys
+    NARGO={{ nargo }} BB={{ bb }} cargo run -p anoma-integration-test --bin local_chain -- target/tmp/wrap-keys "{{ deployment }}" {{ port }}
+
+# Run a Nostr relay and a Blossom server in memory on the given ports, and print their pool locator
+local-pool relay-port="7777" blossom-port="3000":
+    cargo run -p anoma-integration-test --bin local_pool -- {{ relay-port }} {{ blossom-port }}
 
 # Write the Solidity verifier of the Groth16 wrap for the root circuit; the first run makes the single-party setup, so the verifier is for tests only
 crates-groth16-verifier output="contracts/src/Groth16Verifier.sol": circuits-keys

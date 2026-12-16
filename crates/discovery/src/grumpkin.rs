@@ -93,7 +93,22 @@ impl DiscoveryPublicKeys for GrumpkinPublicKeys {
     }
 }
 
+impl GrumpkinPublicKeys {
+    /// The public keys of the open keys: the generator of Grumpkin, two times.
+    pub fn open() -> Self {
+        GrumpkinSecretKeys::open().public_keys()
+    }
+}
+
 impl GrumpkinSecretKeys {
+    /// The open keys (D5): the secret key 1 for discovery and for encryption. Each party reads a payload for them.
+    pub fn open() -> Self {
+        Self {
+            discovery_key: SecretKey::one(),
+            encryption_key: SecretKey::one(),
+        }
+    }
+
     pub fn random() -> Self {
         Self {
             discovery_key: SecretKey::random(),

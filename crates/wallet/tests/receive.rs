@@ -9,7 +9,7 @@ use alloy::primitives::Bytes;
 use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_discovery::GrumpkinSecretKeys;
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId};
+use anoma_intent_pool::{IntentPool, MemoryIntentPool};
 use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{
@@ -18,7 +18,7 @@ use anoma_wallet::identity::{
 use anoma_wallet::resolver::{self, KeyStateReader, MemoryKeyStateReader};
 use anoma_wallet::store::MemoryStore;
 use anoma_wallet::transaction::{Balance, Fee};
-use anoma_wallet::{Error, TokenKind, Wallet};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use common::{HOME, RecordingProver};
 
 type TestWallet = Wallet<MemoryStore, MemoryKeyStateReader, MemoryChainReader, MemoryIntentPool>;
@@ -30,14 +30,13 @@ struct Setup {
     key_states: MemoryKeyStateReader,
     chain: MemoryChainReader,
     kind: TokenKind,
+    /// A solver that no test reads.
+    choice: SolverChoice,
 }
 
 impl Setup {
     async fn new() -> anyhow::Result<Self> {
-        let parts = common::parts(
-            Arc::new(RecordingProver::default()),
-            GrumpkinSecretKeys::random().public_keys(),
-        );
+        let parts = common::parts(Arc::new(RecordingProver::default()));
         let (key_states, chain) = (parts.key_states.clone(), parts.chain.clone());
         Ok(Self {
             wallet: Wallet::create(MemoryStore::default(), parts).await?,
@@ -48,6 +47,7 @@ impl Setup {
                 logic_ref: common::token_logic_ref(),
                 label_ref: Fr::from(5u64),
             },
+            choice: SolverChoice::keys(GrumpkinSecretKeys::random().public_keys()),
         })
     }
 
@@ -139,12 +139,12 @@ impl Setup {
         Ok(())
     }
 
-    /// Puts the actions of the pooled intent in a new block, as the AnomaVerifier executes them.
-    async fn execute(&self, id: MemorySubmissionId) -> anyhow::Result<()> {
-        let intents = self.wallet.parts().pool.submissions().await?;
+    /// Puts the actions of the pooled submission in a new block, as the AnomaVerifier executes them.
+    async fn execute(&self, blob_hash: [u8; 32]) -> anyhow::Result<()> {
+        let intents = self.wallet.parts().pools[0].submissions().await?;
         let intent = intents
             .into_iter()
-            .find(|intent| intent.id == id)
+            .find(|intent| intent.submission.blob_hash() == blob_hash)
             .ok_or_else(|| anyhow::anyhow!("the pool has the intent"))?;
         let actions: Vec<_> = intent
             .submission
@@ -205,7 +205,7 @@ async fn create_identity_takes_the_next_free_index_sends_nothing_and_keeps_no_ph
     );
     assert_eq!(setup.wallet.identities()?.len(), 2);
     assert_eq!(
-        setup.wallet.parts().pool.submissions().await?,
+        setup.wallet.parts().pools[0].submissions().await?,
         [],
         "the pool has no intent"
     );
@@ -539,7 +539,7 @@ async fn balances_sum_each_state_and_each_identity_apart() -> anyhow::Result<()>
     let to = setup.wallet.identifier_string(1).await?;
     setup
         .wallet
-        .transfer(0, &to, setup.kind, 9, setup.fee(1))
+        .transfer(0, &to, setup.kind, 9, setup.fee(1), &setup.choice)
         .await?;
 
     assert_eq!(
@@ -579,11 +579,11 @@ async fn transfer_settles_with_the_token_for_the_receiver_and_the_change_for_the
 
     let sent = setup
         .wallet
-        .transfer(0, &to, setup.kind, 6, setup.fee(1))
+        .transfer(0, &to, setup.kind, 6, setup.fee(1), &setup.choice)
         .await?;
 
     assert_eq!(sent.created.len(), 2, "the token and the change");
-    let pooled = setup.wallet.parts().pool.submissions().await?;
+    let pooled = setup.wallet.parts().pools[0].submissions().await?;
     assert_eq!(
         setup
             .wallet
@@ -605,7 +605,7 @@ async fn transfer_settles_with_the_token_for_the_receiver_and_the_change_for_the
     );
     assert_eq!(report.settled, Vec::<u64>::new());
 
-    setup.execute(sent.pool_id).await?;
+    setup.execute(sent.submission.blob_hash).await?;
     let report = setup.wallet.scan().await?;
 
     assert_eq!(report.settled, [sent.transaction]);
@@ -647,7 +647,7 @@ async fn transfer_fails_when_another_transaction_spends_a_consumed_resource_firs
     let to = setup.wallet.identifier_string(1).await?;
     let sent = setup
         .wallet
-        .transfer(0, &to, setup.kind, 13, setup.fee(1))
+        .transfer(0, &to, setup.kind, 13, setup.fee(1), &setup.choice)
         .await?;
     assert_eq!(setup.balance(Some(0))?.reserved, 14);
 
@@ -679,7 +679,7 @@ async fn transfer_with_too_little_gives_insufficient_funds_and_sends_nothing() -
 
     let result = setup
         .wallet
-        .transfer(0, &to, setup.kind, 5, setup.fee(1))
+        .transfer(0, &to, setup.kind, 5, setup.fee(1), &setup.choice)
         .await;
 
     assert!(
@@ -693,7 +693,7 @@ async fn transfer_with_too_little_gives_insufficient_funds_and_sends_nothing() -
         ),
         "{result:?}"
     );
-    assert_eq!(setup.wallet.parts().pool.submissions().await?, []);
+    assert_eq!(setup.wallet.parts().pools[0].submissions().await?, []);
     assert_eq!(setup.balance(Some(0))?.unspent, 5);
     Ok(())
 }
@@ -706,7 +706,7 @@ async fn transfer_from_an_unknown_identity_gives_unknown_identity() -> anyhow::R
 
     let result = setup
         .wallet
-        .transfer(3, &to, setup.kind, 1, setup.fee(1))
+        .transfer(3, &to, setup.kind, 1, setup.fee(1), &setup.choice)
         .await;
 
     assert!(

@@ -13,7 +13,7 @@ use anoma_arm::resource::Resource;
 use anoma_arm::{Fr, Scalar};
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinPublicKeys};
 use anoma_intent::FeePayload;
-use anoma_intent_pool::{IntentPool, Submission};
+use anoma_intent_pool::{IntentPool, Receipt, Submission, SubmissionType};
 use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction, ResourceWitness};
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
@@ -27,10 +27,11 @@ use crate::chain::{ChainCursor, ChainReader};
 use crate::identity::{ExternalIdentity, IdentifierString, InternalIdentity};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    FeePolicy, IntentRecord, IntentState, KeyEventRecord, KeyEventState, ResourceRecord,
+    Carried, FeePolicy, IntentRecord, IntentState, KeyEventRecord, KeyEventState, ResourceRecord,
     ResourceState, StoreTx, TransactionKind, TransactionRecord, TransactionState, WalletStore,
 };
-use crate::{Error, Stop, TokenKind, Wallet, transact};
+use crate::submissions::{SentSubmission, add_payload};
+use crate::{Error, SolverChoice, Stop, TokenKind, Wallet, transact};
 
 /// A token of the wallet that a partial transaction consumes, and what opens it.
 #[derive(Clone, Debug)]
@@ -96,13 +97,12 @@ pub struct Balance {
     pub spent_by_other: u128,
 }
 
-/// A transfer that the wallet put in the intent pool.
+/// A transfer that the wallet put in its pools.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SentTransfer<I> {
+pub struct SentTransfer {
     /// The ID of the transaction in the wallet store.
     pub transaction: u64,
-    /// The ID of the partial transaction in the intent pool.
-    pub pool_id: I,
+    pub submission: SentSubmission,
     /// The commitments of the created resources: the token for the receiver, then the change.
     pub created: Vec<Fr>,
 }
@@ -110,13 +110,13 @@ pub struct SentTransfer<I> {
 /// Proves on the device one action that consumes the spends and creates the outputs, in this order. The quantity of
 /// each kind that the spends consume must be the quantity that the outputs create, plus the fee for the kind of the
 /// fee. Each created resource carries a discovery payload for its receiver, and the first also carries the fee payload
-/// for `solver`.
+/// for each of `payload_keys`.
 pub fn prove_with_fee(
     prover: &(dyn CircuitProver + Send + Sync),
     spends: &[Spend],
     outputs: &[Output],
     fee: Fee,
-    solver: &GrumpkinPublicKeys,
+    payload_keys: &[GrumpkinPublicKeys],
 ) -> Result<PartialWithFee, Error> {
     check_balance(spends, outputs, fee)?;
     prove_consumed_with_fee(
@@ -124,7 +124,7 @@ pub fn prove_with_fee(
         spends.iter().map(Spend::witness).collect(),
         outputs,
         fee,
-        solver,
+        payload_keys,
     )
 }
 
@@ -135,7 +135,7 @@ pub(crate) fn prove_consumed_with_fee(
     consumed: Vec<ResourceWitness>,
     outputs: &[Output],
     fee: Fee,
-    solver: &GrumpkinPublicKeys,
+    payload_keys: &[GrumpkinPublicKeys],
 ) -> Result<PartialWithFee, Error> {
     if outputs.is_empty() {
         return Err(Error::NoCreatedResource);
@@ -165,9 +165,7 @@ pub(crate) fn prove_consumed_with_fee(
             )
             .map_err(Error::discovery)?;
         if index == 0 {
-            payload
-                .add_to(&mut created.app_data, &GrumpkinDiscovery, solver)
-                .map_err(Error::discovery)?;
+            add_payload(&mut created.app_data, &payload.to_fields(), payload_keys)?;
         }
     }
     let nullifiers = witness
@@ -187,28 +185,30 @@ pub(crate) fn prove_consumed_with_fee(
 }
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
-    /// Proves the partial transaction on the device with the prover of the wallet, with the fee payload for the solver
-    /// of the wallet, and puts its actions in the intent pool. Returns the ID in the pool and the partial transaction.
+    /// Proves the partial transaction on the device with the prover of the wallet, with the fee payload for the chosen
+    /// solvers, and puts its actions in each pool. Returns the receipt of each pool and the partial transaction. It
+    /// keeps no record, and fails if a pool refuses the submission.
     pub async fn send_with_fee(
         &mut self,
         spends: &[Spend],
         outputs: &[Output],
         fee: Fee,
-    ) -> Result<(P::SubmissionId, PartialWithFee), Error> {
+        choice: &SolverChoice,
+    ) -> Result<(Vec<Receipt<P::SubmissionId>>, PartialWithFee), Error> {
         let partial = prove_with_fee(
             self.parts.prover.as_ref(),
             spends,
             outputs,
             fee,
-            &self.parts.solver,
+            &self.payload_keys(choice).await?,
         )?;
-        let receipt = self
-            .parts
-            .pool
-            .submit(&Submission::new(partial.actions.clone()))
-            .await
-            .map_err(Error::pool)?;
-        Ok((receipt.id, partial))
+        let (receipts, refused) = self
+            .put_in_pools(&Submission::new(partial.actions.clone()))
+            .await?;
+        if let Some((_, error)) = refused.into_iter().next() {
+            return Err(error);
+        }
+        Ok((receipts, partial))
     }
 }
 
@@ -268,7 +268,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
     /// (FR-007, FR-008, FR-013). The wallet resolves `to`, consumes the unspent resources of the published and the
     /// unpublished external identities of `from` with the largest quantities first, creates the token for the current
     /// external identity of `to` and the change for the latest external identity of `from`, and puts the partial
-    /// transaction in the pool. The consumed resources are reserved until the transaction settles or fails.
+    /// transaction in each pool, with the fee payload for the chosen solvers. The consumed resources are reserved until
+    /// the transaction settles or fails.
     pub async fn transfer(
         &mut self,
         from: u32,
@@ -276,7 +277,9 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         kind: TokenKind,
         quantity: u128,
         fee: Fee,
-    ) -> Result<SentTransfer<P::SubmissionId>, Error> {
+        choice: &SolverChoice,
+    ) -> Result<SentTransfer, Error> {
+        let payload_keys = self.payload_keys(choice).await?;
         let receiver = self.resolve(to).await?.external_identity;
         let plan = transact(&mut self.store, |tx| {
             plan_transfer(tx, from, kind, quantity, fee)
@@ -304,7 +307,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             &plan.spends,
             &outputs,
             fee,
-            &self.parts.solver,
+            &payload_keys,
         )?;
         let consumed: Vec<Fr> = plan
             .spends
@@ -312,30 +315,34 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             .map(|spend| spend.resource.commitment())
             .collect();
         let created: Vec<Fr> = partial.created.iter().map(Resource::commitment).collect();
-        let (transaction, pool_id) = self
+        let (transaction, submission) = self
             .submit_partial(
                 TransactionKind::Transfer,
                 &consumed,
                 &created,
                 fee,
                 partial.actions,
+                choice,
             )
             .await?;
         Ok(SentTransfer {
             transaction,
-            pool_id,
+            submission,
             created,
         })
     }
 
-    /// Puts each move in the intent pool, in order (FR-012, FR-013). Each move consumes its resources, which can be
-    /// reserved by an open intent or by an earlier move of the same resources, and creates for each kind the quantity
-    /// less the fee for the published external identity of the current key event. The wallet checks all moves before
-    /// it sends the first. An open intent that offers a moved resource is void when the pool takes the move.
+    /// Puts each move in each pool, in order, with the fee payload for the chosen solvers (FR-012, FR-013). Each move
+    /// consumes its resources, which can be reserved by an open intent or by an earlier move of the same resources, and
+    /// creates for each kind the quantity less the fee for the published external identity of the current key event.
+    /// The wallet checks all moves before it sends the first. An open intent that offers a moved resource is void when a
+    /// pool takes the move.
     pub async fn send_moves(
         &mut self,
         moves: &[Move],
-    ) -> Result<Vec<SentMove<P::SubmissionId>>, Error> {
+        choice: &SolverChoice,
+    ) -> Result<Vec<SentMove>, Error> {
+        let payload_keys = self.payload_keys(choice).await?;
         let plans = transact(&mut self.store, |tx| {
             moves
                 .iter()
@@ -344,7 +351,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         })?;
         let mut sent = Vec::with_capacity(plans.len());
         for (planned, plan) in moves.iter().zip(&plans) {
-            let sent_move = self.send_move(planned, plan).await?;
+            let sent_move = self.send_move(planned, plan, &payload_keys, choice).await?;
             transact(&mut self.store, |tx| {
                 void_intents_offering(tx, &sent_move.consumed)
             })?;
@@ -353,18 +360,21 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         Ok(sent)
     }
 
-    /// Proves the move of the plan on the device and puts it in the intent pool.
+    /// Proves the move of the plan on the device, with the fee payload for `payload_keys`, the keys of `choice`, and
+    /// puts it in each pool.
     pub(crate) async fn send_move(
         &mut self,
         planned: &Move,
         plan: &MovePlan,
-    ) -> Result<SentMove<P::SubmissionId>, Error> {
+        payload_keys: &[GrumpkinPublicKeys],
+        choice: &SolverChoice,
+    ) -> Result<SentMove, Error> {
         let partial = prove_with_fee(
             self.parts.prover.as_ref(),
             &plan.spends,
             &plan.outputs,
             planned.fee,
-            &self.parts.solver,
+            payload_keys,
         )?;
         let consumed: Vec<Fr> = plan
             .spends
@@ -372,18 +382,19 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             .map(|spend| spend.resource.commitment())
             .collect();
         let created: Vec<Fr> = partial.created.iter().map(Resource::commitment).collect();
-        let (transaction, pool_id) = self
+        let (transaction, submission) = self
             .submit_partial(
                 TransactionKind::Move,
                 &consumed,
                 &created,
                 planned.fee,
                 partial.actions,
+                choice,
             )
             .await?;
         Ok(SentMove {
             transaction,
-            pool_id,
+            submission,
             consumed,
             created,
         })
@@ -438,9 +449,10 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         transact(&mut self.store, |tx| Ok(tx.resources()?))
     }
 
-    /// Keeps the partial transaction as proved and reserves its consumed resources, then puts its actions in the
-    /// intent pool. The wallet keeps the expiry of the pool entry. If the pool does not take it, the transaction fails
-    /// and its consumed resources are free again. Returns the ID in the store and the ID in the pool.
+    /// Keeps the partial transaction as proved and reserves its consumed resources, then puts its actions in each pool,
+    /// with a submission record for the chosen solvers. The wallet keeps the expiry of the pool entries. If no pool
+    /// takes it, the transaction fails and its consumed resources are free again. Returns the ID in the store and the
+    /// sent submission.
     async fn submit_partial(
         &mut self,
         kind: TransactionKind,
@@ -448,7 +460,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         created: &[Fr],
         fee: Fee,
         actions: Vec<ProvedAction>,
-    ) -> Result<(u64, P::SubmissionId), Error> {
+        choice: &SolverChoice,
+    ) -> Result<(u64, SentSubmission), Error> {
         let start = ChainCursor::start(self.parts.deployment.deployment_block);
         let mut record = transact(&mut self.store, |tx| {
             let record = TransactionRecord {
@@ -464,7 +477,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                 fee_kind: fee.kind,
                 fee_quantity: fee.quantity,
                 sent_at_block: tx.chain_cursor()?.unwrap_or(start).next_block,
-                // The pool states the expiry when it takes the transaction.
+                // The pools state the expiry when they take the transaction.
                 expires_at: 0,
                 state: TransactionState::Proved,
             };
@@ -472,11 +485,18 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             set_states(tx, consumed, ResourceState::Reserved)?;
             Ok(record)
         })?;
-        let submitted = self.parts.pool.submit(&Submission::new(actions)).await;
+        let submitted = self
+            .send(
+                &Submission::new(actions),
+                SubmissionType::Fee,
+                choice,
+                Carried::Transaction(record.id),
+            )
+            .await;
         match &submitted {
-            Ok(receipt) => {
+            Ok(sent) => {
                 record.state = TransactionState::InPool;
-                record.expires_at = receipt.expires_at;
+                record.expires_at = sent.expires_at;
             }
             Err(_) => record.state = TransactionState::Failed,
         }
@@ -487,7 +507,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             }
             Ok(())
         })?;
-        Ok((record.id, submitted.map_err(Error::pool)?.id))
+        Ok((record.id, submitted?))
     }
 }
 
@@ -500,13 +520,12 @@ pub struct Move {
     pub fee: Fee,
 }
 
-/// A move that the wallet put in the intent pool.
+/// A move that the wallet put in its pools.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SentMove<I> {
+pub struct SentMove {
     /// The ID of the transaction in the wallet store.
     pub transaction: u64,
-    /// The ID of the partial transaction in the intent pool.
-    pub pool_id: I,
+    pub submission: SentSubmission,
     /// The commitments of the consumed resources, with no duplicate.
     pub consumed: Vec<Fr>,
     /// The commitments of the created resources: one for each kind with a quantity above zero after the fee.

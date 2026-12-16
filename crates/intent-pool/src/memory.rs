@@ -57,6 +57,16 @@ impl IntentPool for MemoryIntentPool {
         self.lifetime
     }
 
+    fn id_to_bytes(id: &MemorySubmissionId) -> Vec<u8> {
+        id.0.to_be_bytes().to_vec()
+    }
+
+    fn id_from_bytes(bytes: &[u8]) -> Option<MemorySubmissionId> {
+        Some(MemorySubmissionId(u64::from_be_bytes(
+            bytes.try_into().ok()?,
+        )))
+    }
+
     async fn submit(
         &mut self,
         submission: &Submission,

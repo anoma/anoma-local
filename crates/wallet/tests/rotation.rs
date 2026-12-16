@@ -11,7 +11,7 @@ use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_intent::FeePayload;
-use anoma_intent_pool::{IntentPool, ManualClock, MemoryIntentPool, MemorySubmissionId};
+use anoma_intent_pool::{IntentPool, ManualClock, MemoryIntentPool};
 use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::identity::{ExternalIdentity, KeyEvent, SignedKeyEvent};
@@ -20,25 +20,26 @@ use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::scan::KeyEventId;
 use anoma_wallet::store::{
-    IntentState, KeyEventRecord, KeyEventState, MemoryStore, StoreTx, TransactionKind,
-    TransactionState, WalletStore,
+    IntentState, KeyEventRecord, KeyEventState, MemoryStore, ResourceState, StoreTx,
+    TransactionKind, TransactionState, WalletStore,
 };
 use anoma_wallet::submit::{KeyEventSubmitter, MemoryKeyEventSubmitter, SubmitError};
 use anoma_wallet::transaction::{Balance, Fee, Move, UnmovedReason, UnmovedResource};
-use anoma_wallet::{Error, TokenKind, Wallet};
+use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use anyhow::Context;
 use common::{HOME, RecordingProver};
 
 type TestWallet = Wallet<MemoryStore, MemoryKeyStateReader, MemoryChainReader, MemoryIntentPool>;
 
-/// A wallet with identity 0 on the memory chains, with the phrase of the identity, handles to its chains and the keys
-/// of its solver.
+/// A wallet with identity 0 on the memory chains, with the phrase of the identity, handles to its chains, and the keys
+/// of its solver, which also gets the moves of the scan.
 struct Setup {
     wallet: TestWallet,
     phrase: RecoveryPhrase,
     home: MemoryKeyStateReader,
     chain: MemoryChainReader,
     solver: GrumpkinSecretKeys,
+    choice: SolverChoice,
 }
 
 impl Setup {
@@ -48,8 +49,9 @@ impl Setup {
 
     async fn with_pool(pool: MemoryIntentPool) -> anyhow::Result<Self> {
         let solver = GrumpkinSecretKeys::random();
-        let mut parts = common::parts(Arc::new(RecordingProver::default()), solver.public_keys());
-        parts.pool = pool;
+        let choice = SolverChoice::keys(solver.public_keys());
+        let mut parts = common::parts_with_pools(Arc::new(RecordingProver::default()), vec![pool]);
+        parts.move_solvers = choice.clone();
         let (home, chain) = (parts.key_states.clone(), parts.chain.clone());
         let phrase = RecoveryPhrase::generate();
         let mut wallet = Wallet::create(MemoryStore::default(), parts).await?;
@@ -60,15 +62,14 @@ impl Setup {
             home,
             chain,
             solver,
+            choice,
         })
     }
 
     /// A wallet on the same chains and the same pool lifetime, on a copy of the store of this wallet.
     async fn open_copy(&self) -> anyhow::Result<TestWallet> {
-        let mut parts = common::parts(
-            Arc::new(RecordingProver::default()),
-            self.solver.public_keys(),
-        );
+        let mut parts = common::parts(Arc::new(RecordingProver::default()));
+        parts.move_solvers = self.choice.clone();
         parts.key_states = self.home.clone();
         parts.chain = self.chain.clone();
         Ok(Wallet::open(self.wallet.store().clone(), parts).await?)
@@ -108,12 +109,12 @@ impl Setup {
         Ok(resource)
     }
 
-    /// Puts the actions of the pooled submission in a new block, as the AnomaVerifier executes them.
-    async fn execute(&self, id: MemorySubmissionId) -> anyhow::Result<()> {
-        let pooled = self.wallet.parts().pool.submissions().await?;
+    /// Puts the actions of the pooled submission with the blob hash in a new block, as the AnomaVerifier executes them.
+    async fn execute(&self, blob_hash: [u8; 32]) -> anyhow::Result<()> {
+        let pooled = self.wallet.parts().pools[0].submissions().await?;
         let submission = pooled
             .into_iter()
-            .find(|pooled| pooled.id == id)
+            .find(|pooled| pooled.submission.blob_hash() == blob_hash)
             .context("the pool has the submission")?;
         let actions: Vec<_> = submission
             .submission
@@ -125,16 +126,16 @@ impl Setup {
         Ok(())
     }
 
-    /// The created resources of the pooled submission that the keys of `owner` find, in order.
+    /// The created resources of the pooled submission with the blob hash that the keys of `owner` find, in order.
     async fn created_for(
         &self,
-        id: MemorySubmissionId,
+        blob_hash: [u8; 32],
         owner: &GrumpkinSecretKeys,
     ) -> anyhow::Result<Vec<Resource>> {
-        let pooled = self.wallet.parts().pool.submissions().await?;
+        let pooled = self.wallet.parts().pools[0].submissions().await?;
         let submission = pooled
             .into_iter()
-            .find(|pooled| pooled.id == id)
+            .find(|pooled| pooled.submission.blob_hash() == blob_hash)
             .context("the pool has the submission")?;
         let mut found = Vec::new();
         for proved in &submission.submission.actions {
@@ -457,7 +458,14 @@ async fn a_theft_rotation_moves_the_resources_of_open_intents_and_lists_the_void
     setup.wallet.scan().await?;
     let intent = setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     assert_eq!(
         intent.offered,
@@ -481,7 +489,10 @@ async fn a_theft_rotation_moves_the_resources_of_open_intents_and_lists_the_void
     assert_eq!(consumed, expected);
     assert_eq!(rotation.voided_intents, [intent.intent]);
 
-    setup.wallet.send_moves(&rotation.moves).await?;
+    setup
+        .wallet
+        .send_moves(&rotation.moves, &setup.choice)
+        .await?;
     assert_eq!(setup.intent_state(intent.intent)?, IntentState::Void);
     Ok(())
 }
@@ -495,7 +506,14 @@ async fn a_planned_rotation_leaves_the_resources_of_open_intents() -> anyhow::Re
     setup.wallet.scan().await?;
     let intent = setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     assert_eq!(
         intent.offered,
@@ -516,7 +534,10 @@ async fn a_planned_rotation_leaves_the_resources_of_open_intents() -> anyhow::Re
         }]
     );
     assert_eq!(rotation.voided_intents, Vec::<u64>::new());
-    setup.wallet.send_moves(&rotation.moves).await?;
+    setup
+        .wallet
+        .send_moves(&rotation.moves, &setup.choice)
+        .await?;
     setup.wallet.scan().await?;
     assert_eq!(setup.intent_state(intent.intent)?, IntentState::Open);
     assert_eq!(setup.balance(apple())?.reserved, 4 + 3);
@@ -535,14 +556,17 @@ async fn send_moves_creates_the_quantities_less_the_fee_for_the_current_external
         .wallet
         .rotate(0, &setup.phrase, RotationReason::Theft)?;
 
-    let sent = setup.wallet.send_moves(&rotation.moves).await?;
+    let sent = setup
+        .wallet
+        .send_moves(&rotation.moves, &setup.choice)
+        .await?;
 
     let [sent] = sent.as_slice() else {
         anyhow::bail!("one move")
     };
     assert_eq!(sent.consumed, [resource.commitment()]);
     let keys = setup.phrase.internal_identity(0, 1)?.grumpkin_secret_keys();
-    let created = setup.created_for(sent.pool_id, &keys).await?;
+    let created = setup.created_for(sent.submission.blob_hash, &keys).await?;
     let new = setup.published(1)?;
     assert_eq!(
         created
@@ -559,7 +583,7 @@ async fn send_moves_creates_the_quantities_less_the_fee_for_the_current_external
         created.iter().map(Resource::commitment).collect::<Vec<_>>(),
         sent.created
     );
-    let pooled = setup.wallet.parts().pool.submissions().await?;
+    let pooled = setup.wallet.parts().pools[0].submissions().await?;
     let actions = &pooled[0].submission.actions;
     let fee_payload = actions
         .iter()
@@ -590,7 +614,7 @@ async fn send_moves_creates_the_quantities_less_the_fee_for_the_current_external
         "the wallet keeps the expiry of the pool entry"
     );
 
-    setup.execute(sent.pool_id).await?;
+    setup.execute(sent.submission.blob_hash).await?;
     let report = setup.wallet.scan().await?;
     assert_eq!(report.settled, [sent.transaction]);
     assert_eq!(
@@ -618,15 +642,18 @@ async fn send_moves_joins_resources_in_one_move_with_the_fee_in_another_token() 
 
     let sent = setup
         .wallet
-        .send_moves(&[Move {
-            consumed: vec![apples.commitment(), bananas.commitment()],
-            fee: fee(banana(), 2),
-        }])
+        .send_moves(
+            &[Move {
+                consumed: vec![apples.commitment(), bananas.commitment()],
+                fee: fee(banana(), 2),
+            }],
+            &setup.choice,
+        )
         .await?;
 
     let keys = setup.phrase.internal_identity(0, 1)?.grumpkin_secret_keys();
     let mut created: Vec<(Fr, u128)> = setup
-        .created_for(sent[0].pool_id, &keys)
+        .created_for(sent[0].submission.blob_hash, &keys)
         .await?
         .iter()
         .map(|created| (created.label_ref, created.quantity))
@@ -657,10 +684,13 @@ async fn send_moves_of_a_spent_or_unknown_resource_gives_an_error_and_sends_noth
     let unknown = Fr::from(77u64);
     let result = setup
         .wallet
-        .send_moves(&[Move {
-            consumed: vec![resource.commitment(), unknown],
-            fee: fee(apple(), 1),
-        }])
+        .send_moves(
+            &[Move {
+                consumed: vec![resource.commitment(), unknown],
+                fee: fee(apple(), 1),
+            }],
+            &setup.choice,
+        )
         .await;
     assert!(
         matches!(result, Err(Error::UnknownResource { commitment }) if commitment == unknown),
@@ -668,10 +698,13 @@ async fn send_moves_of_a_spent_or_unknown_resource_gives_an_error_and_sends_noth
     );
     let result = setup
         .wallet
-        .send_moves(&[Move {
-            consumed: vec![spent.commitment()],
-            fee: fee(apple(), 1),
-        }])
+        .send_moves(
+            &[Move {
+                consumed: vec![spent.commitment()],
+                fee: fee(apple(), 1),
+            }],
+            &setup.choice,
+        )
         .await;
     assert!(
         matches!(result, Err(Error::ResourceSpent { commitment }) if commitment == spent.commitment()),
@@ -679,13 +712,16 @@ async fn send_moves_of_a_spent_or_unknown_resource_gives_an_error_and_sends_noth
     );
     let result = setup
         .wallet
-        .send_moves(&[Move {
-            consumed: Vec::new(),
-            fee: fee(apple(), 1),
-        }])
+        .send_moves(
+            &[Move {
+                consumed: Vec::new(),
+                fee: fee(apple(), 1),
+            }],
+            &setup.choice,
+        )
         .await;
     assert!(matches!(result, Err(Error::EmptyMove)), "{result:?}");
-    assert_eq!(setup.wallet.parts().pool.submissions().await?, []);
+    assert_eq!(setup.wallet.parts().pools[0].submissions().await?, []);
     Ok(())
 }
 
@@ -706,7 +742,10 @@ async fn exposed_resources_lists_the_resources_of_earlier_keys_and_those_spent_b
     let rotation = setup
         .wallet
         .rotate(0, &setup.phrase, RotationReason::Theft)?;
-    let sent = setup.wallet.send_moves(&rotation.moves).await?;
+    let sent = setup
+        .wallet
+        .send_moves(&rotation.moves, &setup.choice)
+        .await?;
 
     let mut exposed: Vec<Fr> = setup
         .wallet
@@ -734,7 +773,7 @@ async fn exposed_resources_lists_the_resources_of_earlier_keys_and_those_spent_b
             .context("a move of the resource")
     };
     let (kept_move, taken_move) = (move_of(kept.commitment())?, move_of(taken.commitment())?);
-    setup.execute(kept_move.pool_id).await?;
+    setup.execute(kept_move.submission.blob_hash).await?;
     let report = setup.wallet.scan().await?;
 
     assert_eq!(report.settled, [kept_move.transaction]);
@@ -801,6 +840,44 @@ async fn scan_moves_a_late_resource_of_an_earlier_key_with_the_fee_policy_of_its
 }
 
 #[tokio::test]
+async fn scan_with_no_solver_for_the_moves_reports_a_late_resource_as_not_sent_and_keeps_it_unspent()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.wallet.set_fee_policy(apple(), 1)?;
+    setup
+        .wallet
+        .rotate(0, &setup.phrase, RotationReason::Theft)?;
+    let late = setup.receive(&setup.published(0)?, apple(), 8, 1)?;
+    let mut parts = common::parts(Arc::new(RecordingProver::default()));
+    parts.key_states = setup.home.clone();
+    parts.chain = setup.chain.clone();
+    assert_eq!(parts.move_solvers, SolverChoice::default(), "the premise");
+    let mut wallet = Wallet::open(setup.wallet.store().clone(), parts).await?;
+
+    let report = wallet.scan().await?;
+
+    assert!(report.moves.is_empty(), "{report:?}");
+    assert_eq!(
+        report.unmoved,
+        [UnmovedResource {
+            commitment: late.commitment(),
+            kind: apple(),
+            reason: UnmovedReason::NotSent {
+                error: Error::NoSolver.to_string(),
+            },
+        }]
+    );
+    assert_eq!(wallet.transactions()?, []);
+    let state = wallet
+        .resources()?
+        .into_iter()
+        .find(|record| record.commitment == late.commitment())
+        .map(|record| record.state);
+    assert_eq!(state, Some(ResourceState::Unspent));
+    Ok(())
+}
+
+#[tokio::test]
 async fn scan_reports_the_age_of_each_open_move_and_whether_its_pool_entry_expired()
 -> anyhow::Result<()> {
     // The pool clock is at the start of the Unix time, so each entry expired long before the time of the scan.
@@ -814,7 +891,10 @@ async fn scan_reports_the_age_of_each_open_move_and_whether_its_pool_entry_expir
     let rotation = setup
         .wallet
         .rotate(0, &setup.phrase, RotationReason::Theft)?;
-    let sent = setup.wallet.send_moves(&rotation.moves).await?;
+    let sent = setup
+        .wallet
+        .send_moves(&rotation.moves, &setup.choice)
+        .await?;
     let blocks = 3;
     for _ in 0..blocks {
         common::spend(&setup.chain, Fr::from(1000u64 + setup.chain.height()));
@@ -843,17 +923,23 @@ async fn of_two_moves_of_the_same_resources_one_settles_and_the_other_fails() ->
     let rotation = setup
         .wallet
         .rotate(0, &setup.phrase, RotationReason::Theft)?;
-    let first = setup.wallet.send_moves(&rotation.moves).await?;
+    let first = setup
+        .wallet
+        .send_moves(&rotation.moves, &setup.choice)
+        .await?;
 
     // No solver takes the fee of 1, so the user sends a new move of the same resource with a higher fee.
     let second = setup
         .wallet
-        .send_moves(&[Move {
-            consumed: vec![resource.commitment()],
-            fee: fee(apple(), 2),
-        }])
+        .send_moves(
+            &[Move {
+                consumed: vec![resource.commitment()],
+                fee: fee(apple(), 2),
+            }],
+            &setup.choice,
+        )
         .await?;
-    setup.execute(second[0].pool_id).await?;
+    setup.execute(second[0].submission.blob_hash).await?;
     let report = setup.wallet.scan().await?;
 
     assert_eq!(report.settled, [second[0].transaction]);
@@ -942,10 +1028,20 @@ async fn cancel_intent_moves_the_offered_resources_and_the_intent_is_cancelled_w
     setup.wallet.scan().await?;
     let intent = setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
 
-    let sent = setup.wallet.cancel_intent(intent.intent, 1).await?;
+    let sent = setup
+        .wallet
+        .cancel_intent(intent.intent, 1, &setup.choice)
+        .await?;
 
     assert_eq!(sent.consumed, intent.offered);
     setup.wallet.scan().await?;
@@ -954,7 +1050,7 @@ async fn cancel_intent_moves_the_offered_resources_and_the_intent_is_cancelled_w
         IntentState::Open,
         "a solver can still fill the intent until the move settles"
     );
-    setup.execute(sent.pool_id).await?;
+    setup.execute(sent.submission.blob_hash).await?;
     let report = setup.wallet.scan().await?;
     assert_eq!(report.settled, [sent.transaction]);
     assert_eq!(report.cancelled_intents, [intent.intent]);
@@ -972,7 +1068,14 @@ async fn cancel_intent_of_an_unknown_intent_or_one_that_is_not_open_gives_an_err
     setup.wallet.scan().await?;
     let intent = setup
         .wallet
-        .create_intent(0, tokens(apple(), 4), tokens(banana(), 2), None)
+        .create_intent(
+            0,
+            tokens(apple(), 4),
+            tokens(banana(), 2),
+            None,
+            None,
+            &setup.choice,
+        )
         .await?;
     common::spend(
         &setup.chain,
@@ -985,13 +1088,16 @@ async fn cancel_intent_of_an_unknown_intent_or_one_that_is_not_open_gives_an_err
         "the premise is that another transaction consumed the offered resource"
     );
 
-    let result = setup.wallet.cancel_intent(intent.intent, 1).await;
+    let result = setup
+        .wallet
+        .cancel_intent(intent.intent, 1, &setup.choice)
+        .await;
     assert!(
         matches!(result, Err(Error::IntentNotOpen { intent: id }) if id == intent.intent),
         "{result:?}"
     );
     let unknown = intent.intent + 1;
-    let result = setup.wallet.cancel_intent(unknown, 1).await;
+    let result = setup.wallet.cancel_intent(unknown, 1, &setup.choice).await;
     assert!(
         matches!(result, Err(Error::UnknownIntent { intent: id }) if id == unknown),
         "{result:?}"

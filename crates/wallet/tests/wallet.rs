@@ -5,7 +5,6 @@ mod common;
 use std::sync::Arc;
 
 use alloy::primitives::Address;
-use anoma_discovery::GrumpkinSecretKeys;
 use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::error::ChainRole;
 use anoma_wallet::resolver::MemoryKeyStateReader;
@@ -14,10 +13,7 @@ use anoma_wallet::{Error, Wallet};
 use common::{DEPLOYMENT, HOME, Parts, RecordingProver};
 
 fn parts() -> Parts {
-    common::parts(
-        Arc::new(RecordingProver::default()),
-        GrumpkinSecretKeys::random().public_keys(),
-    )
+    common::parts(Arc::new(RecordingProver::default()))
 }
 
 fn settings(store: &mut MemoryStore) -> anyhow::Result<Option<Settings>> {

@@ -12,6 +12,7 @@
 
 mod blossom;
 mod event;
+mod locator;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -27,6 +28,7 @@ use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
 
 pub use event::{ANNOUNCEMENT_KIND, SUBMISSION_KIND};
+pub use locator::{LocatorError, PoolLocator};
 
 /// How long the pool waits for a relay to connect, to answer a query, or to accept an event.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -56,7 +58,6 @@ pub enum Error {
 /// The relays and the Blossom server of the pool, and the key of the announcements.
 pub struct NostrIntentPool {
     client: Client,
-    /// The relays, separated by commas, then `@` and the Blossom server.
     locator: String,
     blossom_server: String,
     /// Downloads with one new key, which the Blossom server sees in each request of this pool.
@@ -71,6 +72,14 @@ impl IntentPool for NostrIntentPool {
 
     fn lifetime(&self) -> Duration {
         self.lifetime
+    }
+
+    fn id_to_bytes(id: &EventId) -> Vec<u8> {
+        id.as_bytes().to_vec()
+    }
+
+    fn id_from_bytes(bytes: &[u8]) -> Option<EventId> {
+        EventId::from_slice(bytes).ok()
     }
 
     /// Stores the blob with a new key, then publishes a submission event of that key that names the blob. The secret key
@@ -149,9 +158,17 @@ impl IntentPool for NostrIntentPool {
             .announcement_keys
             .as_ref()
             .ok_or(Error::NoAnnouncementKeys)?;
+        let created_at = self
+            .announcement_time(keys, &announcement.identifier)
+            .await?;
         let expiration = Timestamp::now() + self.lifetime;
-        self.publish(&event::announcement(keys, announcement, expiration)?)
-            .await
+        self.publish(&event::announcement(
+            keys,
+            announcement,
+            created_at,
+            expiration,
+        )?)
+        .await
     }
 
     /// The announcements on the relays that are not expired and that read as an announcement of version 1, oldest
@@ -178,10 +195,13 @@ impl NostrIntentPool {
             client.add_relay(relay).await?;
         }
         client.connect().and_wait(TIMEOUT).await;
-        let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
+        let locator = PoolLocator {
+            relays: relays.to_vec(),
+            blossom_server: blossom_server.clone(),
+        };
         Ok(Self {
             client,
-            locator: format!("{}@{blossom_server}", relays.join(",")),
+            locator: locator.to_string(),
             downloader: blossom::client(&blossom_server, Keys::generate()),
             blossom_server,
             lifetime,
@@ -193,6 +213,26 @@ impl NostrIntentPool {
     pub fn with_announcement_keys(mut self, keys: Keys) -> Self {
         self.announcement_keys = Some(keys);
         self
+    }
+
+    /// The creation time of a new announcement of the key and the identifier: now, or one second after the latest such
+    /// announcement on the relays. A relay keeps only the addressable event with the latest creation time, in whole
+    /// seconds, and of two with the same time the one with the lower id.
+    async fn announcement_time(&self, keys: &Keys, identifier: &str) -> Result<Timestamp, Error> {
+        let events = self
+            .client
+            .fetch_events(
+                Filter::new()
+                    .kind(ANNOUNCEMENT_KIND)
+                    .author(keys.public_key())
+                    .identifier(identifier),
+            )
+            .timeout(TIMEOUT)
+            .await?;
+        Ok(events
+            .iter()
+            .map(|event| event.created_at + Duration::from_secs(1))
+            .fold(Timestamp::now(), Ord::max))
     }
 
     /// Sends the event to all relays, and fails if no relay accepts it.

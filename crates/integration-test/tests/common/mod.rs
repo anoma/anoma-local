@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod service;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,13 +21,15 @@ use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::Chain;
 use anoma_integration_test::fixtures::{self, Party};
-use anoma_intent_pool::{IntentPool, MemoryIntentPool, MemorySubmissionId, PooledSubmission};
+use anoma_intent_pool::{
+    IntentPool, MemoryIntentPool, MemorySubmissionId, MinimumFee, PooledSubmission, SubmissionType,
+};
 use anoma_prover::action::ActionWitness;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
 use anoma_prover::cli_prover::CliProver;
-use anoma_prover::{PartialTransaction, Transaction, transaction};
+use anoma_prover::{PartialTransaction, Transaction, action, transaction};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::{Solver, SurplusOwner};
 use anoma_token::TokenLogic;
@@ -33,7 +37,7 @@ use anoma_wallet::chain::RpcChainReader;
 use anoma_wallet::identity::ExternalIdentity;
 use anoma_wallet::resolver::RpcKeyStateReader;
 use anoma_wallet::store::MemoryStore;
-use anoma_wallet::{TokenKind, Wallet, WalletParts};
+use anoma_wallet::{SolverChoice, TokenKind, Wallet, WalletParts};
 use anyhow::{Context, ensure};
 
 /// The block range of the readers.
@@ -42,19 +46,43 @@ const BLOCK_RANGE: u64 = 1_000;
 /// The lifetime of the pool, longer than each test.
 const POOL_LIFETIME: Duration = Duration::from_secs(3600);
 
-pub type RpcWallet = Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
+pub type RpcWallet<P = MemoryIntentPool> =
+    Wallet<MemoryStore, RpcKeyStateReader, RpcChainReader, P>;
 
-pub type RpcParts = WalletParts<RpcKeyStateReader, RpcChainReader, MemoryIntentPool>;
+pub type RpcParts<P = MemoryIntentPool> = WalletParts<RpcKeyStateReader, RpcChainReader, P>;
 
 pub type TestSolver = Solver<GrumpkinDiscovery, CpSatMatcher>;
 
 /// A wallet with a store in memory on the anvil chain, and a pool in memory for the solver.
-pub async fn wallet(chain: &Chain, solver: &TestSolver) -> anyhow::Result<RpcWallet> {
-    Ok(Wallet::create(MemoryStore::default(), parts(chain, chain, solver)).await?)
+pub async fn wallet(chain: &Chain) -> anyhow::Result<RpcWallet> {
+    wallet_with_pools(chain, vec![MemoryIntentPool::new(POOL_LIFETIME)]).await
 }
 
-/// The parts of a wallet with the factory of `home` and the verifier of `settlement`, and a new pool in memory.
-pub fn parts(home: &Chain, settlement: &Chain, solver: &TestSolver) -> RpcParts {
+/// A wallet with a store in memory on the anvil chain, and the pools.
+pub async fn wallet_with_pools<P: IntentPool>(
+    chain: &Chain,
+    pools: Vec<P>,
+) -> anyhow::Result<RpcWallet<P>> {
+    Ok(Wallet::create(
+        MemoryStore::default(),
+        parts_with_pools(chain, chain, pools),
+    )
+    .await?)
+}
+
+/// The parts of a wallet with the factory of `home` and the verifier of `settlement`, and a new pool in memory. Its
+/// scan sends no move.
+pub fn parts(home: &Chain, settlement: &Chain) -> RpcParts {
+    parts_with_pools(home, settlement, vec![MemoryIntentPool::new(POOL_LIFETIME)])
+}
+
+/// The parts of a wallet with the factory of `home`, the verifier of `settlement`, and the pools. Its scan sends no
+/// move.
+pub fn parts_with_pools<P: IntentPool>(
+    home: &Chain,
+    settlement: &Chain,
+    pools: Vec<P>,
+) -> RpcParts<P> {
     WalletParts {
         key_states: RpcKeyStateReader::new(home.provider(), 0, BLOCK_RANGE),
         chain: RpcChainReader::new(
@@ -62,15 +90,20 @@ pub fn parts(home: &Chain, settlement: &Chain, solver: &TestSolver) -> RpcParts 
             *settlement.verifier.address(),
             BLOCK_RANGE,
         ),
-        pool: MemoryIntentPool::new(POOL_LIFETIME),
+        pools,
         prover: Arc::new(SharedCliProver(fixtures::circuit_prover())),
         home: home.home,
         deployment: Deployment {
             verifier: settlement.deployment,
             deployment_block: 0,
         },
-        solver: solver.secret_keys.public_keys(),
+        move_solvers: SolverChoice::default(),
     }
+}
+
+/// The choice of the solver by its payload keys.
+pub fn choice(solver: &TestSolver) -> SolverChoice {
+    SolverChoice::keys(solver.secret_keys.public_keys())
 }
 
 /// A solver with new keys that gives each surplus to `surplus_owner`.
@@ -85,23 +118,41 @@ pub fn solver(surplus_owner: &Party) -> TestSolver {
             public_keys: secret_keys.public_keys(),
         },
         secret_keys,
+        open_keys: None,
+        earlier_keys: Vec::new(),
         token_logic: Arc::new(TokenLogic::default()),
+        minimum_fees: Vec::new(),
     }
 }
 
-/// The pooled partial transactions `pool_ids` of the wallet, in this order.
+/// The minimum fee of `quantity` of `kind` for the partial transactions that leave a fee.
+pub fn fee_minimum(kind: TokenKind, quantity: u128) -> MinimumFee {
+    MinimumFee {
+        submission_type: SubmissionType::Fee,
+        logic_ref: kind.logic_ref,
+        label_ref: kind.label_ref,
+        quantity,
+    }
+}
+
+/// The pooled submissions of the wallet with the blob hashes, in this order.
 pub async fn pooled(
     wallet: &RpcWallet,
-    pool_ids: &[MemorySubmissionId],
+    blob_hashes: &[[u8; 32]],
 ) -> anyhow::Result<Vec<PooledSubmission<MemorySubmissionId>>> {
-    let pool = wallet.parts().pool.submissions().await?;
-    pool_ids
+    let pool = wallet.parts().pools[0].submissions().await?;
+    blob_hashes
         .iter()
-        .map(|id| {
+        .map(|blob_hash| {
             pool.iter()
-                .find(|pooled| pooled.id == *id)
+                .find(|pooled| pooled.submission.blob_hash() == *blob_hash)
                 .cloned()
-                .with_context(|| format!("the pool has no partial transaction {id:?}"))
+                .with_context(|| {
+                    format!(
+                        "the pool has no submission with blob hash {}",
+                        alloy::hex::encode(blob_hash)
+                    )
+                })
         })
         .collect()
 }
@@ -188,6 +239,33 @@ pub fn mint(
         )?;
     }
     Ok(mint)
+}
+
+/// The token kind of an issuer.
+pub fn kind(issuer: &Party) -> anyhow::Result<TokenKind> {
+    Ok(TokenKind {
+        logic_ref: fixtures::token_logic_ref()?,
+        label_ref: issuer.key_hash(),
+    })
+}
+
+/// One transaction that mints `quantity` tokens of each issuer for its owner, with the discovery payload of the owner.
+pub async fn mint_each(
+    chain: &Chain,
+    wrapper: &Groth16Wrapper,
+    mints: &[(&Party, &ExternalIdentity)],
+    quantity: u128,
+) -> anyhow::Result<()> {
+    let mut partial = PartialTransaction {
+        actions: Vec::new(),
+        rcv_total: anoma_arm::Scalar::from(0u64),
+    };
+    for (rcv, (issuer, owner)) in (21u64..).zip(mints) {
+        let witness = mint(issuer, token(kind(issuer)?, quantity, owner), owner, rcv)?;
+        partial = partial.compose(action::prove(fixtures::circuit_prover(), &witness)?);
+    }
+    settle(chain, wrapper, &partial).await?;
+    Ok(())
 }
 
 /// The prover of the fixtures, which the wallet shares.

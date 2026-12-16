@@ -10,7 +10,10 @@ pub mod resolver;
 pub mod restore;
 pub mod rotation;
 pub mod scan;
+pub mod solvers;
+pub mod state;
 pub mod store;
+pub mod submissions;
 pub mod submit;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -28,6 +31,7 @@ use anoma_prover::circuit_prover::CircuitProver;
 
 use crate::chain::ChainReader;
 use crate::error::ChainRole;
+use crate::identity::IdentifierString;
 use crate::resolver::KeyStateReader;
 use crate::store::{Settings, StoreTx, WalletStore};
 
@@ -36,18 +40,48 @@ pub use error::Error;
 /// The prover of the circuits, which the wallet shares between its operations.
 pub type SharedProver = Arc<dyn CircuitProver + Send + Sync>;
 
-/// The parts of a wallet besides its store: the readers of the home and the settlement chain, the intent pool, the
-/// prover, the deployments, and the solver that gets the fee payloads and the intent payloads.
+/// The parts of a wallet besides its store: the readers of the home and the settlement chain, the intent pools, the
+/// prover and the deployments.
 pub struct WalletParts<K, C, P> {
     pub key_states: K,
     pub chain: C,
-    pub pool: P,
+    /// The pools that get each submission (FR-002).
+    pub pools: Vec<P>,
     pub prover: SharedProver,
     /// The home chain (D14): chain ID, factory and implementation addresses.
     pub home: HomeDeployment,
     /// The settlement chain: chain ID, verifier address, deployment block.
     pub deployment: Deployment,
-    pub solver: GrumpkinPublicKeys,
+    /// The solvers of the moves that the scan sends for the late resources of earlier keys (FR-012). With no solver and
+    /// not open, the scan reports each late resource as not sent.
+    pub move_solvers: SolverChoice,
+}
+
+/// The solvers that get the payloads of a submission (contracts/library.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SolverChoice {
+    pub solvers: Vec<SolverRef>,
+    /// Encrypts the payloads also to the open keys (D5), so that each party reads them.
+    pub open: bool,
+}
+
+impl SolverChoice {
+    /// The choice of one solver by its payload keys.
+    pub fn keys(keys: GrumpkinPublicKeys) -> Self {
+        Self {
+            solvers: vec![SolverRef::Keys(keys)],
+            open: false,
+        }
+    }
+}
+
+/// A solver that the user chose: it gets the payloads of a submission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SolverRef {
+    /// The payload keys of the solver.
+    Keys(GrumpkinPublicKeys),
+    /// The identifier string of an announced solver: the payload keys of its latest valid announcement.
+    Identifier(IdentifierString),
 }
 
 /// The wallet of a user: its store and its parts (contracts/library.md).

@@ -22,6 +22,7 @@ use crate::store::{
     IdentityKind, IdentityRecord, IntentState, KeyEventState, ResourceOwner, ResourceRecord,
     ResourceState, StoreTx, TransactionKind, TransactionRecord, TransactionState, WalletStore,
 };
+use crate::submissions::derive_submission_states;
 use crate::transaction::{UnmovedReason, UnmovedResource, current_key_event, kind_of, plan_move};
 use crate::{Error, Stop, Wallet, transact};
 
@@ -77,7 +78,7 @@ pub struct PendingTransaction {
     pub id: u64,
     /// The number of blocks of the settlement chain since the wallet sent it.
     pub age: u64,
-    /// Whether its pool entry has expired. The user can then send it again.
+    /// Whether it left each pool. The user can then put it in the pools again with `resend_submission`.
     pub expired: bool,
 }
 
@@ -130,6 +131,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             Ok((tx.chain_cursor()?.unwrap_or(start), receivers, known))
         })?;
         let mut report = ScanReport::default();
+        // The block of each commitment that this scan reads, for the submission records that settle.
+        let mut blocks: BTreeMap<Fr, u64> = BTreeMap::new();
         loop {
             let update = match self.parts.chain.read(cursor).await {
                 Ok(update) => update,
@@ -140,6 +143,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                         tx.revert_chain_events(start.next_block)?;
                         Ok(tx.set_chain_cursor(&start)?)
                     })?;
+                    blocks.clear();
                     cursor = start;
                     continue;
                 }
@@ -159,6 +163,14 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                 Ok(tx.set_chain_cursor(&update.cursor)?)
             })?;
             report.found.extend(found);
+            for action in &update.actions {
+                blocks.extend(
+                    action
+                        .commitments
+                        .iter()
+                        .map(|&commitment| (commitment, action.block)),
+                );
+            }
             let done = update.cursor == cursor;
             cursor = update.cursor;
             if done {
@@ -169,7 +181,9 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let changes = transact(&mut self.store, |tx| {
-            derive_states(tx, cursor.next_block, now)
+            let changes = derive_states(tx, cursor.next_block, now)?;
+            derive_submission_states(tx, &blocks, cursor.next_block.saturating_sub(1), now)?;
+            Ok(changes)
         })?;
         report
             .found
@@ -216,8 +230,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
     }
 
     /// Sends one move for each unspent resource of a key event before the current one, with the fee policy of its
-    /// kind (FR-012, FR-013). A resource whose move the wallet cannot prove or put in the pool stays unspent, and the
-    /// next scan moves it.
+    /// kind, to the solvers of `WalletParts::move_solvers` (FR-012, FR-013). A resource whose move the wallet cannot
+    /// prove or put in a pool stays unspent, and the next scan moves it.
     async fn move_late_resources(&mut self, report: &mut ScanReport) -> Result<(), Error> {
         let planned = transact(&mut self.store, |tx| {
             let mut moves = Vec::new();
@@ -230,10 +244,26 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             }
             Ok(moves)
         })?;
+        let choice = self.parts.move_solvers.clone();
+        // With no move to send, the scan reads no announcement of the pools.
+        let payload_keys = if planned.is_empty() {
+            Ok(Vec::new())
+        } else {
+            self.payload_keys(&choice)
+                .await
+                .map_err(|error| error.to_string())
+        };
         for planned in planned {
-            let sent = match transact(&mut self.store, |tx| plan_move(tx, &planned)) {
-                Ok(plan) => self.send_move(&planned, &plan).await,
-                Err(error) => Err(error),
+            let sent = match (
+                transact(&mut self.store, |tx| plan_move(tx, &planned)),
+                &payload_keys,
+            ) {
+                (Ok(plan), Ok(keys)) => self
+                    .send_move(&planned, &plan, keys, &choice)
+                    .await
+                    .map_err(|error| error.to_string()),
+                (Err(error), _) => Err(error.to_string()),
+                (_, Err(error)) => Err(error.clone()),
             };
             match sent {
                 Ok(sent) => report.moves.push(sent.transaction),
@@ -250,7 +280,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                             commitment: *commitment,
                             kind: kind_of(&record.resource),
                             reason: UnmovedReason::NotSent {
-                                error: error.to_string(),
+                                error: error.clone(),
                             },
                         });
                     }

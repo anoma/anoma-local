@@ -8,7 +8,6 @@ use std::sync::Arc;
 use alloy::primitives::Bytes;
 use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
-use anoma_discovery::GrumpkinSecretKeys;
 use anoma_intent_pool::MemoryIntentPool;
 use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
@@ -36,10 +35,7 @@ struct Setup {
 
 impl Setup {
     async fn new() -> anyhow::Result<Self> {
-        let parts = common::parts(
-            Arc::new(RecordingProver::default()),
-            GrumpkinSecretKeys::random().public_keys(),
-        );
+        let parts = common::parts(Arc::new(RecordingProver::default()));
         let (key_states, chain) = (parts.key_states.clone(), parts.chain.clone());
         Ok(Self {
             wallet: Wallet::create(MemoryStore::default(), parts).await?,

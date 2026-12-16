@@ -65,32 +65,72 @@ Expected: no change to the verifier or the circuits (SC-010).
 
 ## Manual walk-through on anvil
 
-With anvil, the deployed contracts, a relay and a Blossom server running, and the wallets of spec 001 with tokens. Here the home chain is also the settlement chain.
+The commands `anoma-wallet` and `anoma-solver` come from `cargo build -p anoma-wallet-cli -p anoma-solver-service`, with `target/debug` in the `PATH`. Run each of the next two commands in its own terminal, from the root of the repository. Both keep their state in memory only.
 
 ```bash
-anoma-solver run --store solver --store-secret-file solver.secret --rpc-url http://127.0.0.1:8545 --pool ws://127.0.0.1:7777@http://127.0.0.1:3000 --pool-lifetime 86400 --private-key-file gas.key --minimum-fee intent:<issuer>:0 --minimum-fee fee:<issuer>:1
+just local-chain deployment.json
 ```
 
-Expected: one line for the announcement, then one line for each round.
+Expected: the RPC URL `http://localhost:8545` and the directory of the wrap keys, `target/tmp/wrap-keys/0x…`. Anvil runs the deployed contracts and makes a block every 2 seconds, and `deployment.json` names the chain as the home chain and the settlement chain.
 
 ```bash
-anoma-wallet --store alice-wallet --pool ws://127.0.0.1:7777@http://127.0.0.1:3000 solver list
+just local-pool
+```
+
+Expected: the pool locator `ws://127.0.0.1:7777@http://127.0.0.1:3000` of a relay and a Blossom server.
+
+The other commands read these options from the environment:
+
+```bash
+export ETH_RPC_URL=http://127.0.0.1:8545 ANOMA_POOLS=ws://127.0.0.1:7777@http://127.0.0.1:3000 ANOMA_POOL_LIFETIME=86400 ANOMA_CIRCUITS=circuits
+```
+
+Make the wallets of the solver, of Alice and of Bob (spec 001), each with a file for its store secret, and an issuer identity in the wallets of Alice and Bob:
+
+```bash
+anoma-wallet --store alice-wallet --store-secret-file alice.secret --deployment deployment.json identity new
+```
+
+```bash
+anoma-wallet --store alice-wallet --store-secret-file alice.secret issuer new
+```
+
+Expected: the identifier string `anoma:1:eip155:31337:0x…:…` of identity 0, then of the issuer identity 1.
+
+Run the solver with a funded gas key in `gas.key`, here the second test key of anvil, the directory of the wrap keys that `just local-chain` prints, and a minimum fee for each kind:
+
+```bash
+anoma-solver run --store solver --store-secret-file solver.secret --private-key-file gas.key --wrap-keys target/tmp/wrap-keys/0x… --minimum-fee intent:<issuer-a>:0 --minimum-fee intent:<issuer-b>:0 --minimum-fee fee:<issuer-a>:1 --minimum-fee fee:<issuer-b>:1
+```
+
+Expected: one line with the identity of the solver, one line for the announcement, then one line for each round.
+
+```bash
+anoma-wallet --store alice-wallet --store-secret-file alice.secret solver list
 ```
 
 Expected: the solver with its identifier, its gas address, its logics and its minimum fees.
 
+Each wallet mints tokens of its issuer for its identity 0 through the solver:
+
 ```bash
-anoma-wallet --store alice-wallet --pool ws://127.0.0.1:7777@http://127.0.0.1:3000 --solver "anoma:1:eip155:31337:0x…" intent new --from 0 --give <issuer-a>:4 --want <issuer-b>:4
+anoma-wallet --store alice-wallet --store-secret-file alice.secret --solver "anoma:1:eip155:31337:0x…" mint --issuer 1 --to "<identity 0 of alice>" --quantity 10 --fee 1
+```
+
+Expected: after the round that fills the mints, `scan` finds 10 tokens and shows the transaction as settled.
+
+```bash
+anoma-wallet --store alice-wallet --store-secret-file alice.secret --solver "anoma:1:eip155:31337:0x…" intent new --from 0 --give <issuer-a>:4 --want <issuer-b>:4
 ```
 
 ```bash
-anoma-wallet --store alice-wallet submission list
+anoma-wallet --store alice-wallet --store-secret-file alice.secret submission list
 ```
 
 Expected: the submission is open, with the time that it leaves the pool. After Bob's matching intent and one round of the solver, `scan` and `submission list` show it as settled, and `solver records` shows the time to settle.
 
 ```bash
-anoma-wallet --store alice-wallet --pool ws://127.0.0.1:7777@http://127.0.0.1:3000 --open intent new --from 0 --give <issuer-a>:1 --want <issuer-b>:1
+anoma-wallet --store alice-wallet --store-secret-file alice.secret --open intent new --from 0 --give <issuer-a>:1 --want <issuer-b>:1
 ```
 
-Expected: the wallet shows what each party reads and asks for a confirmation before it sends.
+Expected: the wallet shows what each party reads and asks for a confirmation on the terminal before it sends. With no terminal, it sends only with `--yes`. `submission list` then shows the intent as open to each solver.

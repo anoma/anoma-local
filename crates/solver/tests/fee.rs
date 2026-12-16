@@ -8,25 +8,19 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anoma_arm::Scalar;
-use anoma_arm::app_data::DeletionCriterion;
-use anoma_arm::belt::MembershipPath;
-use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
+use anoma_discovery::GrumpkinSecretKeys;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
-use anoma_integration_test::fixtures::{
-    self, Party, belt, received, received_token, token, token_logic_ref,
-};
+use anoma_integration_test::fixtures::{self, Party, belt, received, received_token, token};
 use anoma_intent::{FeePayload, Mismatch};
 use anoma_intent_pool::{IntentPool, MemoryIntentPool, Submission};
-use anoma_prover::action::{self, ActionWitness, Membership, ProvedAction};
+use anoma_prover::action;
 use anoma_prover::transaction;
 use anoma_solver::SkipReason;
-use anoma_token::TokenLogic;
 use anyhow::Context;
-use common::{TestSolver, blob_hash, pooled, solver};
+use common::{blob_hash, move_with_fee, move_with_fee_payload, pooled, solver};
 use tempfile::TempDir;
 
 /// The apples of Alice.
@@ -54,7 +48,7 @@ async fn solve_takes_the_fee_with_its_surplus_action_and_the_chain_executes_the_
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let [alice, bob, sally, apple] = [1u64, 2, 4, 1001].map(Party::new);
     let [bob_keys, sally_keys] = std::array::from_fn(|_| GrumpkinSecretKeys::random());
-    let solver = solver(&sally, &sally_keys);
+    let solver = solver(&sally, &sally_keys)?;
 
     let mints = [fixtures::mint(
         &apple,
@@ -115,7 +109,7 @@ async fn solve_takes_the_fee_with_its_surplus_action_and_the_chain_executes_the_
 #[test]
 fn solve_skips_a_partial_transaction_whose_delta_is_not_its_fee() -> anyhow::Result<()> {
     let [alice, bob, sally, apple] = [1u64, 2, 4, 1001].map(Party::new);
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let mints = [fixtures::mint(
         &apple,
         token(&apple, APPLES, &alice, 11)?,
@@ -167,8 +161,8 @@ fn solve_skips_a_partial_transaction_whose_delta_is_not_its_fee() -> anyhow::Res
 #[test]
 fn solve_skips_a_fee_payload_for_another_solver() -> anyhow::Result<()> {
     let [alice, bob, sally, trent, apple] = [1u64, 2, 4, 6, 1001].map(Party::new);
-    let other_solver = solver(&trent, &GrumpkinSecretKeys::random());
-    let solver = solver(&sally, &GrumpkinSecretKeys::random());
+    let other_solver = solver(&trent, &GrumpkinSecretKeys::random())?;
+    let solver = solver(&sally, &GrumpkinSecretKeys::random())?;
     let mints = [fixtures::mint(
         &apple,
         token(&apple, APPLES, &alice, 11)?,
@@ -197,73 +191,4 @@ fn solve_skips_a_fee_payload_for_another_solver() -> anyhow::Result<()> {
     );
     assert!(solution.partial.is_none());
     Ok(())
-}
-
-/// The proved move of `owner`: it consumes the token of `mint` at `path` and creates the same kind for `receiver`, less
-/// `fee`, with the fee payload for the keys of `solver` in the app data of the created token. `seed` makes the rcv.
-fn move_with_fee(
-    mint: &ActionWitness,
-    path: MembershipPath,
-    owner: &Party,
-    receiver: (&Party, &GrumpkinSecretKeys),
-    solver: &TestSolver,
-    fee: u128,
-    seed: u64,
-) -> anyhow::Result<(Vec<ProvedAction>, FeePayload)> {
-    move_with_fee_payload(mint, path, owner, receiver, solver, fee, seed, |_| {})
-}
-
-/// `move_with_fee` with a change of the fee payload after the actions.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a part of the move"
-)]
-fn move_with_fee_payload(
-    mint: &ActionWitness,
-    path: MembershipPath,
-    owner: &Party,
-    (receiver, receiver_keys): (&Party, &GrumpkinSecretKeys),
-    solver: &TestSolver,
-    fee: u128,
-    seed: u64,
-    change: impl FnOnce(&mut FeePayload),
-) -> anyhow::Result<(Vec<ProvedAction>, FeePayload)> {
-    let consumed = fixtures::first_created(mint)?;
-    let issuer_key_hash = consumed.label_ref;
-    let created = anoma_arm::resource::Resource {
-        value_ref: receiver.key_hash(),
-        quantity: consumed.quantity - fee,
-        nullifier_key_commitment: receiver.nullifier_key.commitment(),
-        rand_seed: anoma_arm::Fr::from(seed),
-        ..consumed
-    };
-    let mut witness = fixtures::action(
-        consumed,
-        owner.token_logic(),
-        owner.nullifier_key,
-        Membership::Persistent(path),
-        created,
-        Arc::new(TokenLogic::default()),
-        seed,
-    )?;
-    let mut payload = FeePayload {
-        logic_ref: token_logic_ref()?,
-        label_ref: issuer_key_hash,
-        quantity: fee,
-        rcv_total: Scalar::from(seed),
-    };
-    change(&mut payload);
-    let solver_keys = solver.secret_keys.public_keys();
-    for created in witness.created_mut() {
-        created.app_data = GrumpkinDiscovery.app_data(
-            &receiver_keys.public_keys(),
-            &created.resource.to_fields(),
-            DeletionCriterion::Never,
-        )?;
-        payload.add_to(&mut created.app_data, &GrumpkinDiscovery, &solver_keys)?;
-    }
-    Ok((
-        action::prove(fixtures::circuit_prover(), &witness)?.actions,
-        payload,
-    ))
 }

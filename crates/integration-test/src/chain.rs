@@ -20,6 +20,7 @@ use anoma_bindings::generated::anoma_verifier::IAnomaVerifier;
 use anoma_bindings::generated::p256_account_factory::P256AccountFactory;
 use anoma_groth16_wrap::{WrapKeys, solidity_verifier};
 use anoma_prover::Transaction;
+use anoma_prover::root_proof_wrapper::TransactionProof;
 use anyhow::{Context, ensure};
 
 /// The default chain ID of anvil.
@@ -52,13 +53,28 @@ impl Chain {
     /// AnomaVerifier and the P256AccountFactory. Two chains with different chain IDs can run at the same time, as a
     /// home chain and a settlement chain.
     pub async fn deploy(keys: &WrapKeys, work: &Path, chain_id: u64) -> anyhow::Result<Self> {
-        Self::deploy_with_groth16_verifier(&solidity_verifier(keys)?, work, chain_id).await
+        Self::deploy_with_groth16_verifier(&solidity_verifier(keys)?, work, chain_id, Anvil::new())
+            .await
+    }
+
+    /// Deploys as `deploy` does, on `port` of an anvil that mines a block each `block_time` seconds, for a chain that
+    /// other processes use: a solver service runs a round only at a new block.
+    pub async fn deploy_on_port(
+        keys: &WrapKeys,
+        work: &Path,
+        chain_id: u64,
+        port: u16,
+        block_time: u64,
+    ) -> anyhow::Result<Self> {
+        let anvil = Anvil::new().port(port).block_time(block_time);
+        Self::deploy_with_groth16_verifier(&solidity_verifier(keys)?, work, chain_id, anvil).await
     }
 
     /// Spawns anvil as `deploy` does, with a Groth16 verifier that accepts as the proof of a transaction the ABI
     /// encoding of its public input, so that a test executes actions with no proof (`execute_unproved`).
     pub async fn deploy_with_mock_verifier(work: &Path, chain_id: u64) -> anyhow::Result<Self> {
-        Self::deploy_with_groth16_verifier(MOCK_GROTH16_VERIFIER, work, chain_id).await
+        Self::deploy_with_groth16_verifier(MOCK_GROTH16_VERIFIER, work, chain_id, Anvil::new())
+            .await
     }
 
     /// The provider of the chain, with the signer of the first anvil account.
@@ -74,19 +90,50 @@ impl Chain {
             .erased()
     }
 
+    /// The HTTP URL of the RPC of anvil.
+    pub fn http_url(&self) -> String {
+        self.anvil.endpoint()
+    }
+
+    /// The WebSocket URL of the RPC of anvil.
+    pub fn ws_url(&self) -> String {
+        self.anvil.ws_endpoint()
+    }
+
+    /// Gives `address` one ether with the anvil RPC, for the gas of a key that a test makes.
+    pub async fn fund(&self, address: Address) -> anyhow::Result<()> {
+        let ether = U256::from(10).pow(U256::from(18));
+        self.provider()
+            .raw_request::<_, ()>("anvil_setBalance".into(), (address, ether))
+            .await?;
+        Ok(())
+    }
+
     /// Executes actions with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
     pub async fn execute_unproved(&self, actions: &[Action]) -> anyhow::Result<TransactionReceipt> {
-        let bound = self.deployment.bind(digest::action_digest(actions));
+        self.execute(&self.unproved(actions.to_vec())).await
+    }
+
+    /// The transaction of `actions` with the proof that the mock verifier of `deploy_with_mock_verifier` accepts.
+    pub fn unproved(&self, actions: Vec<Action>) -> Transaction {
+        let bound = self.deployment.bind(digest::action_digest(&actions));
         let proof = U256::from_be_bytes(to_bytes(bound)).to_be_bytes::<32>();
-        self.send(conversion::transaction(actions, &proof)).await
+        Transaction {
+            actions,
+            proof: TransactionProof {
+                bytes: proof.to_vec(),
+                public_inputs: vec![bound],
+            },
+        }
     }
 
     async fn deploy_with_groth16_verifier(
         source: &str,
         work: &Path,
         chain_id: u64,
+        anvil: Anvil,
     ) -> anyhow::Result<Self> {
-        let anvil = Anvil::new()
+        let anvil = anvil
             .chain_id(chain_id)
             .args(["--hardfork", "osaka"])
             .try_spawn()

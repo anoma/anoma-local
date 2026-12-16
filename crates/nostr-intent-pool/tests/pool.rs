@@ -90,6 +90,12 @@ async fn withdraw_with_a_receipt_of_another_pool_does_nothing() -> Result<(), Su
 }
 
 #[tokio::test]
+async fn withdraw_with_the_id_from_its_bytes_drops_the_submission() -> Result<(), SuiteError> {
+    testing::withdraw_with_the_id_from_its_bytes_drops_the_submission(&mut NostrPools::default())
+        .await
+}
+
+#[tokio::test]
 async fn announcements_gives_an_announcement_back() -> Result<(), SuiteError> {
     testing::announcements_gives_an_announcement_back(&mut NostrPools::default()).await
 }
@@ -156,8 +162,46 @@ async fn announce_replaces_the_earlier_announcement_of_the_identifier_and_the_ke
         .with_announcement_keys(keys.clone())
         .announce(&earlier)
         .await?;
-    // A relay keeps the addressable event with the later creation time, which is in whole seconds.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    common::pool(&relay, &blossom)
+        .await?
+        .with_announcement_keys(keys)
+        .announce(&later)
+        .await?;
+
+    assert_eq!(
+        common::pool(&relay, &blossom)
+            .await?
+            .announcements()
+            .await?,
+        [later]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn announce_replaces_an_earlier_announcement_with_a_later_creation_time() -> anyhow::Result<()>
+{
+    let relay = relay().await?;
+    let blossom = blossom().await?;
+    let keys = Keys::generate();
+    let (earlier, later) = (testing::announcement(1), testing::announcement(2));
+    let ahead = Timestamp::now() + Duration::from_secs(60);
+    let event = EventBuilder::new(ANNOUNCEMENT_KIND, earlier.to_json())
+        .tag(Tag::identifier(&earlier.identifier))
+        .tag(Tag::custom("v", [earlier.version.to_string()]))
+        .tag(Tag::expiration(ahead + common::LIFETIME))
+        .custom_created_at(ahead)
+        .finalize(&keys)?;
+    client(&relay).await?.send_event(&event).await?;
+    assert_eq!(
+        common::pool(&relay, &blossom)
+            .await?
+            .announcements()
+            .await?,
+        [earlier],
+        "the relay holds the earlier announcement with the later creation time"
+    );
 
     common::pool(&relay, &blossom)
         .await?

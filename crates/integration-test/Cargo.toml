@@ -28,17 +28,19 @@ blossom-rs = { workspace = true, features = ["server"] }
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 p256 = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
 toml = { workspace = true }
 
 [dev-dependencies]
 anoma-account = { workspace = true }
 anoma-intent-pool = { workspace = true }
+anoma-nostr-intent-pool = { workspace = true }
 anoma-solver = { workspace = true }
+anoma-solver-service = { workspace = true, features = ["testing"] }
 anoma-wallet = { workspace = true, features = ["testing"] }
 ark-ff = { workspace = true }
 rand_core = { workspace = true }
-tempfile = { workspace = true }
 
 [[bench]]
 name = "prove_times"
@@ -47,5 +49,10 @@ required-features = ["slow-tests"]
 
 [[bench]]
 name = "execution_gas"
+harness = false
+required-features = ["slow-tests"]
+
+[[bench]]
+name = "submission_scan"
 harness = false
 required-features = ["slow-tests"]

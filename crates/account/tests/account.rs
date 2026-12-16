@@ -5,7 +5,7 @@ use alloy::primitives::{Address, B256, U256, address, b256, keccak256, uint};
 use alloy::sol_types::SolValue;
 use anoma_account::{
     Error, account_address, factory_external_identity, key_digest, public_key, rotation_message,
-    sign, sign_hash, sign_rotation, verify_rotation, verifying_key,
+    sign, sign_hash, sign_rotation, verify_hash, verify_rotation, verifying_key,
 };
 use anoma_bindings::generated::p256_account::IP256Account::{
     ExternalIdentity, GrumpkinPoint, PublicKey,
@@ -466,6 +466,49 @@ fn sign_hash_signs_the_32_bytes_of_the_hash() -> Result<()> {
     key.verifying_key()
         .verify(hash.as_slice(), &parsed)
         .context("verify over the hash")?;
+    Ok(())
+}
+
+#[test]
+fn verify_hash_accepts_a_signature_of_sign_hash() -> Result<()> {
+    let key = signing_key(1)?;
+    let hash = keccak256("announcement");
+    let signature = sign_hash(&key, hash)?;
+    verify_hash(&public_key(key.verifying_key()), hash, &signature)?;
+    Ok(())
+}
+
+#[test]
+fn verify_hash_rejects_a_signature_that_the_account_rejects() -> Result<()> {
+    let key = signing_key(1)?;
+    let owner_key = public_key(key.verifying_key());
+    let hash = keccak256("announcement");
+    let signature = sign_hash(&key, hash)?;
+    verify_hash(&owner_key, hash, &signature).context("the unchanged signature")?;
+    let low_s = U256::from_be_slice(&signature[32..]);
+    let high_s = [
+        &signature[..32],
+        &(P256_ORDER - low_s).to_be_bytes::<32>()[..],
+    ]
+    .concat();
+    let appended = [&signature[..], &[0]].concat();
+    let by_another_key = sign_hash(&signing_key(2)?, hash)?;
+    let over_another_hash = sign_hash(&key, keccak256("another announcement"))?;
+    let cases: [(&str, &[u8]); 6] = [
+        ("high s", &high_s),
+        ("appended byte", &appended),
+        ("empty", &[]),
+        ("zero", &[0; 64]),
+        ("another key", &by_another_key),
+        ("another hash", &over_another_hash),
+    ];
+    for (name, signature) in cases {
+        let result = verify_hash(&owner_key, hash, signature);
+        ensure!(
+            matches!(result, Err(Error::InvalidSignature)),
+            "{name}: {result:?}"
+        );
+    }
     Ok(())
 }
 

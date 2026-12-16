@@ -20,7 +20,7 @@ use anoma_discovery::{GrumpkinDiscovery, GrumpkinSecretKeys};
 use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party, received};
-use anoma_intent_pool::{IntentPool, MemorySubmissionId};
+use anoma_intent_pool::IntentPool;
 use anoma_prover::transaction::{self, Transaction};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::{Solver, SurplusOwner};
@@ -52,7 +52,7 @@ async fn an_issuer_mints_tokens_of_one_kind_at_two_times_and_its_account_cannot_
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
     let sally = Party::new(4);
     let solver_keys = GrumpkinSecretKeys::random();
-    let solver = Solver {
+    let mut solver = Solver {
         discovery: GrumpkinDiscovery,
         matcher: CpSatMatcher,
         surplus_owner: SurplusOwner {
@@ -61,24 +61,41 @@ async fn an_issuer_mints_tokens_of_one_kind_at_two_times_and_its_account_cannot_
             public_keys: solver_keys.public_keys(),
         },
         secret_keys: solver_keys,
+        open_keys: None,
+        earlier_keys: Vec::new(),
         token_logic: Arc::new(TokenLogic::default()),
+        minimum_fees: Vec::new(),
     };
     let (issuer_phrase, owner_phrase) = (RecoveryPhrase::generate(), RecoveryPhrase::generate());
-    let mut issuer = common::wallet(&chain, &solver).await?;
-    let mut owner = common::wallet(&chain, &solver).await?;
+    let mut issuer = common::wallet(&chain).await?;
+    let mut owner = common::wallet(&chain).await?;
     let new_issuer = issuer.create_issuer(&issuer_phrase)?;
     assert_eq!(new_issuer.warning, ISSUER_WARNING);
     let identity = owner.create_identity(&owner_phrase)?;
     let kind = owner.token_kind(&new_issuer.identifier_string).await?;
+    solver.minimum_fees = vec![common::fee_minimum(kind, FEE)];
 
     for quantity in [FIRST, SECOND] {
         // The issuer reads the chain first, so that the ephemeral token of the mint shows the latest root.
         issuer.scan().await?;
         let sent = issuer
-            .mint(new_issuer.index, &identity.identifier_string, quantity, FEE)
+            .mint(
+                new_issuer.index,
+                &identity.identifier_string,
+                quantity,
+                FEE,
+                &common::choice(&solver),
+            )
             .await?;
         assert_eq!(sent.kind, kind);
-        let settlement = settle(&chain, &wrapper, &solver, &issuer, sent.pool_id).await?;
+        let settlement = settle(
+            &chain,
+            &wrapper,
+            &solver,
+            &issuer,
+            sent.submission.blob_hash,
+        )
+        .await?;
         assert_eq!(
             received(&settlement.actions, &solver.secret_keys),
             [(kind.label_ref, FEE, sally.nullifier_key.commitment())],
@@ -196,21 +213,19 @@ async fn an_issuer_mints_tokens_of_one_kind_at_two_times_and_its_account_cannot_
     Ok(())
 }
 
-/// The solver fills the submission `pool_id` of the wallet alone, and the chain executes the settlement.
+/// The solver fills the submission of the wallet with the blob hash alone, and the chain executes the settlement.
 async fn settle(
     chain: &Chain,
     wrapper: &Groth16Wrapper,
     solver: &Solver<GrumpkinDiscovery, CpSatMatcher>,
     wallet: &RpcWallet,
-    pool_id: MemorySubmissionId,
+    blob_hash: [u8; 32],
 ) -> anyhow::Result<Transaction> {
-    let pooled: Vec<_> = wallet
-        .parts()
-        .pool
+    let pooled: Vec<_> = wallet.parts().pools[0]
         .submissions()
         .await?
         .into_iter()
-        .filter(|pooled| pooled.id == pool_id)
+        .filter(|pooled| pooled.submission.blob_hash() == blob_hash)
         .collect();
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
     let prover = fixtures::circuit_prover();

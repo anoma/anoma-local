@@ -21,7 +21,7 @@ use anoma_groth16_wrap::Groth16Wrapper;
 use anoma_integration_test::chain::{ANVIL_CHAIN_ID, Chain};
 use anoma_integration_test::fixtures::{self, Party};
 use anoma_intent::IntentPayload;
-use anoma_intent_pool::MemorySubmissionId;
+use anoma_intent_pool::{MinimumFee, SubmissionType};
 use anoma_prover::{PartialTransaction, action};
 use anoma_solver::cp_sat::CpSatMatcher;
 use anoma_solver::{Solver, SurplusOwner};
@@ -59,30 +59,6 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
     let work = TempDir::new()?;
     // The settlement chain is the home chain.
     let chain = Chain::deploy(&wrapper.keys, work.path(), ANVIL_CHAIN_ID).await?;
-    let sally = Party::new(4);
-    let solver_keys = GrumpkinSecretKeys::random();
-    let solver = Solver {
-        discovery: GrumpkinDiscovery,
-        matcher: CpSatMatcher,
-        surplus_owner: SurplusOwner {
-            owner_key_hash: sally.key_hash(),
-            nullifier_key_commitment: sally.nullifier_key.commitment(),
-            public_keys: solver_keys.public_keys(),
-        },
-        secret_keys: solver_keys,
-        token_logic: Arc::new(TokenLogic::default()),
-    };
-    let phrase = RecoveryPhrase::generate();
-    let mut wallet = common::wallet(&chain, &solver).await?;
-    wallet.create_identity(&phrase)?;
-    let receiver = wallet.create_identity(&phrase)?;
-    let published = [0, receiver.index]
-        .into_iter()
-        .map(|index| Ok(phrase.internal_identity(index, 0)?.external_identity()))
-        .collect::<anyhow::Result<Vec<ExternalIdentity>>>()?;
-
-    // One mint transaction gives identity 0 one resource of each kind, and a second resource of kind 0 for the
-    // transfer.
     let issuers: Vec<Party> = (0..KINDS as u64)
         .map(|index| Party::new(1001 + index))
         .collect();
@@ -95,6 +71,44 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let sally = Party::new(4);
+    let solver_keys = GrumpkinSecretKeys::random();
+    let solver = Solver {
+        discovery: GrumpkinDiscovery,
+        matcher: CpSatMatcher,
+        surplus_owner: SurplusOwner {
+            owner_key_hash: sally.key_hash(),
+            nullifier_key_commitment: sally.nullifier_key.commitment(),
+            public_keys: solver_keys.public_keys(),
+        },
+        secret_keys: solver_keys,
+        earlier_keys: Vec::new(),
+        open_keys: None,
+        token_logic: Arc::new(TokenLogic::default()),
+        minimum_fees: kinds
+            .iter()
+            .map(|kind| (SubmissionType::Intent, kind, 0))
+            .chain([(SubmissionType::Fee, &kinds[0], FEE)])
+            .map(|(submission_type, kind, quantity)| MinimumFee {
+                submission_type,
+                logic_ref: kind.logic_ref,
+                label_ref: kind.label_ref,
+                quantity,
+            })
+            .collect(),
+    };
+    let phrase = RecoveryPhrase::generate();
+    let mut wallet = common::wallet(&chain).await?;
+    let choice = common::choice(&solver);
+    wallet.create_identity(&phrase)?;
+    let receiver = wallet.create_identity(&phrase)?;
+    let published = [0, receiver.index]
+        .into_iter()
+        .map(|index| Ok(phrase.internal_identity(index, 0)?.external_identity()))
+        .collect::<anyhow::Result<Vec<ExternalIdentity>>>()?;
+
+    // One mint transaction gives identity 0 one resource of each kind, and a second resource of kind 0 for the
+    // transfer.
     let mut mints = PartialTransaction {
         actions: Vec::new(),
         rcv_total: anoma_arm::Scalar::from(0u64),
@@ -127,6 +141,8 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
                     tokens(*kind, OFFERED),
                     tokens(kinds[index ^ 1], OFFERED),
                     None,
+                    None,
+                    &choice,
                 )
                 .await?,
         );
@@ -141,6 +157,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
                 kind: kinds[0],
                 quantity: FEE,
             },
+            &choice,
         )
         .await?;
 
@@ -149,7 +166,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
     let mut payload_keys = Vec::new();
     for intent in &intents {
         payload_keys.extend(keys_of_payload(
-            &payload(&wallet, intent.pool_id, &solver.secret_keys).await?,
+            &payload(&wallet, intent.submission.blob_hash, &solver.secret_keys).await?,
         ));
     }
     for identity in &published {
@@ -170,12 +187,15 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
     let mut rounds: Vec<Round> = intents
         .chunks(2)
         .map(|pair| Round {
-            pool_ids: pair.iter().map(|intent| intent.pool_id).collect(),
+            blob_hashes: pair
+                .iter()
+                .map(|intent| intent.submission.blob_hash)
+                .collect(),
             intents: pair.iter().map(|intent| intent.intent).collect(),
             transactions: Vec::new(),
         })
         .chain([Round {
-            pool_ids: vec![sent.pool_id],
+            blob_hashes: vec![sent.submission.blob_hash],
             intents: Vec::new(),
             transactions: vec![sent.transaction],
         }])
@@ -185,15 +205,19 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
         "the solver settles the rounds in the order {:?}",
         rounds
             .iter()
-            .map(|round| &round.pool_ids)
+            .map(|round| round
+                .blob_hashes
+                .iter()
+                .map(alloy::hex::encode)
+                .collect::<Vec<_>>())
             .collect::<Vec<_>>()
     );
     for round in &mut rounds {
-        shuffle(&mut round.pool_ids);
-        let filled = solve(&chain, &wrapper, &solver, &wallet, &round.pool_ids).await?;
+        shuffle(&mut round.blob_hashes);
+        let filled = solve(&chain, &wrapper, &solver, &wallet, &round.blob_hashes).await?;
         assert_eq!(
             filled.iter().collect::<BTreeSet<_>>(),
-            round.pool_ids.iter().collect::<BTreeSet<_>>(),
+            round.blob_hashes.iter().collect::<BTreeSet<_>>(),
             "the solver fills each partial transaction of the round"
         );
         let report = wallet.scan().await?;
@@ -249,6 +273,8 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             tokens(kinds[1], OFFERED),
             tokens(kinds[0], OFFERED),
             None,
+            None,
+            &choice,
         )
         .await?;
     let alternative = wallet
@@ -256,7 +282,9 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             0,
             tokens(kinds[1], OFFERED),
             tokens(kinds[0], OFFERED),
+            None,
             Some(first.intent),
+            &choice,
         )
         .await?;
     assert_eq!(alternative.offered, first.offered);
@@ -266,20 +294,32 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
             tokens(kinds[0], OFFERED),
             tokens(kinds[1], OFFERED),
             None,
+            None,
+            &choice,
         )
         .await?;
-    let mut pool_ids = vec![first.pool_id, alternative.pool_id, counter.pool_id];
-    shuffle(&mut pool_ids);
-    eprintln!("the solver takes the intents in the order {pool_ids:?}");
-    let filled = solve(&chain, &wrapper, &solver, &wallet, &pool_ids).await?;
-    let (winner, loser) = if filled.contains(&first.pool_id) {
+    let mut blob_hashes = vec![
+        first.submission.blob_hash,
+        alternative.submission.blob_hash,
+        counter.submission.blob_hash,
+    ];
+    shuffle(&mut blob_hashes);
+    eprintln!(
+        "the solver takes the intents in the order {:?}",
+        blob_hashes
+            .iter()
+            .map(alloy::hex::encode)
+            .collect::<Vec<_>>()
+    );
+    let filled = solve(&chain, &wrapper, &solver, &wallet, &blob_hashes).await?;
+    let (winner, loser) = if filled.contains(&first.submission.blob_hash) {
         (&first, &alternative)
     } else {
         (&alternative, &first)
     };
     assert_eq!(
         filled.iter().collect::<BTreeSet<_>>(),
-        BTreeSet::from([&winner.pool_id, &counter.pool_id])
+        BTreeSet::from([&winner.submission.blob_hash, &counter.submission.blob_hash])
     );
     let report = wallet.scan().await?;
     let mut settled_intents = report.settled_intents.clone();
@@ -301,22 +341,22 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
 
 /// The partial transactions that the solver settles in one transaction, and what the scan reports as settled then.
 struct Round {
-    pool_ids: Vec<MemorySubmissionId>,
+    blob_hashes: Vec<[u8; 32]>,
     /// The intents, by ID in the wallet store, in order.
     intents: Vec<u64>,
     transactions: Vec<u64>,
 }
 
-/// Gives the solver the pooled partial transactions `pool_ids`, in this order, and settles its solution. Returns what
+/// Gives the solver the pooled partial transactions `blob_hashes`, in this order, and settles its solution. Returns what
 /// it filled.
 async fn solve(
     chain: &Chain,
     wrapper: &Groth16Wrapper,
     solver: &Solver<GrumpkinDiscovery, CpSatMatcher>,
     wallet: &RpcWallet,
-    pool_ids: &[MemorySubmissionId],
-) -> anyhow::Result<Vec<MemorySubmissionId>> {
-    let pooled = common::pooled(wallet, pool_ids).await?;
+    blob_hashes: &[[u8; 32]],
+) -> anyhow::Result<Vec<[u8; 32]>> {
+    let pooled = common::pooled(wallet, blob_hashes).await?;
     let root = from_bytes(chain.verifier.latestCommitmentTreeRoot().call().await?.0)?;
     let solution = solver.solve(fixtures::circuit_prover(), &pooled, root, &BTreeSet::new())?;
     let partial = solution
@@ -325,18 +365,18 @@ async fn solve(
     common::settle(chain, wrapper, &partial).await?;
     Ok(pooled
         .iter()
-        .filter(|pooled| solution.filled.contains(&pooled.submission.blob_hash()))
-        .map(|pooled| pooled.id)
+        .map(|pooled| pooled.submission.blob_hash())
+        .filter(|blob_hash| solution.filled.contains(blob_hash))
         .collect())
 }
 
 /// The payload of a pooled intent, as the solver decrypts it.
 async fn payload(
     wallet: &RpcWallet,
-    pool_id: MemorySubmissionId,
+    blob_hash: [u8; 32],
     solver: &GrumpkinSecretKeys,
 ) -> anyhow::Result<IntentPayload<GrumpkinPublicKeys>> {
-    common::pooled(wallet, &[pool_id])
+    common::pooled(wallet, &[blob_hash])
         .await?
         .iter()
         .flat_map(|pooled| &pooled.submission.actions)
@@ -345,7 +385,12 @@ async fn payload(
         .filter_map(|resource| GrumpkinDiscovery.discover(&resource.app_data, solver))
         .flatten()
         .find_map(|fields| IntentPayload::from_fields(&fields).ok())
-        .with_context(|| format!("the solver finds no payload in {pool_id:?}"))
+        .with_context(|| {
+            format!(
+                "the solver finds no payload in {}",
+                alloy::hex::encode(blob_hash)
+            )
+        })
 }
 
 /// The keys that a payload binds: the receiver of its terms, and the keys of its receiver.

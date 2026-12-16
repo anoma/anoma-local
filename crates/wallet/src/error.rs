@@ -6,7 +6,8 @@ use anoma_arm::Fr;
 use crate::TokenKind;
 use crate::derivation::{DerivationError, PhraseError};
 use crate::identity::{ExternalIdentityError, Identifier, IdentifierStringError};
-use crate::store::IdentityKind;
+use crate::solvers::AnnouncementCheckError;
+use crate::store::{IdentityKind, SubmissionState};
 
 /// The error of a part of the wallet: its store, a chain, the pool, the prover or the submitter.
 pub type PartError = Box<dyn std::error::Error + Send + Sync>;
@@ -125,6 +126,30 @@ pub enum Error {
     PhraseInUse { identity: u32 },
     #[error("the mint of {quantity} with the fee {fee} needs more than 128 bits")]
     MintOverflow { quantity: u128, fee: u128 },
+    #[error("the submission has no chosen solver and is not open, so no solver reads its payloads")]
+    NoSolver,
+    #[error("the wallet has no intent pool for the submission")]
+    NoPool,
+    #[error("no valid announcement in the pools names the solver {identifier}")]
+    UnknownSolver { identifier: String },
+    #[error("the announcement of the solver {identifier} is not valid: {reason}")]
+    InvalidAnnouncement {
+        identifier: String,
+        reason: AnnouncementCheckError,
+    },
+    #[error(
+        "the wallet has no submission with the blob hash {}",
+        alloy::hex::encode(blob_hash)
+    )]
+    UnknownSubmission { blob_hash: [u8; 32] },
+    #[error(
+        "the submission with the blob hash {} is {state:?}, so no solver can fill it",
+        alloy::hex::encode(blob_hash)
+    )]
+    SubmissionClosed {
+        blob_hash: [u8; 32],
+        state: SubmissionState,
+    },
     #[error(
         "the {role:?} chain of the wallet has the chain ID {expected}, and its RPC has the chain ID {found}"
     )]

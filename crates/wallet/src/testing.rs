@@ -5,26 +5,33 @@
 use std::future::Future;
 
 use alloy::primitives::{Address, B256, Bytes};
+use alloy::signers::SignerSync;
+use alloy::signers::local::PrivateKeySigner;
 use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
+use anoma_discovery::GrumpkinSecretKeys;
+use anoma_intent_pool::{
+    ANNOUNCEMENT_VERSION, MinimumFee, Receipt, SolverAnnouncement, SubmissionType, WithdrawalToken,
+};
 use ark_ff::UniformRand;
 use rand_core::OsRng;
 
-use crate::TokenKind;
 use crate::chain::{
     ChainCursor, ChainReader, ChainUpdate, ExecutedAction, MemoryChainReader, PayloadBlob,
     PayloadKind, ReadError,
 };
 use crate::derivation::RecoveryPhrase;
-use crate::identity::{Identifier, InternalIdentity, KeyEvent, SignedKeyEvent};
+use crate::identity::{Identifier, IdentifierString, InternalIdentity, KeyEvent, SignedKeyEvent};
 use crate::resolver::KeyStateReader;
 use crate::store::{
-    FeePolicy, IdentityKind, IdentityRecord, IntentRecord, IntentState, KeyEventRecord,
-    KeyEventState, ResourceOwner, ResourceRecord, ResourceState, Settings, StoreTx,
-    TransactionKind, TransactionRecord, TransactionState, UnpublishedIdentityRecord, WalletStore,
+    Carried, FeePolicy, IdentityKind, IdentityRecord, IntentRecord, IntentState, KeyEventRecord,
+    KeyEventState, ResourceOwner, ResourceRecord, ResourceState, Settings, Settlement, StoreTx,
+    SubmissionRecord, SubmissionState, TransactionKind, TransactionRecord, TransactionState,
+    UnpublishedIdentityRecord, WalletStore,
 };
 use crate::submit::{KeyEventSubmitter, SubmitError};
+use crate::{SolverRef, TokenKind};
 
 /// The error of a suite: an error of the implementation under test.
 pub type SuiteError = Box<dyn std::error::Error + Send + Sync>;
@@ -76,6 +83,85 @@ impl TestIdentity {
             self.key_event(sequence_number)?,
             &self.internal_identity(sequence_number)?,
         )?)
+    }
+}
+
+/// A solver identity of a new phrase and its gas key, which sign the announcements of the solver.
+pub struct TestSolver {
+    pub identity: TestIdentity,
+    pub gas_key: PrivateKeySigner,
+    pub logic_refs: Vec<Fr>,
+    pub minimum_fees: Vec<MinimumFee>,
+}
+
+impl TestSolver {
+    /// Identity 0 of a new phrase on the home chain of `home`, with a new gas key, the logics and the minimum fees.
+    pub fn new(
+        home: &HomeDeployment,
+        logic_refs: Vec<Fr>,
+        minimum_fees: Vec<MinimumFee>,
+    ) -> Result<Self, SuiteError> {
+        Ok(Self {
+            identity: TestIdentity::new(home)?,
+            gas_key: PrivateKeySigner::random(),
+            logic_refs,
+            minimum_fees,
+        })
+    }
+
+    /// The identifier string with the inception, which resolves before the account exists.
+    pub fn identifier_string(&self) -> Result<IdentifierString, SuiteError> {
+        Ok(IdentifierString {
+            home_chain_id: self.identity.home.chain_id,
+            identifier: self.identity.identifier,
+            inception: Some(self.identity.key_event(0)?),
+        })
+    }
+
+    /// The announcement of key event `key_event` for the deployment, with the sequence number and a creation time of
+    /// 0, signed by the keys of that key event.
+    pub fn announcement(
+        &self,
+        deployment: &Deployment,
+        key_event: u64,
+        sequence_number: u64,
+    ) -> Result<SolverAnnouncement, SuiteError> {
+        let mut announcement = SolverAnnouncement {
+            version: ANNOUNCEMENT_VERSION,
+            identifier: self.identifier_string()?.to_string(),
+            key_event_sequence_number: key_event,
+            payload_keys: self
+                .identity
+                .internal_identity(key_event)?
+                .grumpkin_secret_keys()
+                .public_keys(),
+            settlement_chain: deployment.verifier.chain_id,
+            verifier: Address::from(deployment.verifier.verifier),
+            submitter: self.gas_key.address(),
+            logic_refs: self.logic_refs.clone(),
+            minimum_fees: self.minimum_fees.clone(),
+            sequence_number,
+            created_at: 0,
+            owner_signature: Default::default(),
+            submitter_signature: Default::default(),
+        };
+        self.sign(&mut announcement, key_event)?;
+        Ok(announcement)
+    }
+
+    /// Signs the digest of the announcement with the owner key of key event `key_event` and with the gas key.
+    pub fn sign(
+        &self,
+        announcement: &mut SolverAnnouncement,
+        key_event: u64,
+    ) -> Result<(), SuiteError> {
+        let digest = announcement.digest();
+        let owner = self.identity.internal_identity(key_event)?;
+        announcement.owner_signature = anoma_account::sign_hash(owner.owner_signing_key(), digest)?
+            .as_ref()
+            .try_into()?;
+        announcement.submitter_signature = self.gas_key.sign_hash_sync(&digest)?.as_bytes().into();
+        Ok(())
     }
 }
 
@@ -369,6 +455,10 @@ pub struct StoreRecords {
     pub intent: IntentRecord,
     pub transaction: TransactionRecord,
     pub fee_policy: FeePolicy,
+    /// A settled submission with two solvers and two receipts.
+    pub submission: SubmissionRecord,
+    /// Of identity 0.
+    pub announcement_sequence_number: u64,
 }
 
 impl StoreRecords {
@@ -407,6 +497,11 @@ impl StoreRecords {
             })
         };
         let key_events = [key_event(0)?, key_event(1)?];
+        let solver = IdentifierString {
+            home_chain_id: home.chain_id,
+            identifier: key_events[0].key_event.identifier(&home),
+            inception: Some(key_events[0].key_event.clone()),
+        };
         let owner = phrase.internal_identity(0, 0)?;
         let resource = Resource {
             logic_ref: Fr::from(11u64),
@@ -485,6 +580,32 @@ impl StoreRecords {
                 state: TransactionState::InPool,
             },
             fee_policy: FeePolicy { kind, quantity: 2 },
+            submission: SubmissionRecord {
+                blob_hash: [41; 32],
+                blob: vec![42; 100],
+                submission_type: SubmissionType::Fee,
+                is_open: true,
+                solvers: vec![
+                    SolverRef::Keys(GrumpkinSecretKeys::random().public_keys()),
+                    SolverRef::Identifier(solver),
+                ],
+                receipts: [("first", 43), ("second", 44)]
+                    .map(|(pool, byte)| Receipt {
+                        pool: pool.to_owned(),
+                        id: vec![byte; 8],
+                        expires_at: 1_800_000_000 + u64::from(byte),
+                        withdrawal_token: WithdrawalToken::from_bytes([byte; 32]),
+                    })
+                    .into(),
+                state: SubmissionState::Settled,
+                created_at: 1_700_000_000,
+                settlement: Some(Settlement {
+                    block: 45,
+                    seen_at: 1_700_000_046,
+                }),
+                carries: Carried::Transaction(4),
+            },
+            announcement_sequence_number: 7,
             key_events,
         })
     }
@@ -499,9 +620,11 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
             tx.identities()?.len(),
             tx.resources()?.len(),
             tx.chain_cursor()?,
+            tx.submissions()?.len(),
+            tx.announcement_sequence_number(0)?,
         ))
     })?;
-    assert_eq!(empty, (None, 0, 0, None), "a new store is empty");
+    assert_eq!(empty, (None, 0, 0, None, 0, None), "a new store is empty");
 
     write_records(store, &records)?;
     check_records(store, &records)?;
@@ -534,6 +657,28 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
         "a stopped transaction writes nothing"
     );
     assert_eq!(store.transaction(|tx| tx.identities())?, [changed]);
+
+    let open = SubmissionRecord {
+        solvers: records.submission.solvers[..1].to_vec(),
+        receipts: records.submission.receipts[1..].to_vec(),
+        state: SubmissionState::Open,
+        settlement: None,
+        carries: Carried::Intent(3),
+        ..records.submission.clone()
+    };
+    store.transaction(|tx| tx.put_submission(&open))?;
+    assert_eq!(
+        store.transaction(|tx| tx.submissions())?,
+        [open],
+        "a put replaces the solvers and the receipts of the record"
+    );
+    let next = records.announcement_sequence_number + 1;
+    store.transaction(|tx| tx.set_announcement_sequence_number(0, next))?;
+    assert_eq!(
+        store.transaction(|tx| tx.announcement_sequence_number(0))?,
+        Some(next),
+        "a set replaces the sequence number"
+    );
 
     store.transaction(|tx| -> Result<(), S::Error> {
         tx.remove_resource(records.resource.commitment)?;
@@ -592,7 +737,9 @@ pub fn write_records<S: WalletStore>(
         tx.put_resource(&records.resource)?;
         tx.put_intent(&records.intent)?;
         tx.put_transaction(&records.transaction)?;
-        tx.put_fee_policy(&records.fee_policy)
+        tx.put_fee_policy(&records.fee_policy)?;
+        tx.put_submission(&records.submission)?;
+        tx.set_announcement_sequence_number(0, records.announcement_sequence_number)
     })
 }
 
@@ -618,6 +765,12 @@ pub fn check_records<S: WalletStore>(
             std::slice::from_ref(&records.transaction)
         );
         assert_eq!(tx.fee_policies()?, [records.fee_policy]);
+        assert_eq!(tx.submissions()?, std::slice::from_ref(&records.submission));
+        assert_eq!(
+            tx.announcement_sequence_number(0)?,
+            Some(records.announcement_sequence_number)
+        );
+        assert_eq!(tx.announcement_sequence_number(1)?, None);
         Ok(())
     })
 }

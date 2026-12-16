@@ -9,11 +9,12 @@ use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_intent::Terms;
+use anoma_intent_pool::{Receipt, SubmissionType};
 
-use crate::TokenKind;
 use crate::chain::ChainCursor;
 use crate::derivation::DerivationSecret;
 use crate::identity::{ExternalIdentity, Identifier, InternalIdentity, KeyEvent};
+use crate::{SolverRef, TokenKind};
 
 mod sqlcipher;
 
@@ -105,6 +106,19 @@ pub trait StoreTx {
     ) -> Result<(), Self::Error>;
     /// Removes the commitments and the nullifiers of the blocks from `block`, after a reorg.
     fn revert_chain_events(&mut self, block: u64) -> Result<(), Self::Error>;
+
+    /// The submissions, by blob hash.
+    fn submissions(&self) -> Result<Vec<SubmissionRecord>, Self::Error>;
+    /// Keyed by the blob hash.
+    fn put_submission(&mut self, submission: &SubmissionRecord) -> Result<(), Self::Error>;
+
+    /// The sequence number of the last solver announcement of the identity.
+    fn announcement_sequence_number(&self, identity: u32) -> Result<Option<u64>, Self::Error>;
+    fn set_announcement_sequence_number(
+        &mut self,
+        identity: u32,
+        sequence_number: u64,
+    ) -> Result<(), Self::Error>;
 }
 
 /// The chains of the wallet, set at its creation.
@@ -247,7 +261,7 @@ pub struct TransactionRecord {
     pub fee_quantity: u128,
     /// The block of the settlement chain at which the wallet sent it.
     pub sent_at_block: u64,
-    /// The Unix time in seconds at which its pool entry expires.
+    /// The Unix time in seconds at which its last copy in a pool expires.
     pub expires_at: u64,
     pub state: TransactionState,
 }
@@ -257,6 +271,72 @@ pub struct TransactionRecord {
 pub struct FeePolicy {
     pub kind: TokenKind,
     pub quantity: u128,
+}
+
+/// A submission that the wallet put in its pools (data-model, Submission record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmissionRecord {
+    /// The SHA-256 hash of the blob: the key of the record.
+    pub blob_hash: [u8; 32],
+    /// The blob that the pools got, so that the wallet can send the same submission again.
+    pub blob: Vec<u8>,
+    pub submission_type: SubmissionType,
+    pub is_open: bool,
+    /// The chosen solvers. Empty only if the submission is open.
+    pub solvers: Vec<SolverRef>,
+    /// One for each pool that took the submission, with the id as `IntentPool::id_to_bytes` gives it.
+    pub receipts: Vec<Receipt<Vec<u8>>>,
+    pub state: SubmissionState,
+    /// The Unix time in seconds at which the wallet sent it.
+    pub created_at: u64,
+    /// Set in the state `Settled`.
+    pub settlement: Option<Settlement>,
+    /// The record of the wallet that the submission carries.
+    pub carries: Carried,
+}
+
+impl SubmissionRecord {
+    /// The locator of each pool that the submission left at the Unix time `now`: the time is after the expiry of each
+    /// of its receipts for that pool. Each locator comes once, in the order of the receipts.
+    pub fn left_pools(&self, now: u64) -> Vec<&str> {
+        let mut left: Vec<&str> = Vec::new();
+        for receipt in &self.receipts {
+            let pool = receipt.pool.as_str();
+            let has_left = self
+                .receipts
+                .iter()
+                .filter(|other| other.pool == pool)
+                .all(|other| now > other.expires_at);
+            if has_left && !left.contains(&pool) {
+                left.push(pool);
+            }
+        }
+        left
+    }
+}
+
+/// The state of a submission (data-model, Submission record, State transitions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubmissionState {
+    Open,
+    /// The commitments of its actions are on chain.
+    Settled,
+    /// A nullifier of its actions is on chain without its commitments.
+    Void,
+}
+
+/// The block in which a submission settled, and the Unix time in seconds of the scan that saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settlement {
+    pub block: u64,
+    pub seen_at: u64,
+}
+
+/// The intent or the transaction that a submission carries, by its ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carried {
+    Intent(u64),
+    Transaction(u64),
 }
 
 /// A wallet store in memory, for unit tests. A transaction changes a copy of the tables, and keeps it only on success.
@@ -280,6 +360,8 @@ pub struct MemoryTables {
     /// Each commitment with its block, in order.
     commitments: Vec<(u64, Fr)>,
     nullifiers: BTreeMap<Fr, u64>,
+    submissions: BTreeMap<[u8; 32], SubmissionRecord>,
+    announcement_sequence_numbers: BTreeMap<u32, u64>,
 }
 
 impl WalletStore for MemoryStore {
@@ -435,6 +517,30 @@ impl StoreTx for MemoryTables {
     fn revert_chain_events(&mut self, block: u64) -> Result<(), Infallible> {
         self.commitments.retain(|&(added, _)| added < block);
         self.nullifiers.retain(|_, added| *added < block);
+        Ok(())
+    }
+
+    fn submissions(&self) -> Result<Vec<SubmissionRecord>, Infallible> {
+        Ok(self.submissions.values().cloned().collect())
+    }
+
+    fn put_submission(&mut self, submission: &SubmissionRecord) -> Result<(), Infallible> {
+        self.submissions
+            .insert(submission.blob_hash, submission.clone());
+        Ok(())
+    }
+
+    fn announcement_sequence_number(&self, identity: u32) -> Result<Option<u64>, Infallible> {
+        Ok(self.announcement_sequence_numbers.get(&identity).copied())
+    }
+
+    fn set_announcement_sequence_number(
+        &mut self,
+        identity: u32,
+        sequence_number: u64,
+    ) -> Result<(), Infallible> {
+        self.announcement_sequence_numbers
+            .insert(identity, sequence_number);
         Ok(())
     }
 }

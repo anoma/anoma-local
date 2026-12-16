@@ -8,10 +8,9 @@ use std::time::Duration;
 
 use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use anoma_arm::Fr;
-use anoma_arm::field::from_bytes;
+use anoma_arm::field::{from_bytes, to_hex};
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
-use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys, GrumpkinSecretKeys};
-use anoma_intent_pool::{IntentPool, PooledSubmission, Receipt, SolverAnnouncement, Submission};
+use anoma_discovery::{DiscoveryPublicKeys, GrumpkinPublicKeys};
 use anoma_nostr_intent_pool::NostrIntentPool;
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
@@ -23,12 +22,12 @@ use anoma_wallet::chain::{
 use anoma_wallet::identity::{Identifier, SignedKeyEvent};
 use anoma_wallet::resolver::{KeyStateReader, RpcKeyStateReader};
 use anoma_wallet::store::SqlCipherStore;
-use anoma_wallet::{SharedProver, Wallet, WalletParts};
+use anoma_wallet::{SharedProver, SolverChoice, SolverRef, Wallet, WalletParts};
 
 use crate::{CliError, GlobalOptions};
 
 /// The wallet of the command.
-pub type CliWallet = Wallet<SqlCipherStore, CliKeyStates, CliChain, CliPool>;
+pub type CliWallet = Wallet<SqlCipherStore, CliKeyStates, CliChain, NostrIntentPool>;
 
 /// The number of hexadecimal digits of `--solver`: four field elements.
 const SOLVER_DIGITS: usize = 4 * 64;
@@ -96,61 +95,6 @@ impl ChainReader for CliChain {
     }
 }
 
-/// The intent pool on the Nostr relays, or none.
-pub enum CliPool {
-    Nostr(Box<NostrIntentPool>),
-    None,
-}
-
-type PoolId = <NostrIntentPool as IntentPool>::SubmissionId;
-
-impl IntentPool for CliPool {
-    type SubmissionId = PoolId;
-    type Error = PartError;
-
-    fn lifetime(&self) -> Duration {
-        match self {
-            Self::Nostr(pool) => pool.lifetime(),
-            Self::None => Duration::ZERO,
-        }
-    }
-
-    async fn submit(&mut self, submission: &Submission) -> Result<Receipt<PoolId>, PartError> {
-        match self {
-            Self::Nostr(pool) => Ok(pool.submit(submission).await?),
-            Self::None => Err(PartError::Missing("--pool-relay")),
-        }
-    }
-
-    async fn submissions(&self) -> Result<Vec<PooledSubmission<PoolId>>, PartError> {
-        match self {
-            Self::Nostr(pool) => Ok(pool.submissions().await?),
-            Self::None => Ok(Vec::new()),
-        }
-    }
-
-    async fn withdraw(&mut self, receipt: &Receipt<PoolId>) -> Result<(), PartError> {
-        match self {
-            Self::Nostr(pool) => Ok(pool.withdraw(receipt).await?),
-            Self::None => Ok(()),
-        }
-    }
-
-    async fn announce(&mut self, announcement: &SolverAnnouncement) -> Result<(), PartError> {
-        match self {
-            Self::Nostr(pool) => Ok(pool.announce(announcement).await?),
-            Self::None => Err(PartError::Missing("--pool-relay")),
-        }
-    }
-
-    async fn announcements(&self) -> Result<Vec<SolverAnnouncement>, PartError> {
-        match self {
-            Self::Nostr(pool) => Ok(pool.announcements().await?),
-            Self::None => Ok(Vec::new()),
-        }
-    }
-}
-
 /// The prover of a command that proves nothing: each proof fails with an error that names the missing option.
 struct NoProver {
     option: &'static str,
@@ -191,28 +135,44 @@ impl CircuitProver for NoProver {
 pub enum Use {
     /// The command sends no partial transaction: it connects to no relay.
     Local,
-    /// The command sends a partial transaction: it needs the pool and the solver.
+    /// The command puts a submission in the pools again or asks them to drop it: it needs the pools and their
+    /// lifetime.
+    Pools,
+    /// The command sends a partial transaction: it needs the pools, their lifetime, the solver and the circuits.
     Send,
     /// The command sends the moves that it finds only if each option of a command that sends is given. Else it proves
     /// nothing and connects to no relay.
     SendIfGiven,
 }
 
-/// Fails if an option of a command that sends a partial transaction is missing.
+/// Fails if an option of a command that sends a partial transaction is missing. For a command that always sends, the
+/// usage check of `main` has made sure of `--pool` and `--solver`.
 pub fn require_sending(global: &GlobalOptions) -> Result<(), PartError> {
-    if global.pool_relay.is_empty() {
-        return Err(PartError::Missing("--pool-relay"));
-    }
-    if global.pool_blossom.is_none() {
-        return Err(PartError::Missing("--pool-blossom"));
+    if global.pool.is_empty() {
+        return Err(PartError::Missing("--pool"));
     }
     if global.pool_lifetime.is_none() {
         return Err(PartError::Missing("--pool-lifetime"));
     }
-    if global.solver.is_none() {
+    if global.solver.is_empty() {
         return Err(PartError::Missing("--solver"));
     }
     if global.circuits.is_none() {
+        return Err(PartError::Missing("--circuits"));
+    }
+    Ok(())
+}
+
+/// Fails if an option that a command of `Pools` or `Send` needs is missing. The usage check of `main` has made sure of
+/// `--pool` and `--solver` for `Send`.
+fn require(global: &GlobalOptions, use_: Use) -> Result<(), PartError> {
+    if global.pool.is_empty() {
+        return Err(PartError::Missing("--pool"));
+    }
+    if global.pool_lifetime.is_none() {
+        return Err(PartError::Missing("--pool-lifetime"));
+    }
+    if use_ == Use::Send && global.circuits.is_none() {
         return Err(PartError::Missing("--circuits"));
     }
     Ok(())
@@ -225,12 +185,19 @@ pub async fn wallet_parts(
     deployment: Deployment,
     store_directory: &Path,
     use_: Use,
-) -> Result<WalletParts<CliKeyStates, CliChain, CliPool>, CliError> {
+) -> Result<WalletParts<CliKeyStates, CliChain, NostrIntentPool>, CliError> {
     let sending = match use_ {
-        Use::Local => Ok(false),
-        Use::Send => require_sending(global).map(|()| true),
-        Use::SendIfGiven => Ok(require_sending(global).is_ok()),
-    }?;
+        Use::Local => false,
+        Use::Pools => {
+            require(global, use_)?;
+            false
+        }
+        Use::Send => {
+            require(global, use_)?;
+            true
+        }
+        Use::SendIfGiven => require_sending(global).is_ok(),
+    };
     let settlement_provider = match &global.rpc_url {
         Some(url) => Some(provider(url).await?),
         None => None,
@@ -267,24 +234,20 @@ pub async fn wallet_parts(
             },
         },
     };
-    let pool = match (sending, &global.pool_blossom, global.pool_lifetime) {
-        (true, Some(blossom), Some(lifetime)) => {
-            let relays = global
-                .pool_relay
-                .iter()
-                .map(|relay| {
-                    relay
-                        .parse()
-                        .map_err(|error| format!("the relay {relay} is not a URL: {error}"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            CliPool::Nostr(Box::new(
-                NostrIntentPool::connect(&relays, blossom.clone(), Duration::from_secs(lifetime))
-                    .await?,
-            ))
+    let mut pools = Vec::new();
+    if let (true, Some(lifetime)) = (sending || use_ == Use::Pools, global.pool_lifetime) {
+        for locator in &global.pool {
+            pools.push(
+                NostrIntentPool::connect(
+                    &locator.relays,
+                    locator.blossom_server.clone(),
+                    Duration::from_secs(lifetime),
+                )
+                .await
+                .map_err(|error| format!("cannot connect to the pool {locator}: {error}"))?,
+            );
         }
-        _ => CliPool::None,
-    };
+    }
     let prover: SharedProver = match (&global.circuits, require_sending(global)) {
         // A command that sends only if each option is given proves nothing without them.
         (_, Err(PartError::Missing(option))) if use_ == Use::SendIfGiven => {
@@ -298,20 +261,51 @@ pub async fn wallet_parts(
             option: "--circuits",
         }),
     };
-    let solver = match &global.solver {
-        Some(keys) => solver_keys(keys)?,
-        // A command that sends nothing writes no fee payload for the solver.
-        None => GrumpkinSecretKeys::random().public_keys(),
+    // The scan and `identity follow` ask for no confirmation, so the moves that they send are never open.
+    let move_solvers = if sending {
+        SolverChoice {
+            open: false,
+            ..solver_choice(global)?
+        }
+    } else {
+        SolverChoice::default()
     };
     Ok(WalletParts {
         key_states,
         chain,
-        pool,
+        pools,
         prover,
         home,
         deployment,
-        solver,
+        move_solvers,
     })
+}
+
+/// The solvers of `--solver`, and `--open`.
+pub fn solver_choice(global: &GlobalOptions) -> Result<SolverChoice, CliError> {
+    Ok(SolverChoice {
+        solvers: global
+            .solver
+            .iter()
+            .map(|solver| solver_ref(solver))
+            .collect::<Result<_, CliError>>()?,
+        open: global.open,
+    })
+}
+
+/// A solver as `--solver` takes it and as the commands print it: its identifier string, or its payload keys.
+pub fn solver_text(solver: &SolverRef) -> String {
+    match solver {
+        SolverRef::Identifier(identifier_string) => identifier_string.to_string(),
+        SolverRef::Keys(keys) => {
+            let digits: String = keys
+                .to_fields()
+                .into_iter()
+                .map(|field| to_hex(field)[2..].to_owned())
+                .collect();
+            format!("0x{digits}")
+        }
+    }
 }
 
 /// A provider of the RPC with no signer.
@@ -332,10 +326,23 @@ pub async fn chain_id(url: &str) -> Result<u64, CliError> {
         .map_err(|error| format!("the RPC {url} does not give its chain ID: {error}").into())
 }
 
+/// A solver of `--solver`: an identifier string, which starts with `anoma:`, or payload keys.
+fn solver_ref(solver: &str) -> Result<SolverRef, CliError> {
+    if solver.starts_with("anoma:") {
+        let identifier_string = solver
+            .parse()
+            .map_err(|error| format!("--solver {solver} is not an identifier string: {error}"))?;
+        return Ok(SolverRef::Identifier(identifier_string));
+    }
+    Ok(SolverRef::Keys(solver_keys(solver)?))
+}
+
 /// The keys of `--solver`: `0x` and 256 hexadecimal digits, the four field elements of `to_fields`.
 fn solver_keys(keys: &str) -> Result<GrumpkinPublicKeys, CliError> {
     let invalid = || {
-        format!("--solver is not 0x and {SOLVER_DIGITS} hexadecimal digits of two Grumpkin points")
+        format!(
+            "--solver is not an identifier string, or 0x and {SOLVER_DIGITS} hexadecimal digits of two Grumpkin points"
+        )
     };
     let digits = keys.strip_prefix("0x").ok_or_else(invalid)?;
     if digits.len() != SOLVER_DIGITS {

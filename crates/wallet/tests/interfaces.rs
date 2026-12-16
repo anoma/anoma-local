@@ -250,13 +250,18 @@ fn sqlcipher_store_create_fails_if_the_store_or_its_header_exists() -> Result<()
     Ok(())
 }
 
-/// Sets `PRAGMA user_version` of the store at `path`, as another version of the wallet would.
-fn set_schema_version(path: &Path, version: i64) -> Result<(), SuiteError> {
+/// A connection to the store at `path` with its key, as another version of the wallet would open it.
+fn keyed_connection(path: &Path) -> Result<rusqlite::Connection, SuiteError> {
     let key =
         StoreHeader::from_json(&std::fs::read_to_string(StoreHeader::path(path))?)?.key(SECRET)?;
     let connection = rusqlite::Connection::open(path)?;
     connection.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(*key)))?;
-    connection.pragma_update(None, "user_version", version)?;
+    Ok(connection)
+}
+
+/// Sets `PRAGMA user_version` of the store at `path`, as another version of the wallet would.
+fn set_schema_version(path: &Path, version: i64) -> Result<(), SuiteError> {
+    keyed_connection(path)?.pragma_update(None, "user_version", version)?;
     Ok(())
 }
 
@@ -270,6 +275,39 @@ fn sqlcipher_store_refuses_a_newer_schema() -> Result<(), SuiteError> {
         matches!(opened, Err(SqlCipherStoreError::UnsupportedSchema(version)) if version == SCHEMA_VERSION + 1),
         "{opened:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn sqlcipher_store_migrates_a_store_of_schema_1_and_keeps_its_records() -> Result<(), SuiteError> {
+    let (_directory, path) = store_path()?;
+    let records = StoreRecords::new()?;
+    let mut store = SqlCipherStore::create(&path, SECRET)?;
+    testing::write_records(&mut store, &records)?;
+    drop(store);
+    // Schema 2 adds only the tables of the submission records and of the announcements.
+    keyed_connection(&path)?.execute_batch(
+        "DROP TABLE submissions; DROP TABLE submission_solvers; DROP TABLE submission_receipts;
+         DROP TABLE announcements; PRAGMA user_version = 1;",
+    )?;
+
+    let mut store = SqlCipherStore::open(&path, SECRET)?;
+    let (identities, submissions) = store.transaction(|tx| -> Result<_, SqlCipherStoreError> {
+        Ok((tx.identities()?, tx.submissions()?))
+    })?;
+    assert_eq!(
+        (identities, submissions),
+        (vec![records.identity.clone()], Vec::new())
+    );
+    store.transaction(|tx| -> Result<(), SqlCipherStoreError> {
+        tx.put_submission(&records.submission)?;
+        tx.set_announcement_sequence_number(0, records.announcement_sequence_number)
+    })?;
+    testing::check_records(&mut store, &records)?;
+    drop(store);
+    let version: i64 =
+        keyed_connection(&path)?.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    assert_eq!(version, SCHEMA_VERSION);
     Ok(())
 }
 
