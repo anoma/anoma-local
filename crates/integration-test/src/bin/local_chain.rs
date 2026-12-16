@@ -2,7 +2,8 @@
 //! directory> <deployment file> [<port>]`, by default on port 8545. It deploys the AnomaVerifier with the Groth16
 //! verifier of the wrap keys, which it makes with the single-party setup if the directory has none, and the
 //! P256AccountFactory. Then it writes the deployment file of the chain as the home chain and the settlement chain, and
-//! prints the RPC URL. The single-party setup can make false proofs, so this chain is for tests only.
+//! prints the RPC URL. Anvil mines a block every `BLOCK_TIME` seconds, so that a solver service on the chain runs its
+//! rounds. The single-party setup can make false proofs, so this chain is for tests only.
 
 use std::path::PathBuf;
 
@@ -13,6 +14,9 @@ use tempfile::TempDir;
 
 /// The port of the walk-through in `specs/002-intent-infrastructure/quickstart.md`.
 const PORT: u16 = 8545;
+
+/// The seconds between two blocks, and so the longest wait for the next round of a solver service.
+const BLOCK_TIME: u64 = 2;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -28,7 +32,8 @@ async fn main() -> anyhow::Result<()> {
     };
     let wrapper = fixtures::groth16_wrapper(&PathBuf::from(keys))?;
     let work = TempDir::new()?;
-    let chain = Chain::deploy_on_port(&wrapper.keys, work.path(), ANVIL_CHAIN_ID, port).await?;
+    let chain =
+        Chain::deploy_on_port(&wrapper.keys, work.path(), ANVIL_CHAIN_ID, port, BLOCK_TIME).await?;
     let deployment = serde_json::json!({
         "version": 1,
         "homeChain": {
