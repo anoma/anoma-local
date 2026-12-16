@@ -19,23 +19,20 @@ use anoma_prover::resource_logic::ResourceLogic;
 use anoma_token::{TokenLogic, public_key_hash};
 use anyhow::Context;
 use p256::ecdsa::SigningKey;
-use tempfile::TempDir;
 
-/// The circuit prover on the compiled circuits, with one work directory for each test binary.
+/// The circuit prover on the compiled circuits. All test binaries share its work directory next to the compiled
+/// circuits, and with it the verification keys.
 pub fn circuit_prover() -> &'static CliProver {
-    static CIRCUIT_PROVER: OnceLock<(TempDir, CliProver)> = OnceLock::new();
-    &CIRCUIT_PROVER
-        .get_or_init(|| {
-            let circuits = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../circuits");
-            assert!(
-                circuits.join("target/root.json").exists(),
-                "the premise is that `just circuits-keys` compiled the circuits"
-            );
-            let work = TempDir::new().expect("a temporary directory");
-            let prover = CliProver::from_env(circuits, work.path().to_path_buf());
-            (work, prover)
-        })
-        .1
+    static CIRCUIT_PROVER: OnceLock<CliProver> = OnceLock::new();
+    CIRCUIT_PROVER.get_or_init(|| {
+        let circuits = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../circuits");
+        assert!(
+            circuits.join("target/root.json").exists(),
+            "the premise is that `just circuits-keys` compiled the circuits"
+        );
+        let work = circuits.join("target/prover");
+        CliProver::from_env(circuits, work)
+    })
 }
 
 /// The Groth16 wrapper of the root proof, whose keys stay in `directory` across runs.
