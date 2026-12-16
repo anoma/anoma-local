@@ -969,3 +969,44 @@ fn restore_takes_the_phrase_from_a_file_and_creates_nothing_when_it_fails() -> R
     ensure!(store.json(&["identity", "list"])?.as_array().map(Vec::len) == Some(1));
     Ok(())
 }
+
+#[test]
+fn restore_issuer_takes_the_issuer_phrase_from_a_file_and_creates_nothing_when_it_fails()
+-> Result<()> {
+    let store = Store::new()?;
+    let help = String::from_utf8(store.run(&["restore", "--help"])?.stdout)?;
+    ensure!(
+        help.contains("--issuer"),
+        "the restore takes an issuer phrase: {help}"
+    );
+    let other = Store::new()?;
+    let issuer = other.json(&["issuer", "new"])?;
+    let phrase = issuer["phrase"]
+        .as_str()
+        .context("issuer new gives the phrase")?;
+    std::fs::write(store.path("phrase"), format!("{phrase}\n"))?;
+    let phrase_file = store.path("phrase");
+    let restore = ["restore", "--issuer", "--phrase-file", &phrase_file];
+
+    let line = error_line(&store.run(&restore)?)?;
+    ensure!(
+        line.contains("--rpc-url"),
+        "the restore reads the settlement chain: {line}"
+    );
+    let words: Vec<&str> = phrase.split_whitespace().collect();
+    ensure!(
+        words.windows(2).all(|pair| !line.contains(&pair.join(" "))),
+        "the error shows no words of the phrase: {line}"
+    );
+    ensure!(
+        !std::fs::exists(store.path("wallet"))?,
+        "a failed restore leaves no store"
+    );
+
+    // A store with an issuer identity is not empty.
+    store.json(&["issuer", "new"])?;
+    let line = error_line(&store.run(&restore)?)?;
+    ensure!(line.contains("restore"), "{line}");
+    ensure!(store.json(&["identity", "list"])?.as_array().map(Vec::len) == Some(1));
+    Ok(())
+}

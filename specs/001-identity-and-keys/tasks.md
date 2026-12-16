@@ -206,7 +206,7 @@ description: "Task list of the feature Identity and Keys"
 
 - [X] T070 [US5] Implement `Wallet::create_issuer` and `Wallet::mint` in `crates/wallet/src/issuer.rs`: the issuer identity with `data-model.md` Wallet store.identities.kind `issuer` and a zero `data-model.md` Key event.next_key_digest, the warning of FR-019, and a mint as a partial transaction with a fee of `data-model.md` Wallet store.transactions.kind `mint` (FR-018, FR-019).
 - [X] T071 [US5] Extend `Wallet::restore` in `crates/wallet/src/restore.rs` with the kind issuer: role 5 for the owner key and a zero next key digest (data-model.md, Restore).
-- [ ] T072 [US5] Add the commands `issuer new`, `mint` and `restore --issuer` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of each new command: its exit code, its one-line error, the warning of FR-019 for `issuer new`, and no secret taken from an option or an environment variable. Done: `issuer new` and `mint`, with their tests. Left: `restore --issuer` waits for `Wallet::restore` (T066, T071, US4).
+- [X] T072 [US5] Add the commands `issuer new`, `mint` and `restore --issuer` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of each new command: its exit code, its one-line error, the warning of FR-019 for `issuer new`, and no secret taken from an option or an environment variable.
 
 **Checkpoint**: All user stories work alone.
 
