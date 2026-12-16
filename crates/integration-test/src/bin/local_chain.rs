@@ -2,7 +2,7 @@
 //! directory> <deployment file> [<port>]`, by default on port 8545. It deploys the AnomaVerifier with the Groth16
 //! verifier of the wrap keys, which it makes with the single-party setup if the directory has none, and the
 //! P256AccountFactory. Then it writes the deployment file of the chain as the home chain and the settlement chain, and
-//! prints the RPC URL. Anvil mines a block every `BLOCK_TIME` seconds, so that a solver service on the chain runs its
+//! prints the RPC URL and the directory of the keys of the root circuit, which `anoma-solver --wrap-keys` takes. Anvil mines a block every `BLOCK_TIME` seconds, so that a solver service on the chain runs its
 //! rounds. The single-party setup can make false proofs, so this chain is for tests only.
 
 use std::path::PathBuf;
@@ -50,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
     std::fs::write(deployment_file, serde_json::to_string_pretty(&deployment)?)
         .with_context(|| format!("write the deployment file {deployment_file}"))?;
     println!("{}", chain.http_url());
+    println!("{}", wrapper.keys.directory().display());
     // The chain stops anvil when it drops, so the process waits for a signal and returns.
     stop_signal().await?;
     drop(chain);
