@@ -10,7 +10,7 @@ use anoma_arm::Fr;
 use anoma_arm::app_data::DeletionCriterion;
 use anoma_arm::resource::Resource;
 use anoma_discovery::{Discovery, GrumpkinDiscovery, GrumpkinSecretKeys};
-use anoma_intent::IntentPayload;
+use anoma_intent::{FeePayload, IntentPayload};
 use anoma_intent_pool::{
     IntentPool, ManualClock, MemoryIntentPool, MemorySubmissionId, PooledSubmission, Receipt,
     SolverAnnouncement, Submission, SubmissionType,
@@ -158,6 +158,18 @@ fn payloads(
         .filter_map(|resource| GrumpkinDiscovery.discover(&resource.app_data, keys))
         .flatten()
         .filter_map(|fields| IntentPayload::from_fields(&fields).ok())
+        .collect()
+}
+
+/// The fee payloads in the app data of the created resources of the actions that `keys` reads.
+fn fee_payloads(actions: &[ProvedAction], keys: &GrumpkinSecretKeys) -> Vec<FeePayload> {
+    actions
+        .iter()
+        .flat_map(|proved| &proved.action.resources)
+        .filter(|resource| !resource.is_consumed)
+        .filter_map(|resource| GrumpkinDiscovery.discover(&resource.app_data, keys))
+        .flatten()
+        .filter_map(|fields| FeePayload::from_fields(&fields).ok())
         .collect()
 }
 
@@ -343,6 +355,43 @@ async fn create_intent_encrypts_the_payload_to_each_chosen_solver_and_to_the_ope
         .flatten()
         .all(|blob| blob.deletion_criterion == DeletionCriterion::Immediately),
         "the verifier emits no event for the payloads"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_intent_with_an_open_choice_sends_a_move_whose_fee_payload_the_open_keys_read()
+-> anyhow::Result<()> {
+    let mut setup = Setup::two_pools().await?;
+    let choice = setup.choice();
+    let created = setup.intent(&choice).await?;
+    let open = SolverChoice {
+        solvers: Vec::new(),
+        open: true,
+    };
+
+    let sent = setup.wallet.cancel_intent(created.intent, 1, &open).await?;
+
+    assert_eq!(sent.consumed, created.offered);
+    let record = setup.record(sent.submission.blob_hash)?;
+    assert_eq!(
+        (record.submission_type, record.is_open, record.carries),
+        (
+            SubmissionType::Fee,
+            true,
+            Carried::Transaction(sent.transaction)
+        )
+    );
+    let actions = setup.actions(sent.submission.blob_hash).await?;
+    let fees: Vec<_> = fee_payloads(&actions, &GrumpkinSecretKeys::open())
+        .into_iter()
+        .map(|fee| (fee.logic_ref, fee.label_ref, fee.quantity))
+        .collect();
+    assert_eq!(fees, [(apple().logic_ref, apple().label_ref, 1)]);
+    assert_eq!(
+        fee_payloads(&actions, &setup.solver),
+        [],
+        "the solver of the intent is not chosen for the move"
     );
     Ok(())
 }
