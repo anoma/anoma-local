@@ -83,20 +83,25 @@ impl IntentPool for NostrIntentPool {
     }
 
     /// Stores the blob with a new key, then publishes a submission event of that key that names the blob. The secret key
-    /// is the withdrawal token.
+    /// is the withdrawal token. If no relay takes the event, it tries to delete the blob before it gives the error.
     async fn submit(&mut self, submission: &Submission) -> Result<Receipt<EventId>, Error> {
         let keys = Keys::generate();
         let blob_hash = submission.blob_hash();
+        let expiration = Timestamp::now() + self.lifetime;
+        let event = event::submission(&keys, blob_hash, submission.version, expiration)?;
+        let blob_hash = hex::encode(blob_hash);
         blossom::client(&self.blossom_server, keys.clone())
             .upload(&submission.to_blob(), BLOB_TYPE)
             .await
             .map_err(|reason| Error::Upload {
-                blob_hash: hex::encode(blob_hash),
+                blob_hash: blob_hash.clone(),
                 reason,
             })?;
-        let expiration = Timestamp::now() + self.lifetime;
-        let event = event::submission(&keys, blob_hash, submission.version, expiration)?;
-        self.publish(&event).await?;
+        if let Err(error) = self.publish(&event).await {
+            // The error drops the key, so no withdrawal can delete the blob later; the publish error is the one to give.
+            let _ = self.delete_blob(&keys, blob_hash).await;
+            return Err(error);
+        }
         Ok(Receipt {
             pool: self.locator.to_string(),
             id: event.id,

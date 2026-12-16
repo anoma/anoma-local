@@ -354,6 +354,26 @@ async fn submit_signs_each_submission_with_the_key_of_its_token_and_tags_only_th
 }
 
 #[tokio::test]
+async fn submit_deletes_the_blob_if_no_relay_takes_the_submission_event() -> anyhow::Result<()> {
+    let (relay, _) = relay_refusing(SUBMISSION_KIND).await?;
+    let blossom = blossom().await?;
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+
+    let refused = party.submit(&submission).await;
+
+    assert!(
+        matches!(refused, Err(Error::NotAccepted { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        !blob_exists(&blossom, &submission).await?,
+        "the blob is deleted"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn withdraw_with_a_receipt_of_an_earlier_run_withdraws_from_all_pools_and_deletes_the_blob()
 -> anyhow::Result<()> {
     let relay = relay().await?;
