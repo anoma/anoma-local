@@ -307,7 +307,7 @@ crates-test-slow *args: circuits-keys
 crates-prove-times: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench prove_times
 
-# Print the gas of a wrap, a transfer, an unwrap, a transfer with change and a split into three on anvil with the Osaka hardfork as a Markdown table
+# Print the gas of a wrap, a transfer, an unwrap, a transfer with change and a split into three on anvil with the Osaka hardfork as a Markdown table, and the gas of a settlement of 2 and of 8 intents as a second one
 crates-execution-gas: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench execution_gas
 
