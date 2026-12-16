@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use alloy::primitives::Bytes;
+use alloy::primitives::{B256, Bytes};
 use anoma_arm::Fr;
 use anoma_intent_pool::IntentPool;
 
@@ -46,35 +46,28 @@ impl FoundIdentity {
 }
 
 impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S, K, C, P> {
-    /// Restores each identity of the phrase into a store with no identity and no chain data (FR-016, FR-017). For each
-    /// identity from 0, it reads the key events on the home chain, derives each of them up to the latest sequence
+    /// Restores the identities of the phrase into a store with no identity and no chain data (FR-016, FR-017, FR-018).
+    /// For each identity, it reads the key events on the home chain, derives each of them up to the latest sequence
     /// number, and finds the resources of each key event and of its unpublished external identities on the settlement
-    /// chain. It stops after `GAP_LIMIT` identities in a row with no account and no resource, and after `GAP_LIMIT`
-    /// unpublished external identities in a row with no resource. It keeps the identities up to the last one in use;
-    /// if none is in use, it keeps nothing. A resource whose nullifier is on chain before the restore is spent.
+    /// chain. It stops after `GAP_LIMIT` unpublished external identities in a row with no resource.
+    ///
+    /// An owner phrase restores its identities from 0. The restore stops after `GAP_LIMIT` identities in a row with no
+    /// account and no resource, and keeps the identities up to the last one in use; if none is in use, it keeps
+    /// nothing. An issuer phrase restores its one identity, issuer identity 0, with no check of its use. A resource
+    /// whose nullifier is on chain before the restore is spent.
     pub async fn restore(
         &mut self,
         phrase: &RecoveryPhrase,
         kind: IdentityKind,
     ) -> Result<RestoreReport, Error> {
-        if kind != IdentityKind::Owner {
-            return Err(Error::UnsupportedRestoreKind { kind });
-        }
         transact(&mut self.store, |tx| check_empty(tx))?;
         let chain = self.read_chain().await?;
-        let mut restored = Vec::new();
-        let mut unused = Vec::new();
-        let mut index = 0;
-        while unused.len() < GAP_LIMIT as usize {
-            let found = self.find_identity(phrase, index, &chain).await?;
-            if found.in_use() {
-                restored.append(&mut unused);
-                restored.push(found);
-            } else {
-                unused.push(found);
-            }
-            index += 1;
-        }
+        let restored = match kind {
+            IdentityKind::Owner => self.find_owner_identities(phrase, &chain).await?,
+            // The fee of a mint goes to the solver, so an issuer identity usually has no account and no resource, and
+            // the gap check of D7 would skip it.
+            IdentityKind::Issuer => vec![self.find_identity(phrase, kind, 0, &chain).await?],
+        };
         if restored.is_empty() {
             return Ok(RestoreReport::default());
         }
@@ -149,16 +142,42 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         }
     }
 
-    /// Owner identity `index` of the phrase: its key events up to the latest one on the home chain, and the resources
-    /// of each key event and of its unpublished external identities in `chain`. Each key event on the home chain must
-    /// be the one that the phrase derives.
+    /// The owner identities of the phrase from 0 up to the last one in use. It stops after `GAP_LIMIT` identities in a
+    /// row that are not in use.
+    async fn find_owner_identities(
+        &self,
+        phrase: &RecoveryPhrase,
+        chain: &ChainUpdate,
+    ) -> Result<Vec<FoundIdentity>, Error> {
+        let mut restored = Vec::new();
+        let mut unused = Vec::new();
+        let mut index = 0;
+        while unused.len() < GAP_LIMIT as usize {
+            let found = self
+                .find_identity(phrase, IdentityKind::Owner, index, chain)
+                .await?;
+            if found.in_use() {
+                restored.append(&mut unused);
+                restored.push(found);
+            } else {
+                unused.push(found);
+            }
+            index += 1;
+        }
+        Ok(restored)
+    }
+
+    /// Identity `index` of the kind of the phrase: its key events up to the latest one on the home chain, and the
+    /// resources of each key event and of its unpublished external identities in `chain`. Each key event on the home
+    /// chain must be the one that the phrase derives. The index is also the index of the identity in the wallet.
     async fn find_identity(
         &self,
         phrase: &RecoveryPhrase,
+        kind: IdentityKind,
         index: u32,
         chain: &ChainUpdate,
     ) -> Result<FoundIdentity, Error> {
-        let (_, inception) = owner_key_event(phrase, index, 0)?;
+        let (_, inception) = derive_key_event(phrase, kind, index, 0)?;
         let identifier = inception.identifier(&self.parts.home);
         let on_chain = self
             .parts
@@ -170,7 +189,8 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             .map_or(0, |key_state| key_state.sequence_number);
         let mut key_events = Vec::new();
         for (position, sequence_number) in (0..=sequence_number).enumerate() {
-            let (internal_identity, key_event) = owner_key_event(phrase, index, sequence_number)?;
+            let (internal_identity, key_event) =
+                derive_key_event(phrase, kind, index, sequence_number)?;
             let (signature, state) = match on_chain.get(position) {
                 Some(signed) if signed.key_event != key_event => {
                     return Err(Error::ForeignKeyEvent {
@@ -212,7 +232,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         Ok(FoundIdentity {
             identity: IdentityRecord {
                 index,
-                kind: IdentityKind::Owner,
+                kind,
                 identifier,
                 inception,
                 sequence_number,
@@ -234,19 +254,29 @@ fn check_empty<T: StoreTx>(tx: &mut T) -> Result<(), Stop<T::Error>> {
     }
 }
 
-/// Key event `sequence_number` of owner identity `identity`, which commits to the owner key of the next key event, and
-/// its internal identity.
-fn owner_key_event(
+/// Key event `sequence_number` of identity `identity` of the kind, and its internal identity. An owner key event
+/// commits to the owner key of the next key event. An issuer key event has the owner key of role 5 and a zero next key
+/// digest, as `create_issuer` makes it; no key event can follow it, so `check_key_events` gives no later one.
+fn derive_key_event(
     phrase: &RecoveryPhrase,
+    kind: IdentityKind,
     identity: u32,
     sequence_number: u64,
 ) -> Result<(InternalIdentity, KeyEvent), Error> {
-    let internal_identity = phrase.internal_identity(identity, sequence_number)?;
-    let next = phrase.internal_identity(identity, sequence_number + 1)?;
+    let (internal_identity, next_key_digest) = match kind {
+        IdentityKind::Owner => {
+            let next = phrase.internal_identity(identity, sequence_number + 1)?;
+            (
+                phrase.internal_identity(identity, sequence_number)?,
+                anoma_account::key_digest(next.owner_signing_key().verifying_key()),
+            )
+        }
+        IdentityKind::Issuer => (phrase.issuer_identity(identity)?, B256::ZERO),
+    };
     let key_event = KeyEvent::new(
         sequence_number,
         &internal_identity.external_identity(),
-        anoma_account::key_digest(next.owner_signing_key().verifying_key()),
+        next_key_digest,
     );
     Ok((internal_identity, key_event))
 }

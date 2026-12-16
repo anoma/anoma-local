@@ -7,7 +7,7 @@ use crate::TokenKind;
 use crate::derivation::{DerivationError, PhraseError};
 use crate::identity::{ExternalIdentityError, Identifier, IdentifierStringError};
 use crate::solvers::AnnouncementCheckError;
-use crate::store::{IdentityKind, SubmissionState};
+use crate::store::SubmissionState;
 
 /// The error of a part of the wallet: its store, a chain, the pool, the prover or the submitter.
 pub type PartError = Box<dyn std::error::Error + Send + Sync>;
@@ -168,8 +168,6 @@ pub enum Error {
         "the wallet store has an identity or chain data, and a restore needs a store with neither"
     )]
     StoreNotEmpty,
-    #[error("the wallet restores only owner phrases, not a phrase of the kind {kind:?}")]
-    UnsupportedRestoreKind { kind: IdentityKind },
     #[error("the wallet store fails: {0}")]
     Store(PartError),
     #[error("the settlement chain reader fails: {0}")]

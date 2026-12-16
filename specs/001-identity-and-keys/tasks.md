@@ -200,12 +200,12 @@ description: "Task list of the feature Identity and Keys"
 ### Tests for User Story 5
 
 - [X] T068 [P] [US5] Write the end-to-end test `crates/integration-test/tests/wallet_issuer.rs` (`slow-tests`): create an issuer, mint at two times, and check that both mints have one kind (SC-006); a rotation of the issuer account reverts with `NextKeyMismatch`.
-- [ ] T069 [P] [US5] Write the unit tests `crates/wallet/tests/issuer.rs`: the issuer key comes from role 5 at index 0; an owner phrase never gives it; the next key digest is zero; `create_issuer` returns the warning of FR-019; `rotate` of an issuer gives `IssuerCannotRotate`; `restore` with the kind issuer restores the issuer identity. Done: all tests except one. Left: the test of `restore` waits for `Wallet::restore` with the kind issuer (T071).
+- [X] T069 [P] [US5] Write the unit tests `crates/wallet/tests/issuer.rs`: the issuer key comes from role 5 at index 0; an owner phrase never gives it; the next key digest is zero; `create_issuer` returns the warning of FR-019; `rotate` of an issuer gives `IssuerCannotRotate`; `restore` with the kind issuer restores the issuer identity.
 
 ### Implementation for User Story 5
 
 - [X] T070 [US5] Implement `Wallet::create_issuer` and `Wallet::mint` in `crates/wallet/src/issuer.rs`: the issuer identity with `data-model.md` Wallet store.identities.kind `issuer` and a zero `data-model.md` Key event.next_key_digest, the warning of FR-019, and a mint as a partial transaction with a fee of `data-model.md` Wallet store.transactions.kind `mint` (FR-018, FR-019).
-- [ ] T071 [US5] Extend `Wallet::restore` in `crates/wallet/src/restore.rs` with the kind issuer: role 5 for the owner key and a zero next key digest (data-model.md, Restore).
+- [X] T071 [US5] Extend `Wallet::restore` in `crates/wallet/src/restore.rs` with the kind issuer: role 5 for the owner key and a zero next key digest (data-model.md, Restore).
 - [ ] T072 [US5] Add the commands `issuer new`, `mint` and `restore --issuer` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of each new command: its exit code, its one-line error, the warning of FR-019 for `issuer new`, and no secret taken from an option or an environment variable. Done: `issuer new` and `mint`, with their tests. Left: `restore --issuer` waits for `Wallet::restore` (T066, T071, US4).
 
 **Checkpoint**: All user stories work alone.

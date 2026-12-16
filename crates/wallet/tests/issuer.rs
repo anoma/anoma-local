@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use alloy::primitives::B256;
+use alloy::primitives::{B256, Bytes};
 use anoma_arm::Fr;
 use anoma_arm::belt::Belt;
 use anoma_arm::resource::{NullifierKey, Resource};
@@ -20,13 +20,13 @@ use anoma_prover::action::ProvedAction;
 use anoma_prover::circuit_prover::Target;
 use anoma_wallet::chain::MemoryChainReader;
 use anoma_wallet::derivation::RecoveryPhrase;
-use anoma_wallet::identity::{IdentifierString, InternalIdentity, KeyEvent};
+use anoma_wallet::identity::{IdentifierString, InternalIdentity, KeyEvent, SignedKeyEvent};
 use anoma_wallet::issuer::{ISSUER_WARNING, NewIssuer};
 use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::rotation::RotationReason;
 use anoma_wallet::store::{
-    IdentityKind, KeyEventState, MemoryStore, StoreTx, TransactionKind, TransactionRecord,
-    TransactionState, WalletStore,
+    IdentityKind, KeyEventRecord, KeyEventState, MemoryStore, ResourceOwner, ResourceState,
+    StoreTx, TransactionKind, TransactionRecord, TransactionState, WalletStore,
 };
 use anoma_wallet::{Error, SolverChoice, TokenKind, Wallet};
 use common::{HOME, RecordingProver};
@@ -117,6 +117,12 @@ impl Setup {
             .filter_map(|fields| Resource::from_fields(fields.as_slice().try_into().ok()?).ok())
             .collect()
     }
+}
+
+/// The key events of identity `identity` in the store of the wallet.
+fn key_events(wallet: &MemoryWallet, identity: u32) -> anyhow::Result<Vec<KeyEventRecord>> {
+    let mut store = wallet.store().clone();
+    Ok(store.transaction(|tx| tx.key_events(identity))?)
 }
 
 #[tokio::test]
@@ -233,6 +239,109 @@ async fn rotate_of_an_issuer_identity_gives_issuer_cannot_rotate_before_any_writ
         (key_events(&setup.wallet)?, setup.wallet.identities()?),
         before,
         "the wallet keeps nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restore_with_the_kind_issuer_keeps_the_issuer_identity_that_create_issuer_keeps()
+-> anyhow::Result<()> {
+    let phrase = RecoveryPhrase::generate();
+    let mut earlier = Setup::new().await?;
+    earlier.wallet.create_issuer(&phrase)?;
+    let mut setup = Setup::new().await?;
+
+    let report = setup.wallet.restore(&phrase, IdentityKind::Issuer).await?;
+
+    assert_eq!(
+        report.identities,
+        earlier.wallet.identities()?,
+        "issuer identity 0 of the phrase, although it has no account and no resource"
+    );
+    assert_eq!(report.resources, []);
+    assert_eq!(
+        key_events(&setup.wallet, 0)?,
+        key_events(&earlier.wallet, 0)?,
+        "the inception with the owner key of role 5 and a zero next key digest, and its keys"
+    );
+    let receiver_string = setup.receiver_string.clone();
+    let sent = setup
+        .wallet
+        .mint(0, &receiver_string, 7, 2, &setup.choice)
+        .await?;
+    assert_eq!(
+        sent.kind,
+        Setup::kind(&phrase)?,
+        "the restored issuer identity mints tokens of the kind of its phrase"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restore_with_the_kind_issuer_finds_the_account_and_the_tokens_of_the_issuer_identity()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    let phrase = RecoveryPhrase::generate();
+    let keys = phrase.issuer_identity(0)?.external_identity();
+    let inception = KeyEvent::new(0, &keys, B256::ZERO);
+    let identifier = inception.identifier(&HOME);
+    setup.wallet.parts().key_states.push(SignedKeyEvent {
+        home_chain_id: HOME.chain_id,
+        identifier,
+        inception: None,
+        key_event: inception.clone(),
+        signature: Bytes::new(),
+    });
+    // A token of another kind that another party sent to the issuer identity.
+    let token = Resource {
+        logic_ref: common::token_logic_ref(),
+        label_ref: Fr::from(5u64),
+        value_ref: keys.owner_key_hash(),
+        quantity: 3,
+        nonce: Fr::from(1u64),
+        nullifier_key_commitment: keys.nullifier_key_commitment,
+        is_ephemeral: false,
+        rand_seed: Fr::from(2u64),
+    };
+    common::receive(&setup.chain, &token, &keys.grumpkin_public_keys())?;
+
+    let report = setup.wallet.restore(&phrase, IdentityKind::Issuer).await?;
+
+    let [identity] = report.identities.as_slice() else {
+        anyhow::bail!("an issuer phrase restores one identity: {report:?}")
+    };
+    assert_eq!(
+        (
+            identity.index,
+            identity.kind,
+            identity.identifier,
+            identity.sequence_number,
+            identity.has_code
+        ),
+        (0, IdentityKind::Issuer, identifier, 0, true)
+    );
+    let key_events = key_events(&setup.wallet, 0)?;
+    let [key_event] = key_events.as_slice() else {
+        anyhow::bail!("the issuer identity has only its inception: {key_events:?}")
+    };
+    assert_eq!(
+        (&key_event.key_event, key_event.state),
+        (&inception, KeyEventState::OnChain)
+    );
+    let [resource] = report.resources.as_slice() else {
+        anyhow::bail!("the restore finds the token of the issuer identity: {report:?}")
+    };
+    assert_eq!(
+        (&resource.resource, resource.owner, resource.state),
+        (
+            &token,
+            ResourceOwner {
+                identity: 0,
+                sequence_number: 0,
+                unpublished: None
+            },
+            ResourceState::Unspent
+        )
     );
     Ok(())
 }
