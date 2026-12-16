@@ -212,7 +212,7 @@ description: "Task list of the feature Intent Infrastructure"
 - [X] T058 Run both benchmarks on the reference device, report their tables in D12 of `specs/002-intent-infrastructure/research.md`, and set the defaults of `--max-submission-bytes` and `--max-submissions` in `crates/solver-service/src/config.rs` from the first table, with the rationale in D12.
 - [X] T059 [P] Update `README.md`: the crate `crates/solver-service` in the layout table, `TransactionSubmitter` and the changed `IntentPool` in the components table, and how to run `anoma-solver` with a local relay and Blossom server.
 - [ ] T060 [P] Check SC-010: `git diff --exit-code next -- contracts/src circuits` shows no change, and record the result in the pull request.
-- [ ] T061 Run the manual walk-through of `specs/002-intent-infrastructure/quickstart.md` on anvil, and fix each step whose output differs from the expected output there.
+- [X] T061 Run the manual walk-through of `specs/002-intent-infrastructure/quickstart.md` on anvil, and fix each step whose output differs from the expected output there.
 
 ---
 
