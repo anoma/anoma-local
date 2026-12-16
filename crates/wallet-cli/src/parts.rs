@@ -261,7 +261,7 @@ pub async fn wallet_parts(
             option: "--circuits",
         }),
     };
-    // A move is never open: no command asks before the wallet sends one.
+    // The scan and `identity follow` ask for no confirmation, so the moves that they send are never open.
     let move_solvers = if sending {
         SolverChoice {
             open: false,

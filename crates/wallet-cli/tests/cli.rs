@@ -248,7 +248,7 @@ fn a_command_that_sends_a_submission_with_no_pool_or_no_solver_is_a_usage_error(
 }
 
 #[test]
-fn a_command_that_sends_moves_with_open_is_a_usage_error() -> Result<()> {
+fn an_open_move_with_no_terminal_and_no_yes_is_refused() -> Result<()> {
     let store = Store::new()?;
     store.json(&["identity", "new"])?;
     std::fs::write(store.path("other"), OTHER_PHRASE)?;
@@ -266,24 +266,26 @@ fn a_command_that_sends_moves_with_open_is_a_usage_error() -> Result<()> {
         ],
         &["move", "send", &resource, "--fee", "1"],
     ];
-    let pool = ["--pool", "ws://127.0.0.1:7777@http://127.0.0.1:3000"];
-    let solver = solver();
-    let solver = ["--solver", solver.as_str()];
+    let open = [
+        "--pool",
+        "ws://127.0.0.1:7777@http://127.0.0.1:3000",
+        "--open",
+    ];
     for command in commands {
-        for (name, options) in [
-            ("open", [&pool[..], &["--open"]].concat()),
-            (
-                "open and a solver",
-                [&pool[..], &solver, &["--open"]].concat(),
-            ),
-        ] {
-            let output = store.run(&[&options[..], command].concat())?;
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            ensure!(
-                output.status.code() == Some(2) && stderr.contains("never open"),
-                "{command:?} with {name}: expected the usage error of --open, got {output:?}"
-            );
-        }
+        let output = store.run(&[&open[..], command].concat())?;
+        ensure!(output.status.code() == Some(1), "{command:?}: {output:?}");
+        let line = error_line(&output)?;
+        ensure!(
+            line.contains("--yes"),
+            "{command:?}: the error does not name --yes: {line}"
+        );
+
+        // With --yes, the command gets past the confirmation and fails on the next missing option.
+        let line = error_line(&store.run(&[&["--yes"][..], &open, command].concat())?)?;
+        ensure!(
+            line.contains("--pool-lifetime"),
+            "{command:?}: the error does not name --pool-lifetime: {line}"
+        );
     }
     Ok(())
 }

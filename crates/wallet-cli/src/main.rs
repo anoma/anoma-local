@@ -114,7 +114,8 @@ struct GlobalOptions {
     solver: Vec<String>,
 
     /// Makes the submission open: each party that reads the pools reads its payload, and any solver can fill it. The
-    /// command shows what the payload discloses and asks for a confirmation. A move is never open.
+    /// command shows what the payload discloses and asks for a confirmation. The moves that `scan` and
+    /// `identity follow` send are never open.
     #[arg(long)]
     open: bool,
 
@@ -308,18 +309,11 @@ impl FromStr for Commitment {
 impl Command {
     /// Whether the command puts a submission in the pools.
     fn sends_a_submission(&self) -> bool {
-        self.sends_moves()
-            || matches!(
-                self,
-                Self::Transfer { .. } | Self::Mint { .. } | Self::Intent(IntentCommand::New { .. })
-            )
-    }
-
-    /// Whether the command always puts moves in the pools.
-    fn sends_moves(&self) -> bool {
         matches!(
             self,
-            Self::Intent(IntentCommand::Cancel { .. })
+            Self::Transfer { .. }
+                | Self::Mint { .. }
+                | Self::Intent(IntentCommand::New { .. } | IntentCommand::Cancel { .. })
                 | Self::Rotate { .. }
                 | Self::Move(MoveCommand::Send { .. })
         )
@@ -464,7 +458,7 @@ fn main() -> ExitCode {
         };
     };
     if command.sends_a_submission() {
-        check_sending(&cli.global, command.sends_moves());
+        check_sending(&cli.global);
     }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
@@ -483,33 +477,21 @@ fn main() -> ExitCode {
     }
 }
 
-/// Exits with a usage error if a command that sends a submission has no pool, or no solver and no `--open`. A command
-/// that sends moves needs `--solver` and takes no `--open`.
-fn check_sending(global: &GlobalOptions, sends_moves: bool) {
-    let (kind, message) = if global.pool.is_empty() {
-        (
-            ErrorKind::MissingRequiredArgument,
-            "the command sends a submission: it needs --pool",
-        )
-    } else if sends_moves && global.open {
-        (
-            ErrorKind::ArgumentConflict,
-            "the command sends moves, which are never open: it takes no --open",
-        )
-    } else if sends_moves && global.solver.is_empty() {
-        (
-            ErrorKind::MissingRequiredArgument,
-            "the command sends moves: it needs --solver",
-        )
+/// Exits with a usage error if a command that sends a submission has no pool, or no solver and no `--open`.
+fn check_sending(global: &GlobalOptions) {
+    let missing = if global.pool.is_empty() {
+        "--pool"
     } else if global.solver.is_empty() && !global.open {
-        (
-            ErrorKind::MissingRequiredArgument,
-            "the command sends a submission: it needs --solver or --open",
-        )
+        "--solver or --open"
     } else {
         return;
     };
-    Cli::command().error(kind, message).exit()
+    Cli::command()
+        .error(
+            ErrorKind::MissingRequiredArgument,
+            format!("the command sends a submission: it needs {missing}"),
+        )
+        .exit()
 }
 
 /// A submission that a command is about to send: what its payload discloses, its type and its fee.
@@ -540,13 +522,16 @@ async fn confirm_send(
             eprint!("{}", open_disclosure(&submission.disclosed));
         }
     }
-    if global.yes || (!warned && !global.open) {
+    if global.yes || sending.is_empty() || (!warned && !global.open) {
         return Ok(());
     }
     if !io::stdin().is_terminal() {
         return Err("the submission needs a confirmation on a terminal, or --yes".into());
     }
-    eprint!("Send the submission? [y/N] ");
+    match sending.len() {
+        1 => eprint!("Send the submission? [y/N] "),
+        count => eprint!("Send the {count} submissions? [y/N] "),
+    }
     let mut answer = String::new();
     io::stdin()
         .read_line(&mut answer)
@@ -555,6 +540,29 @@ async fn confirm_send(
         "y" | "yes" => Ok(()),
         _ => Err("the submission is not confirmed".into()),
     }
+}
+
+/// A move that a command is about to send: its fee payload discloses its fee.
+fn move_sending(fee: Fee) -> Sending {
+    let fee = Tokens {
+        kind: fee.kind,
+        quantity: fee.quantity,
+    };
+    Sending {
+        disclosed: Disclosed::Fee(fee),
+        submission_type: SubmissionType::Fee,
+        fee,
+    }
+}
+
+/// The token kind of a resource of the wallet.
+fn resource_kind(wallet: &mut CliWallet, commitment: Fr) -> Result<TokenKind, CliError> {
+    Ok(wallet
+        .resources()?
+        .iter()
+        .find(|record| record.commitment == commitment)
+        .map(|record| kind_of(&record.resource))
+        .ok_or(Error::UnknownResource { commitment })?)
 }
 
 /// The line of a fee warning: the solver does not fill a submission with this fee.
@@ -709,28 +717,18 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
         }
         Command::Move(MoveCommand::List) => move_list(global).await,
         Command::Move(MoveCommand::Send { resources, fee }) => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
-            let choice = wallet.parts().move_solvers.clone();
             let consumed: Vec<Fr> = resources.iter().map(|resource| resource.0).collect();
-            let first = consumed[0];
-            let kind = wallet
-                .resources()?
-                .iter()
-                .find(|record| record.commitment == first)
-                .map(|record| kind_of(&record.resource))
-                .ok_or(Error::UnknownResource { commitment: first })?;
-            let sent = wallet
-                .send_moves(
-                    &[Move {
-                        consumed,
-                        fee: Fee {
-                            kind,
-                            quantity: fee,
-                        },
-                    }],
-                    &choice,
-                )
-                .await?;
+            let moved = Move {
+                fee: Fee {
+                    kind: resource_kind(&mut wallet, consumed[0])?,
+                    quantity: fee,
+                },
+                consumed,
+            };
+            confirm_send(global, &wallet, &choice, &[move_sending(moved.fee)]).await?;
+            let sent = wallet.send_moves(&[moved], &choice).await?;
             Ok(sent_moves_output(&sent))
         }
         Command::FeePolicy(FeePolicyCommand::Set { kind, fee }) => {
@@ -743,8 +741,21 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             })
         }
         Command::Intent(IntentCommand::Cancel { intent, fee }) => {
+            let choice = parts::solver_choice(global)?;
             let mut wallet = open(global, Use::Send).await?;
-            let choice = wallet.parts().move_solvers.clone();
+            let offered = wallet
+                .intents()?
+                .into_iter()
+                .find(|record| record.id == intent && record.state == IntentState::Open)
+                .and_then(|record| record.offered.first().copied());
+            // For an intent that is not open, `cancel_intent` fails before it sends anything.
+            if let Some(first) = offered {
+                let fee = Fee {
+                    kind: resource_kind(&mut wallet, first)?,
+                    quantity: fee,
+                };
+                confirm_send(global, &wallet, &choice, &[move_sending(fee)]).await?;
+            }
             let sent = wallet.cancel_intent(intent, fee, &choice).await?;
             let mut output = sent_moves_output(std::slice::from_ref(&sent));
             output.text.push_str(&format!(
@@ -1152,8 +1163,8 @@ async fn rotate(
     phrase_file: Option<&Path>,
 ) -> Result<Output, CliError> {
     let phrase = read_phrase(phrase_file)?;
+    let choice = parts::solver_choice(global)?;
     let mut wallet = open(global, Use::Send).await?;
-    let choice = wallet.parts().move_solvers.clone();
     let reason = match reason {
         Reason::Theft => RotationReason::Theft,
         Reason::Planned => RotationReason::Planned,
@@ -1169,7 +1180,19 @@ async fn rotate(
             )
         })?;
     }
-    let sent = match wallet.send_moves(&rotation.moves, &choice).await {
+    let sending: Vec<Sending> = rotation
+        .moves
+        .iter()
+        .map(|planned| move_sending(planned.fee))
+        .collect();
+    let sent = match confirm_send(global, &wallet, &choice, &sending).await {
+        Ok(()) => wallet
+            .send_moves(&rotation.moves, &choice)
+            .await
+            .map_err(CliError::from),
+        Err(error) => Err(error),
+    };
+    let sent = match sent {
         Ok(sent) => sent,
         Err(error) => {
             if out.is_none() {
