@@ -1,5 +1,12 @@
 # Anoma local
 
+> [!WARNING]
+> Anoma local is experimental. No one has audited it. Do not use it for assets of value.
+>
+> Its proofs depend on pairings on the elliptic curve BN254: the KZG commitments of the UltraHonk proofs of bb, the Groth16 wrap of gnark, and the pairing check of the EVM (EIP-197) that the `AnomaVerifier` calls. BN254 was made for 128-bit security. An attack on pairings from 2016 lowered its estimated security to about 100 bits ([IETF CFRG draft](https://www.ietf.org/archive/id/draft-irtf-cfrg-pairing-friendly-curves-12.html)). The Ethereum Foundation now says to treat BN254 as insecure, also against attackers without a quantum computer ([blog post of 6 December 2026](https://blog.ethereum.org/2026/12/06/bn254-security-warning)). No one has published a break.
+>
+> The Groth16 keys come from a setup by one party. That party knows the secret of the setup and can make false proofs, so the keys are for tests only.
+
 The goal of Anoma local is to make general, privacy-preserving, intent-centric applications possible.
 
 Anoma local proves resource machine transactions on the device of each user. Each party proves its own actions with Noir. A relayer, a solver or the party composes the actions into a balanced transaction and wraps its proof into one Groth16 proof. The immutable `AnomaVerifier` contract checks that proof, adds the commitments of the created resources to its commitment tree, records the nullifiers, and makes the forwarder calls that the resources carry.
