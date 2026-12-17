@@ -58,7 +58,7 @@ pub enum Error {
 /// The relays and the Blossom server of the pool, and the key of the announcements.
 pub struct NostrIntentPool {
     client: Client,
-    locator: String,
+    locator: PoolLocator,
     blossom_server: String,
     /// Downloads with one new key, which the Blossom server sees in each request of this pool.
     downloader: BlossomClient,
@@ -83,22 +83,27 @@ impl IntentPool for NostrIntentPool {
     }
 
     /// Stores the blob with a new key, then publishes a submission event of that key that names the blob. The secret key
-    /// is the withdrawal token.
+    /// is the withdrawal token. If no relay takes the event, it tries to delete the blob before it gives the error.
     async fn submit(&mut self, submission: &Submission) -> Result<Receipt<EventId>, Error> {
         let keys = Keys::generate();
         let blob_hash = submission.blob_hash();
+        let expiration = Timestamp::now() + self.lifetime;
+        let event = event::submission(&keys, blob_hash, submission.version, expiration)?;
+        let blob_hash = hex::encode(blob_hash);
         blossom::client(&self.blossom_server, keys.clone())
             .upload(&submission.to_blob(), BLOB_TYPE)
             .await
             .map_err(|reason| Error::Upload {
-                blob_hash: hex::encode(blob_hash),
+                blob_hash: blob_hash.clone(),
                 reason,
             })?;
-        let expiration = Timestamp::now() + self.lifetime;
-        let event = event::submission(&keys, blob_hash, submission.version, expiration)?;
-        self.publish(&event).await?;
+        if let Err(error) = self.publish(&event).await {
+            // The error drops the key, so no withdrawal can delete the blob later; the publish error is the one to give.
+            let _ = self.delete_blob(&keys, blob_hash).await;
+            return Err(error);
+        }
         Ok(Receipt {
-            pool: self.locator.clone(),
+            pool: self.locator.to_string(),
             id: event.id,
             expires_at: expiration.as_secs(),
             withdrawal_token: WithdrawalToken::from_bytes(keys.secret_key().to_secret_bytes()),
@@ -126,10 +131,13 @@ impl IntentPool for NostrIntentPool {
         Ok(submissions)
     }
 
-    /// Deletes the blob, then publishes a deletion request of the key of the token. It does nothing if the relays hold
-    /// no submission event of that key with the id of the receipt, or if they hold its deletion request already. On an
-    /// error, a later withdrawal tries again.
+    /// Deletes the blob, then publishes a deletion request of the key of the token. It does nothing with a receipt of
+    /// another pool, if the relays hold no submission event of that key with the id of the receipt, or if they hold its
+    /// deletion request already. After an error at either step, a later withdrawal does both steps.
     async fn withdraw(&mut self, receipt: &Receipt<EventId>) -> Result<(), Error> {
+        if receipt.pool.parse::<PoolLocator>().ok().as_ref() != Some(&self.locator) {
+            return Ok(());
+        }
         let Ok(secret_key) = SecretKey::from_slice(receipt.withdrawal_token.as_bytes()) else {
             return Ok(());
         };
@@ -144,11 +152,7 @@ impl IntentPool for NostrIntentPool {
         else {
             return Ok(());
         };
-        let blob_hash = hex::encode(blob_hash);
-        blossom::client(&self.blossom_server, keys.clone())
-            .delete(&blob_hash)
-            .await
-            .map_err(|reason| Error::Delete { blob_hash, reason })?;
+        self.delete_blob(&keys, hex::encode(blob_hash)).await?;
         self.publish(&event::deletion(&keys, receipt.id)?).await
     }
 
@@ -201,7 +205,7 @@ impl NostrIntentPool {
         };
         Ok(Self {
             client,
-            locator: locator.to_string(),
+            locator,
             downloader: blossom::client(&blossom_server, Keys::generate()),
             blossom_server,
             lifetime,
@@ -233,6 +237,20 @@ impl NostrIntentPool {
             .iter()
             .map(|event| event.created_at + Duration::from_secs(1))
             .fold(Timestamp::now(), Ord::max))
+    }
+
+    /// Deletes the blob of the key. A Blossom server can refuse a second deletion of a key, so a blob that the server
+    /// does not list for the key counts as deleted.
+    async fn delete_blob(&self, keys: &Keys, blob_hash: String) -> Result<(), Error> {
+        let blossom = blossom::client(&self.blossom_server, keys.clone());
+        let Err(reason) = blossom.delete(&blob_hash).await else {
+            return Ok(());
+        };
+        let listed = blossom.list(&keys.public_key().to_hex()).await;
+        if listed.is_ok_and(|blobs| blobs.iter().all(|blob| blob.sha256 != blob_hash)) {
+            return Ok(());
+        }
+        Err(Error::Delete { blob_hash, reason })
     }
 
     /// Sends the event to all relays, and fails if no relay accepts it.

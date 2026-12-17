@@ -39,7 +39,7 @@ pub trait IntentPool {
 - Guarantees:
   - `submit` gives a receipt whose `expires_at` is the time of the call plus `lifetime()`.
   - `submissions` gives each live submission once, with the blob that `submit` took, and no submission after its `expires_at` or after its withdrawal.
-  - `withdraw` with a receipt of another pool, or a second time, does nothing.
+  - `withdraw` with a receipt of another pool, or a second time, does nothing. After an error, a later `withdraw` with the same receipt completes the withdrawal.
   - No method needs a key of the identity of the creator, and two submissions of one creator share no key (FR-004).
 - Errors: `Transport` (relays or server), `NotAccepted` (no relay took the event), `Upload` and `Delete` (the Blossom server), each with the id or hash that failed and no secret. A blob that does not decode is not an error: `submissions` leaves it out.
 - Contract tests:

@@ -33,7 +33,7 @@ What a pool gives the creator when it takes a submission (D2).
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `pool` | the pool locator | For the Nostr pool: the relays and the Blossom server. |
+| `pool` | the pool locator | For the Nostr pool: the relays and the Blossom server. Two locators name the same pool if they have the same set of relays and the same Blossom server, with the URLs in their normal form. |
 | `id` | the id type of the pool | |
 | `expires_at` | Unix time in seconds | `submit` time plus the lifetime of the pool. |
 | `withdrawal_token` | `WithdrawalToken` | A secret of the creator. For the Nostr pool: the secret key of the event and of the requests for the blob. `Debug` redacts it, and it zeroizes on drop. |

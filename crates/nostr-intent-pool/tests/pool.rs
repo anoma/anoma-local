@@ -6,19 +6,23 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use anoma_integration_test::pool::{RELAY_EVENT_LIMIT, blossom, false_blossom, relay};
+use anoma_integration_test::pool::{
+    RELAY_EVENT_LIMIT, blossom, blossom_refusing_deletions, false_blossom, relay, relay_refusing,
+};
 use anoma_intent_pool::testing::{self, Pools, SuiteError, action};
 use anoma_intent_pool::{
     ANNOUNCEMENT_VERSION, IntentPool, Receipt, SUBMISSION_VERSION, Submission, WithdrawalToken,
 };
-use anoma_nostr_intent_pool::{ANNOUNCEMENT_KIND, Error, NostrIntentPool, SUBMISSION_KIND};
+use anoma_nostr_intent_pool::{
+    ANNOUNCEMENT_KIND, Error, NostrIntentPool, PoolLocator, SUBMISSION_KIND,
+};
 use anyhow::Context;
 use blossom_rs::{BlossomClient, Signer};
 use nostr::event::{Event, EventBuilder, EventId, FinalizeEvent, IntoEventBuilder, Kind, Tag};
 use nostr::filter::Filter;
 use nostr::key::{Keys, SecretKey};
 use nostr::nips::nip09::EventDeletionRequest;
-use nostr::types::Timestamp;
+use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
 use nostr_sdk::local_relay::LocalRelay;
 
@@ -350,6 +354,26 @@ async fn submit_signs_each_submission_with_the_key_of_its_token_and_tags_only_th
 }
 
 #[tokio::test]
+async fn submit_deletes_the_blob_if_no_relay_takes_the_submission_event() -> anyhow::Result<()> {
+    let (relay, _) = relay_refusing(SUBMISSION_KIND).await?;
+    let blossom = blossom().await?;
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+
+    let refused = party.submit(&submission).await;
+
+    assert!(
+        matches!(refused, Err(Error::NotAccepted { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        !blob_exists(&blossom, &submission).await?,
+        "the blob is deleted"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn withdraw_with_a_receipt_of_an_earlier_run_withdraws_from_all_pools_and_deletes_the_blob()
 -> anyhow::Result<()> {
     let relay = relay().await?;
@@ -380,6 +404,142 @@ async fn withdraw_with_a_receipt_of_an_earlier_run_withdraws_from_all_pools_and_
     assert!(
         !blob_exists(&blossom, &withdrawn_submission).await?,
         "the blob is deleted"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_with_a_receipt_of_a_pool_on_the_same_relay_and_another_blossom_server_does_nothing()
+-> anyhow::Result<()> {
+    let relay = relay().await?;
+    let (blossom, other_blossom) = (blossom().await?, blossom().await?);
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+
+    common::pool(&relay, &other_blossom)
+        .await?
+        .withdraw(&receipt)
+        .await?;
+
+    assert_eq!(listed(&party).await?, [receipt.id].into());
+    assert!(blob_exists(&blossom, &submission).await?, "the blob stays");
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_with_a_receipt_of_the_pool_in_another_spelling_drops_the_submission()
+-> anyhow::Result<()> {
+    let relay = relay().await?;
+    let blossom = blossom().await?;
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+    let spelling = PoolLocator {
+        relays: vec![RelayUrl::parse(&format!("{}/", relay.url().await))?],
+        blossom_server: format!("{blossom}/"),
+    };
+    assert_ne!(
+        receipt.pool,
+        spelling.to_string(),
+        "the receipt names the pool in another spelling"
+    );
+
+    NostrIntentPool::connect(&spelling.relays, spelling.blossom_server, common::LIFETIME)
+        .await?
+        .withdraw(&receipt)
+        .await?;
+
+    assert_eq!(listed(&party).await?, BTreeSet::new());
+    assert!(
+        !blob_exists(&blossom, &submission).await?,
+        "the blob is deleted"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_again_after_a_refused_blob_deletion_deletes_the_blob_and_publishes_the_deletion_request()
+-> anyhow::Result<()> {
+    let relay = relay().await?;
+    let (blossom, refusal) = blossom_refusing_deletions().await?;
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+    let refused = party.withdraw(&receipt).await;
+    assert!(matches!(refused, Err(Error::Delete { .. })), "{refused:?}");
+    assert!(
+        blob_exists(&blossom, &submission).await?,
+        "the refused withdrawal leaves the blob"
+    );
+    assert_eq!(
+        deletion_requests(&relay).await?,
+        0,
+        "the refused withdrawal publishes no deletion request"
+    );
+
+    refusal.end();
+    party.withdraw(&receipt).await?;
+
+    assert!(
+        !blob_exists(&blossom, &submission).await?,
+        "the blob is deleted"
+    );
+    assert_eq!(deletion_requests(&relay).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_again_after_a_refused_deletion_request_publishes_it() -> anyhow::Result<()> {
+    let (relay, refusal) = relay_refusing(Kind::EventDeletion).await?;
+    let blossom = blossom().await?;
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+    let refused = party.withdraw(&receipt).await;
+    assert!(
+        matches!(refused, Err(Error::NotAccepted { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        !blob_exists(&blossom, &submission).await?,
+        "the refused withdrawal deletes the blob"
+    );
+    assert_eq!(
+        deletion_requests(&relay).await?,
+        0,
+        "the relay holds no deletion request"
+    );
+
+    refusal.end();
+    party.withdraw(&receipt).await?;
+
+    assert_eq!(deletion_requests(&relay).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_again_after_a_refused_deletion_request_publishes_it_when_another_submission_shares_the_blob()
+-> anyhow::Result<()> {
+    let (relay, refusal) = relay_refusing(Kind::EventDeletion).await?;
+    let blossom = blossom().await?;
+    let mut party = common::pool(&relay, &blossom).await?;
+    let submission = Submission::new(vec![action(0)]);
+    let receipt = party.submit(&submission).await?;
+    let kept = party.submit(&submission).await?;
+    let refused = party.withdraw(&receipt).await;
+    assert!(
+        matches!(refused, Err(Error::NotAccepted { .. })),
+        "{refused:?}"
+    );
+
+    refusal.end();
+    party.withdraw(&receipt).await?;
+
+    assert_eq!(listed(&party).await?, [kept.id].into());
+    assert!(
+        blob_exists(&blossom, &submission).await?,
+        "the other submission keeps the blob"
     );
     Ok(())
 }
@@ -570,6 +730,15 @@ async fn client(relay: &LocalRelay) -> anyhow::Result<Client> {
     client.add_relay(relay.url().await).await?;
     client.connect().and_wait(Duration::from_secs(10)).await;
     Ok(client)
+}
+
+/// The number of deletion requests on the relay.
+async fn deletion_requests(relay: &LocalRelay) -> anyhow::Result<usize> {
+    Ok(client(relay)
+        .await?
+        .fetch_events(Filter::new().kind(Kind::EventDeletion))
+        .await?
+        .len())
 }
 
 async fn listed(pool: &NostrIntentPool) -> anyhow::Result<BTreeSet<EventId>> {
