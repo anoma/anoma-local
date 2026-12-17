@@ -28,3 +28,7 @@ anoma-token = { workspace = true }
 anyhow = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
+
+[[bench]]
+name = "matcher_times"
+harness = false

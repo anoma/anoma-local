@@ -57,6 +57,7 @@ anoma-solver announce [options]
 | `--no-open` | | reads open submissions; with this option it does not |
 | `--poll-interval <MILLISECONDS>` | | the poll interval of the alloy provider; used only when `--rpc-url` is not a WebSocket URL. Rounds follow the blocks of the settlement chain (D6). |
 | `--max-submission-bytes <N>`, `--max-submissions <N>` | | from the measurement of SC-008 (D12) |
+| `--matcher-time-limit <MILLISECONDS>` | | 10000 (10 s), from the measurement of the matcher (D15); at least 1. At the limit, the round fills the best choice that CP-SAT found, or no submission if it found none. |
 | `--json` | | text for people |
 
 Secrets come only from files that an option names, never from an argument or an environment variable value (FR-021 of spec 001). Each round writes one line: the counts of the `RoundReport` and the transaction hash. No line holds a payload, a key or a token.

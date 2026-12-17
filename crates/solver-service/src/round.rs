@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use alloy::primitives::{Address, TxHash};
 use anoma_arm::Fr;
@@ -58,6 +59,9 @@ pub struct RoundOptions {
     pub max_submission_bytes: usize,
     /// The most submissions that a round reads, after it drops the copies.
     pub max_submissions: usize,
+    /// The longest time that CP-SAT searches for the choice of a round. If the limit stops the search, the round fills
+    /// the best choice that CP-SAT found, or no submission if it found none.
+    pub matcher_time_limit: Duration,
 }
 
 /// What a round did. It holds no payload, no key and no token, so it is the log line of the round.
@@ -300,7 +304,9 @@ where
                 .map(|record| record.internal_identity.grumpkin_secret_keys())
                 .collect(),
             open_keys: self.options.open.then(GrumpkinSecretKeys::open),
-            matcher: CpSatMatcher,
+            matcher: CpSatMatcher {
+                time_limit: self.options.matcher_time_limit,
+            },
             surplus_owner: SurplusOwner {
                 owner_key_hash: external.owner_key_hash(),
                 nullifier_key_commitment: external.nullifier_key_commitment,

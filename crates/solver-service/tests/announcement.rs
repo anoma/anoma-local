@@ -16,6 +16,7 @@ use anoma_intent_pool::{
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
+use anoma_solver::cp_sat::TIME_LIMIT;
 use anoma_solver_service::round::{RoundOptions, SolverService};
 use anoma_solver_service::submitter::{MemorySubmitter, TransactionSubmitter};
 use anoma_wallet::chain::MemoryChainReader;
@@ -186,6 +187,7 @@ impl<S: WalletStore> Setup<S> {
             open: false,
             max_submission_bytes: usize::MAX,
             max_submissions: usize::MAX,
+            matcher_time_limit: TIME_LIMIT,
         };
         Self {
             service: SolverService::new(

@@ -54,7 +54,7 @@ async fn an_issuer_mints_tokens_of_one_kind_at_two_times_and_its_account_cannot_
     let solver_keys = GrumpkinSecretKeys::random();
     let mut solver = Solver {
         discovery: GrumpkinDiscovery,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         surplus_owner: SurplusOwner {
             owner_key_hash: sally.key_hash(),
             nullifier_key_commitment: sally.nullifier_key.commitment(),

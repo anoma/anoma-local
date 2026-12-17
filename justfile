@@ -266,7 +266,7 @@ circuits-check: circuits-fmt-check circuits-variants-check circuits-keys-check c
 
 # --- Crates ---
 
-# Install the OR-Tools C++ library for arm64 macOS or x86_64 Ubuntu 24.04, which the solver links
+# Install the OR-Tools C++ library that the solver links, for arm64 or x86_64 macOS, x86_64 Ubuntu 24.04 or aarch64 Linux (the AlmaLinux 8.10 archive)
 crates-tooling:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -276,9 +276,17 @@ crates-tooling:
             archive="or-tools_arm64_macOS-26.2_cpp_v{{ ortools_version }}.tar.gz"
             sha256="de0400a45939a66ee13cd8360c230e830fc5e03a6ed5a8a8b60f58a39e4a67bc"
             ;;
+        "Darwin x86_64")
+            archive="or-tools_x86_64_macOS-26.2_cpp_v{{ ortools_version }}.tar.gz"
+            sha256="d2d36482727520ccaff979eba16f53e6b2cabf40b6fd1126e4d3b34fad2fe851"
+            ;;
         "Linux x86_64")
             archive="or-tools_amd64_ubuntu-24.04_cpp_v{{ ortools_version }}.tar.gz"
             sha256="6f389320672cee00b78aacefb2bde33fef0bb988c3b2735573b9fffd1047fbda"
+            ;;
+        "Linux aarch64")
+            archive="or-tools_aarch64_AlmaLinux-8.10_cpp_v{{ ortools_version }}.tar.gz"
+            sha256="422320008143611479b05216f3fa4dce65ca9d1a4751a070ecbe3a2ef1ebea4b"
             ;;
         *)
             echo "no OR-Tools archive for $(uname -sm); install OR-Tools {{ ortools_version }} and set ORTOOLS_PREFIX" >&2
@@ -318,6 +326,10 @@ crates-execution-gas: circuits-keys
 # Print the time and the bytes for one solver to read and check 10, 100 and 1,000 submissions of a local pool as a Markdown table
 crates-submission-scan: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench submission_scan
+
+# Print the time of the CP-SAT matcher for rounds of 2 to 10,000 submissions, and the submissions that it chooses with time limits of 0.1 s to 60 s, as a Markdown table
+crates-matcher-times:
+    cargo bench -p anoma-solver --bench matcher_times
 
 # Run anvil on the given port with the contracts of the test wrap keys, write their deployment file, and print the RPC URL and the directory of the wrap keys
 local-chain deployment="deployment.json" port="8545": circuits-keys

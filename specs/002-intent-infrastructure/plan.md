@@ -40,7 +40,7 @@ The design in short (each decision is in [research.md](research.md)):
 
 **Constraints**: no change to the resource format, the circuits, the public inputs or the verifier (FR-023); each payload, submission and announcement has a version (FR-011); no secret in a log or an error (constitution X); no pool and no solver holds an administrator key (FR-022).
 
-**Scale/Scope**: any number of pools, solvers and submissions. Each solver limits what it reads with `--max-submission-bytes` and `--max-submissions` (D6). One settlement chain for each deployment (spec 001).
+**Scale/Scope**: any number of pools, solvers and submissions. Each solver limits what it reads with `--max-submission-bytes` and `--max-submissions` (D6), and how long CP-SAT searches for the choice of a round with `--matcher-time-limit` (D15). One settlement chain for each deployment (spec 001).
 
 ## Constitution Check
 

@@ -117,7 +117,7 @@ fn anoma_solver_exits_with_2_on_a_usage_error() -> anyhow::Result<()> {
     let keystore = files.path("gas.json").display().to_string();
     let password = files.path("gas.password").display().to_string();
     let issuer = "anoma:1:eip155:31337:0x0000000000000000000000000000000000000002";
-    let cases: [(&str, &[&str], &[&str]); 10] = [
+    let cases: [(&str, &[&str], &[&str]); 11] = [
         ("unknown option", &[], &["--unknown"]),
         ("no store secret file", &["--store-secret-file"], &[]),
         ("no pool", &["--pool"], &[]),
@@ -152,6 +152,11 @@ fn anoma_solver_exits_with_2_on_a_usage_error() -> anyhow::Result<()> {
             "minimum fee with no quantity",
             &[],
             &["--minimum-fee", &format!("intent:{issuer}")],
+        ),
+        (
+            "matcher time limit of 0",
+            &[],
+            &["--matcher-time-limit", "0"],
         ),
     ];
     for (name, drop, add) in cases {
