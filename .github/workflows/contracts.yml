@@ -2,7 +2,7 @@ name: Contracts
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   # The contract tests run `crates/belt-ffi`, which uses `crates/arm`, and the bindings check writes `crates/bindings`.
   pull_request:
     paths:
