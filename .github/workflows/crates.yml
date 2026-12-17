@@ -2,7 +2,7 @@ name: Crates
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   # The crates use the bindings and the sources of `contracts/`, and the compiled circuits of `circuits/`.
   pull_request:
     paths:
@@ -72,6 +72,9 @@ jobs:
 
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
+        # Only `next` saves the cache: a pull request reads it, and pull request caches would push it out of the size limit.
+        with:
+          save-if: ${{ github.ref == 'refs/heads/next' }}
 
       - name: Lint the crates
         run: just crates-lint
@@ -117,6 +120,9 @@ jobs:
 
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
+        # Only `next` saves the cache: a pull request reads it, and pull request caches would push it out of the size limit.
+        with:
+          save-if: ${{ github.ref == 'refs/heads/next' }}
 
       - name: Build the crates
         run: just crates-build
