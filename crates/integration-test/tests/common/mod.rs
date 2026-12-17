@@ -114,7 +114,7 @@ pub fn solver(surplus_owner: &Party) -> TestSolver {
     let secret_keys = GrumpkinSecretKeys::random();
     Solver {
         discovery: GrumpkinDiscovery,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         surplus_owner: SurplusOwner {
             owner_key_hash: surplus_owner.key_hash(),
             nullifier_key_commitment: surplus_owner.nullifier_key.commitment(),

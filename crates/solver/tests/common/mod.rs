@@ -41,7 +41,7 @@ pub fn solver(owner: &Party, owner_keys: &GrumpkinSecretKeys) -> anyhow::Result<
         secret_keys: GrumpkinSecretKeys::random(),
         earlier_keys: Vec::new(),
         open_keys: None,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         surplus_owner: SurplusOwner {
             owner_key_hash: owner.key_hash(),
             nullifier_key_commitment: owner.nullifier_key.commitment(),

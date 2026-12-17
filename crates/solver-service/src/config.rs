@@ -42,6 +42,9 @@ pub const MAX_SUBMISSION_BYTES: usize = 1 << 18;
 /// of a round (research D12).
 pub const MAX_SUBMISSIONS: usize = 1_000;
 
+/// The default of `--matcher-time-limit` in milliseconds: the time limit of `CpSatMatcher` (research D15).
+pub const MATCHER_TIME_LIMIT: u64 = anoma_solver::cp_sat::TIME_LIMIT.as_millis() as u64;
+
 /// The service of `anoma-solver run` and `anoma-solver announce`.
 pub type RpcSolverService = SolverService<
     SqlCipherStore,
@@ -153,6 +156,16 @@ pub struct RunOptions {
     /// The most submissions that a round reads.
     #[arg(long, value_name = "N", default_value_t = MAX_SUBMISSIONS)]
     pub max_submissions: usize,
+
+    /// The longest time that CP-SAT searches for the choice of a round. At the limit, the round fills the best choice
+    /// that CP-SAT found, or no submission if it found none.
+    #[arg(
+        long,
+        value_name = "MILLISECONDS",
+        default_value_t = MATCHER_TIME_LIMIT,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub matcher_time_limit: u64,
 
     /// The directory of the compiled circuits.
     #[arg(long, env = "ANOMA_CIRCUITS", value_name = "DIR")]
@@ -369,12 +382,7 @@ impl RunOptions {
                     .with_announcement_keys(nostr_keys.clone()),
             );
         }
-        let options = RoundOptions {
-            minimum_fees,
-            open: !self.no_open,
-            max_submission_bytes: self.max_submission_bytes,
-            max_submissions: self.max_submissions,
-        };
+        let options = self.round_options(minimum_fees);
         let wrapper = Groth16Wrapper {
             keys: WrapKeys::new(&self.wrap_keys),
         };
@@ -382,6 +390,17 @@ impl RunOptions {
             service: SolverService::new(wallet, identity, pools, wrapper, submitter, options),
             provider,
         })
+    }
+
+    /// The options of the rounds, with the minimum fees of `--minimum-fee` as kinds.
+    pub fn round_options(&self, minimum_fees: Vec<MinimumFee>) -> RoundOptions {
+        RoundOptions {
+            minimum_fees,
+            open: !self.no_open,
+            max_submission_bytes: self.max_submission_bytes,
+            max_submissions: self.max_submissions,
+            matcher_time_limit: Duration::from_millis(self.matcher_time_limit),
+        }
     }
 
     /// The key of the gas address, from the keystore or from the private key file.

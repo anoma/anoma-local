@@ -8,6 +8,7 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use alloy::primitives::Bytes;
 use anoma_arm::Fr;
@@ -17,6 +18,7 @@ use anoma_intent_pool::{IntentPool, MemoryIntentPool, MinimumFee, Submission, Su
 use anoma_prover::circuit_prover::{
     CircuitError, CircuitInputs, CircuitProver, Proof, Target, VerificationKey,
 };
+use anoma_solver::cp_sat::TIME_LIMIT;
 use anoma_solver_service::round::{NotSent, RoundOptions, SolverService};
 use anoma_solver_service::submitter::{MemorySubmitter, Revert};
 use anoma_wallet::chain::{ExecutedAction, MemoryChainReader};
@@ -41,7 +43,7 @@ async fn round_reads_no_blob_above_the_largest_size_and_no_more_than_the_largest
         .min()
         .context("the swap has two submissions")?;
 
-    let mut setup = Setup::new(&keys, 1, smallest - 1, NO_LIMIT).await?;
+    let mut setup = Setup::new(&keys, 1, smallest - 1, NO_LIMIT, TIME_LIMIT).await?;
     setup.submit(0, &[&swap.alice, &swap.bob]).await?;
     let report = setup.service.round().await?;
     assert_eq!(
@@ -54,7 +56,7 @@ async fn round_reads_no_blob_above_the_largest_size_and_no_more_than_the_largest
         "the round checks no blob above the largest size"
     );
 
-    let mut setup = Setup::new(&keys, 1, NO_LIMIT, 1).await?;
+    let mut setup = Setup::new(&keys, 1, NO_LIMIT, 1, TIME_LIMIT).await?;
     setup.submit(0, &[&swap.alice, &swap.bob]).await?;
     let report = setup.service.round().await?;
     assert_eq!(
@@ -65,11 +67,35 @@ async fn round_reads_no_blob_above_the_largest_size_and_no_more_than_the_largest
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn round_fills_no_submission_and_gives_no_error_if_the_matcher_time_limit_stops_cp_sat_before_a_choice()
+-> anyhow::Result<()> {
+    let keys = Keys::new()?;
+    let swap = Swap::new(&keys.public)?;
+    let mut setup = Setup::new(&keys, 1, NO_LIMIT, NO_LIMIT, Duration::ZERO).await?;
+    setup.submit(0, &[&swap.alice, &swap.bob]).await?;
+
+    let report = setup.service.round().await?;
+
+    assert!(report.solved);
+    assert_eq!(
+        (report.read, report.filled, report.sent),
+        (2, 0, None),
+        "the submissions of Alice and Bob balance together: with the default time limit, the round fills them (round_fills_each_blob_hash_of_the_pools_once_and_verifies_each_submission_one_time)"
+    );
+    assert!(
+        report.skipped.is_empty(),
+        "the round checks both submissions and skips neither: {:?}",
+        report.skipped
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn round_fills_each_blob_hash_of_the_pools_once_and_verifies_each_submission_one_time()
 -> anyhow::Result<()> {
     let keys = Keys::new()?;
     let swap = Swap::new(&keys.public)?;
-    let mut setup = Setup::new(&keys, 3, NO_LIMIT, NO_LIMIT).await?;
+    let mut setup = Setup::new(&keys, 3, NO_LIMIT, NO_LIMIT, TIME_LIMIT).await?;
     setup.pools[2].fails.store(true, Ordering::SeqCst);
     let mut reports = Vec::new();
 
@@ -137,7 +163,7 @@ async fn round_fills_each_blob_hash_of_the_pools_once_and_verifies_each_submissi
 async fn round_sends_nothing_if_a_nullifier_is_on_chain_at_the_second_scan() -> anyhow::Result<()> {
     let keys = Keys::new()?;
     let swap = Swap::new(&keys.public)?;
-    let mut setup = Setup::new(&keys, 1, NO_LIMIT, NO_LIMIT).await?;
+    let mut setup = Setup::new(&keys, 1, NO_LIMIT, NO_LIMIT, TIME_LIMIT).await?;
     setup.submit(0, &[&swap.alice, &swap.bob]).await?;
     let nullifier = swap.alice.actions[0]
         .action
@@ -171,7 +197,7 @@ async fn round_sends_nothing_if_a_nullifier_is_on_chain_at_the_second_scan() -> 
 async fn round_sends_nothing_if_the_estimate_reverts() -> anyhow::Result<()> {
     let keys = Keys::new()?;
     let swap = Swap::new(&keys.public)?;
-    let mut setup = Setup::new(&keys, 1, NO_LIMIT, NO_LIMIT).await?;
+    let mut setup = Setup::new(&keys, 1, NO_LIMIT, NO_LIMIT, TIME_LIMIT).await?;
     setup.submit(0, &[&swap.alice, &swap.bob]).await?;
     let revert = Revert::Other(Bytes::from_static(b"the test reverts"));
     setup.submitter.set_revert(Some(revert.clone()));
@@ -189,7 +215,7 @@ async fn round_uses_no_nullifier_in_flight_until_its_transaction_is_in_a_block_o
 -> anyhow::Result<()> {
     let keys = Keys::new()?;
     let swap = Swap::new(&keys.public)?;
-    let mut setup = Setup::new(&keys, 1, NO_LIMIT, NO_LIMIT).await?;
+    let mut setup = Setup::new(&keys, 1, NO_LIMIT, NO_LIMIT, TIME_LIMIT).await?;
     setup.submit(0, &[&swap.alice, &swap.bob]).await?;
     setup.submitter.hold(true);
 
@@ -305,6 +331,7 @@ impl Setup {
         pools: usize,
         max_submission_bytes: usize,
         max_submissions: usize,
+        matcher_time_limit: Duration,
     ) -> anyhow::Result<Self> {
         let prover = Arc::new(CountingProver::default());
         let chain = MemoryChainReader::new(DEPLOYMENT.verifier.chain_id);
@@ -335,6 +362,7 @@ impl Setup {
             open: false,
             max_submission_bytes,
             max_submissions,
+            matcher_time_limit,
         };
         Ok(Self {
             service: SolverService::new(

@@ -2,6 +2,7 @@ use anoma_arm::Fr;
 use anoma_solver::cp_sat::{CpSatMatcher, MAX_SUM};
 use anoma_solver::matching::{KindRef, Matcher, Order};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 fn kind(label: u64) -> KindRef {
     KindRef {
@@ -32,7 +33,7 @@ fn alone(orders: &[Order]) -> Vec<Vec<Order>> {
 fn choose_fills_two_orders_that_give_at_least_what_the_other_wants() -> anyhow::Result<()> {
     let orders = [order(APPLE, 4, BANANA, 4), order(BANANA, 7, APPLE, 3)];
 
-    let matching = CpSatMatcher.choose(&alone(&orders))?;
+    let matching = CpSatMatcher::default().choose(&alone(&orders))?;
 
     assert_eq!(matching.chosen, [0, 1]);
     assert_eq!(
@@ -50,7 +51,7 @@ fn choose_fills_a_ring_of_three_orders_of_which_no_two_balance() -> anyhow::Resu
         order(CHERRY, 2, APPLE, 2),
     ];
 
-    let matching = CpSatMatcher.choose(&alone(&orders))?;
+    let matching = CpSatMatcher::default().choose(&alone(&orders))?;
 
     assert_eq!(matching.chosen, [0, 1, 2]);
     assert_eq!(
@@ -69,14 +70,17 @@ fn choose_leaves_an_order_whose_wanted_quantity_no_other_order_gives() -> anyhow
         order(CHERRY, 5, APPLE, 10),
     ];
 
-    assert_eq!(CpSatMatcher.choose(&alone(&orders))?.chosen, [0, 1]);
+    assert_eq!(
+        CpSatMatcher::default().choose(&alone(&orders))?.chosen,
+        [0, 1]
+    );
     Ok(())
 }
 
 #[test]
 fn choose_fills_no_order_of_a_single_party() -> anyhow::Result<()> {
     assert_eq!(
-        CpSatMatcher.choose(&alone(&[order(APPLE, 4, BANANA, 4)]))?,
+        CpSatMatcher::default().choose(&alone(&[order(APPLE, 4, BANANA, 4)]))?,
         Default::default()
     );
     Ok(())
@@ -90,7 +94,10 @@ fn choose_fills_orders_whose_quantities_of_a_kind_sum_to_the_max_sum() -> anyhow
         order(BANANA, max, APPLE, max),
     ];
 
-    assert_eq!(CpSatMatcher.choose(&alone(&orders))?.chosen, [0, 1]);
+    assert_eq!(
+        CpSatMatcher::default().choose(&alone(&orders))?.chosen,
+        [0, 1]
+    );
     Ok(())
 }
 
@@ -109,7 +116,10 @@ fn choose_leaves_out_the_order_that_raises_a_sum_of_a_kind_above_the_max_sum() -
         "the premise is that the apples of orders 0 and 3 sum above the max sum, and orders 2 and 3 balance alone"
     );
 
-    assert_eq!(CpSatMatcher.choose(&alone(&orders))?.chosen, [0, 1]);
+    assert_eq!(
+        CpSatMatcher::default().choose(&alone(&orders))?.chosen,
+        [0, 1]
+    );
     Ok(())
 }
 
@@ -122,7 +132,10 @@ fn choose_leaves_out_an_order_with_a_quantity_above_the_largest_integer_of_cp_sa
         order(APPLE, u128::MAX, BANANA, 1),
     ];
 
-    assert_eq!(CpSatMatcher.choose(&alone(&orders))?.chosen, [0, 1]);
+    assert_eq!(
+        CpSatMatcher::default().choose(&alone(&orders))?.chosen,
+        [0, 1]
+    );
     Ok(())
 }
 
@@ -131,14 +144,16 @@ fn choose_fills_the_orders_of_a_submission_together_or_not_at_all() -> anyhow::R
     let intent = order(APPLE, 4, BANANA, 3);
     let other = order(BANANA, 3, APPLE, 4);
     assert_eq!(
-        CpSatMatcher.choose(&alone(&[intent, other]))?.chosen,
+        CpSatMatcher::default()
+            .choose(&alone(&[intent, other]))?
+            .chosen,
         [0, 1],
         "the premise is that the intent and the other order balance together"
     );
     let submissions = [vec![intent, order(APPLE, 1, CHERRY, 5)], vec![other]];
 
     assert_eq!(
-        CpSatMatcher.choose(&submissions)?,
+        CpSatMatcher::default().choose(&submissions)?,
         Default::default(),
         "no order gives the cherries that the second order of the first submission wants"
     );
@@ -153,7 +168,7 @@ fn choose_counts_each_order_of_a_filled_submission_in_the_surplus() -> anyhow::R
         vec![order(BANANA, 3, APPLE, 4)],
     ];
 
-    let matching = CpSatMatcher.choose(&submissions)?;
+    let matching = CpSatMatcher::default().choose(&submissions)?;
 
     assert_eq!(matching.chosen, [0, 1]);
     assert_eq!(matching.surplus, BTreeMap::from([(kind(APPLE), fee)]));
@@ -167,12 +182,34 @@ fn choose_leaves_out_a_submission_whose_orders_raise_a_sum_of_a_kind_above_the_m
     let intent = order(APPLE, max, BANANA, max);
     let other = order(BANANA, max, APPLE, max);
     assert_eq!(
-        CpSatMatcher.choose(&alone(&[intent, other]))?.chosen,
+        CpSatMatcher::default()
+            .choose(&alone(&[intent, other]))?
+            .chosen,
         [0, 1],
         "the premise is that the intent and the other order balance together at the max sum"
     );
     let submissions = [vec![intent, order(APPLE, 1, APPLE, 0)], vec![other]];
 
-    assert_eq!(CpSatMatcher.choose(&submissions)?, Default::default());
+    assert_eq!(
+        CpSatMatcher::default().choose(&submissions)?,
+        Default::default()
+    );
+    Ok(())
+}
+
+#[test]
+fn choose_chooses_no_submission_and_gives_no_error_if_the_time_limit_stops_cp_sat_before_a_choice()
+-> anyhow::Result<()> {
+    let orders = [order(APPLE, 4, BANANA, 4), order(BANANA, 7, APPLE, 3)];
+    assert_eq!(
+        CpSatMatcher::default().choose(&alone(&orders))?.chosen,
+        [0, 1],
+        "the premise is that the two orders balance together"
+    );
+    let matcher = CpSatMatcher {
+        time_limit: Duration::ZERO,
+    };
+
+    assert_eq!(matcher.choose(&alone(&orders))?, Default::default());
     Ok(())
 }

@@ -75,7 +75,7 @@ async fn a_wallet_settles_eight_intents_and_a_transfer_in_any_order() -> anyhow:
     let solver_keys = GrumpkinSecretKeys::random();
     let solver = Solver {
         discovery: GrumpkinDiscovery,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         surplus_owner: SurplusOwner {
             owner_key_hash: sally.key_hash(),
             nullifier_key_commitment: sally.nullifier_key.commitment(),

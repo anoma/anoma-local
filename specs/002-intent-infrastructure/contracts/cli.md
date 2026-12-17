@@ -63,6 +63,7 @@ anoma-solver announce [options]
 | `--poll-interval <MILLISECONDS>` | | the poll interval of the alloy provider; used only when `--rpc-url` is not a WebSocket URL. Rounds follow the blocks of the settlement chain (D6). |
 | `--max-submission-bytes <N>` | | 262,144 (256 KiB, D12). A round downloads each blob, and does not check a blob above this size. |
 | `--max-submissions <N>` | | 1,000 (D12) |
+| `--matcher-time-limit <MILLISECONDS>` | | 10,000 (10 s), from the measurement of the matcher (D15); at least 1. At the limit, the round fills the best choice that CP-SAT found, or no submission if it found none. |
 | `--circuits <DIR>` | `ANOMA_CIRCUITS` | none; required: the compiled circuits |
 | `--wrap-keys <DIR>` | `ANOMA_WRAP_KEYS` | none; required: the keys of the Groth16 wrapper of the root circuit of the deployment, for example `target/tmp/wrap-keys/<key hash>`, which `just local-chain` prints |
 | `--json` | | text for people |

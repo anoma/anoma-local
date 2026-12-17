@@ -13,6 +13,7 @@ use anoma_integration_test::chain::Chain;
 use anoma_integration_test::{fixtures, pool};
 use anoma_intent_pool::{MemoryIntentPool, MinimumFee};
 use anoma_nostr_intent_pool::NostrIntentPool;
+use anoma_solver::cp_sat::TIME_LIMIT;
 use anoma_solver_service::config::{MAX_SUBMISSION_BYTES, MAX_SUBMISSIONS};
 use anoma_solver_service::round::{RoundOptions, RoundReport, SolverService};
 use anoma_solver_service::submitter::AlloySubmitter;
@@ -107,6 +108,7 @@ pub async fn service_on(
         open,
         max_submission_bytes: MAX_SUBMISSION_BYTES,
         max_submissions: MAX_SUBMISSIONS,
+        matcher_time_limit: TIME_LIMIT,
     };
     Ok(SolverService::new(
         wallet,

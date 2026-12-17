@@ -221,10 +221,9 @@ description: "Task list of the feature Identity and Keys"
 - [X] T075 [P] Write a test in `crates/wallet/tests/secrets.rs` that formats each `Error` variant and each secret type with `Display` and `Debug` and finds no byte of the test secrets in the output (FR-021).
 - [X] T076 [P] Update `README.md`: the layout and components tables with `anoma-wallet` and `anoma-wallet-cli`, and the use of the command-line wallet.
 - [X] T077 [P] Update the Project Structure in `specs/001-identity-and-keys/plan.md` with the files that the tasks added: `crates/wallet/src/error.rs`, `crates/wallet/src/scan.rs`, `crates/wallet/src/testing.rs` and `crates/bindings/src/deployments.rs`.
-- [ ] T078 Run the checks and the walk-through of `specs/001-identity-and-keys/quickstart.md`: `just all-check`, `just crates-test-slow -p anoma-integration-test`, and the manual walk-through on anvil.
+- [X] T078 Run the checks and the walk-through of `specs/001-identity-and-keys/quickstart.md`: `just all-check`, `just crates-test-slow -p anoma-integration-test`, and the manual walk-through on anvil.
   - Walk-through on the commands `local_chain` and `local_pool` of `crates/integration-test`, with the solver service: Bob mints 10 tokens of his issuer identity, then sends 5 to Alice with a fee of 1; Alice's `scan` finds 5; `fee-policy set`, `rotate 0 --reason theft` sends one move, and `key-event submit` creates and rotates Alice's account; `resolve` gives sequence 1; after the round of the solver, Alice's `scan` finds 4 under the new keys. `restore` of Alice's phrase finds identity 0 at sequence 1 with the 4 tokens, and `restore --issuer` finds the identifier that `issuer new` showed.
-  - `just crates-test-slow -p anoma-integration-test` passes (the recipe runs the slow tests of the whole workspace). `just all-check` passes up to `indexer-check`, which needs pnpm 9.15.9 and the packages of `indexer/pnpm-lock.yaml`: neither is on this machine.
-  - Left: `indexer-check`.
+  - `just crates-test-slow -p anoma-integration-test` passes (the recipe runs the slow tests of the whole workspace). `just all-check` passes, with pnpm 9.15.9 and the packages of `indexer/pnpm-lock.yaml`.
 
 ---
 

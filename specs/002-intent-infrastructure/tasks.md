@@ -213,6 +213,7 @@ description: "Task list of the feature Intent Infrastructure"
 - [X] T059 [P] Update `README.md`: the crate `crates/solver-service` in the layout table, `TransactionSubmitter` and the changed `IntentPool` in the components table, and how to run `anoma-solver` with a local relay and Blossom server.
 - [X] T060 [P] Check SC-010: `git diff --exit-code next -- contracts/src circuits` shows no change, and record the result in the pull request.
 - [X] T061 Run the manual walk-through of `specs/002-intent-infrastructure/quickstart.md` on anvil, and fix each step whose output differs from the expected output there.
+- [X] T062 Give `CpSatMatcher` in `crates/solver/src/cp_sat.rs` a time limit, and `anoma-solver` the option `--matcher-time-limit` (D15). At the limit, the round fills the best choice that CP-SAT found, or no submission if it found none, and gives no error. Write the benchmark `crates/solver/benches/matcher_times.rs` (`just crates-matcher-times`), run it on the reference device, and set the default from its table in D15.
 
 ---
 

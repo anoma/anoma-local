@@ -236,7 +236,7 @@ fn solver() -> Solver<GrumpkinDiscovery, CpSatMatcher> {
     let solver_keys = GrumpkinSecretKeys::random();
     Solver {
         discovery: GrumpkinDiscovery,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         surplus_owner: SurplusOwner {
             owner_key_hash: sally.key_hash(),
             nullifier_key_commitment: sally.nullifier_key.commitment(),

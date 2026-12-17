@@ -105,7 +105,7 @@ The solver accepts the intent only if the delta of its actions is the offer, plu
 2. It scans the wallet of its identity (D7), which reads the new events of the verifier and gives the nullifier set and the latest commitment tree root (001 D9).
 3. It finds the payloads for its keys and for the open keys (D5), checks each payload against its actions, and verifies the proofs. It keeps the result of each proof, so it verifies each proof one time, also across rounds.
 4. It skips each submission with a nullifier in the nullifier set or in a transaction that it sent and that is not in a block, and each submission whose fee is below its minimum fee for that type of submission and kind (FR-013, FR-028).
-5. The matcher chooses the submissions, and the solver proves the fills, its surplus and its fees, and the step, root and wrap proofs (`anoma_prover::transaction::prove` with the `Groth16Wrapper`).
+5. The matcher chooses the submissions in at most the time limit of D15, and the solver proves the fills, its surplus and its fees, and the step, root and wrap proofs (`anoma_prover::transaction::prove` with the `Groth16Wrapper`).
 6. It scans again, and it estimates the gas of the transaction. If a nullifier is now spent or the estimate reverts, it sends nothing in this round (FR-014).
 7. It sends the transaction from its gas address, and keeps its nullifiers as in flight until the receipt comes or the transaction leaves the mempool.
 
@@ -310,3 +310,64 @@ The defaults of the solver service (`crates/solver-service/src/config.rs`):
 **Costs**: The end-to-end tests of User Stories 1 to 5 wait for the second part.
 
 **Alternatives considered**: **A solver identity without the library of spec 001**: rejected by the user (D7).
+
+## D15: The time limit of the matcher
+
+**Decision**: `CpSatMatcher` gives CP-SAT the parameter `max_time_in_seconds` from its field `time_limit`, and `anoma-solver` sets it with `--matcher-time-limit <MILLISECONDS>`. The default is 10 s (`TIME_LIMIT` in `crates/solver/src/cp_sat.rs`). When the limit stops the search, CP-SAT gives the status FEASIBLE with the best choice that it found, and the round fills that choice. If CP-SAT found no choice, it gives the status UNKNOWN, and the round fills no submission. A time-out is not an error of the round. A round that fills no submission keeps its inputs, so the next round solves again only after a new submission or a new nullifier (D6).
+
+**Measurement** on the reference device of 001 D13 (18 cores, as `sysctl hw.ncpu` gives), 2026-12-17, with OR-Tools 9.15.6755: `just crates-matcher-times` (`crates/solver/benches/matcher_times.rs`). The benchmark needs no prover. It gives the matcher the orders that the solver makes of its submissions: each submission is an intent and its fee. CP-SAT uses all cores, because the matcher keeps the default `num_workers` of 0. The time is that of `CpSatMatcher::choose`, with the build of the model. For each type and number of submissions, the benchmark makes 5 rounds from fixed seeds. The numbers of submissions are those of D12: 2 and 8 of `execution_gas`, and 10, 100 and 1,000 of `submission_scan`, where 1,000 is the default of `--max-submissions`. The benchmark adds 10,000 for a solver that raises `--max-submissions`. Each intent gives a quantity from 1 to 10^9. The three types of round:
+
+- Two kinds: half of the intents give apples for bananas, and half give bananas for apples, as in `execution_gas`. Each intent wants 90 % to 100 % of what it gives, and pays a fee of 1 to 1,000 of the kind that it gives.
+- Eight kinds: each intent gives one of eight kinds for another of them, at 90 % to 100 % of the price of the two kinds, with the same fees.
+- Exact: as two kinds, but each intent wants exactly what it gives, and pays a fee of 1. The filled apples and bananas must then sum to almost the same quantity, which is a subset-sum problem. A party that holds the tokens can put such submissions in a pool to make the choice hard.
+
+The times are with the limit of 60 s. A time at 60 s shows that CP-SAT did not prove its choice optimal in that round. "Chosen" is the sum of the chosen submissions of the 5 rounds with each limit.
+
+| Round | Submissions | Time, median | Time, largest | Chosen, 0.1 s | Chosen, 1 s | Chosen, 10 s | Chosen, 60 s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Two kinds | 2 | 0.002 s | 0.002 s | 0 | 0 | 0 | 0 |
+| Two kinds | 8 | 0.002 s | 0.002 s | 34 | 34 | 34 | 34 |
+| Two kinds | 10 | 0.002 s | 0.002 s | 39 | 39 | 39 | 39 |
+| Two kinds | 100 | 0.004 s | 0.004 s | 495 | 495 | 495 | 495 |
+| Two kinds | 1000 | 0.149 s | 0.158 s | 0 | 5000 | 5000 | 5000 |
+| Two kinds | 10000 | 5.004 s | 5.182 s | 0 | 0 | 50000 | 50000 |
+| Eight kinds | 2 | 0.002 s | 0.002 s | 0 | 0 | 0 | 0 |
+| Eight kinds | 8 | 0.002 s | 0.002 s | 0 | 0 | 0 | 0 |
+| Eight kinds | 10 | 0.002 s | 0.002 s | 3 | 3 | 3 | 3 |
+| Eight kinds | 100 | 0.036 s | 0.037 s | 387 | 387 | 387 | 387 |
+| Eight kinds | 1000 | 0.045 s | 0.054 s | 4336 | 4336 | 4336 | 4336 |
+| Eight kinds | 10000 | 2.075 s | 3.685 s | 0 | 43811 | 43814 | 43814 |
+| Exact | 2 | 0.002 s | 0.002 s | 0 | 0 | 0 | 0 |
+| Exact | 8 | 0.002 s | 0.002 s | 0 | 0 | 0 | 0 |
+| Exact | 10 | 0.002 s | 0.002 s | 0 | 0 | 0 | 0 |
+| Exact | 100 | 36.842 s | 60.071 s | 0 | 460 | 468 | 472 |
+| Exact | 1000 | 0.516 s | 2.042 s | 0 | 4958 | 4964 | 4964 |
+| Exact | 10000 | 0.936 s | 5.065 s | 0 | 49922 | 49930 | 49930 |
+
+A first run with one round for each type and number of submissions gave the same order of times: at most 0.160 s for 1,000 submissions of two or eight kinds, 4.957 s for 10,000 submissions of two kinds, and 15.696 s for an exact round of 100 submissions.
+
+The results:
+
+- A round of two or eight kinds with at most 1,000 submissions takes at most 0.158 s. With 10,000 submissions it takes at most 5.182 s.
+- The exact rounds of 100 submissions are the hardest: their median is 36.842 s, and CP-SAT did not prove one of them optimal in 60 s. With a limit of 10 s, the 5 rounds choose 468 submissions, and with 60 s they choose 472. The exact rounds of 1,000 and 10,000 submissions end sooner: at most 5.065 s.
+- A limit of 0.1 s chooses no submission in each round of 1,000 or more submissions, and in the exact rounds of 100: CP-SAT stops before it finds a choice.
+
+**Rationale**:
+
+- The pools are open, so a party can put in a round that CP-SAT cannot solve in a useful time. The service runs one round at a time (D6), and CP-SAT blocks its thread. With no limit, such a round stops all rounds, the announcements (D8) and the update of the transactions in flight, until CP-SAT ends.
+- 10 s is about 60 times the largest time of a round of two or eight kinds at the default `--max-submissions`, so a normal round on a slower device ends before the limit. It is also about 2 times the largest time of a round of 10,000 submissions.
+- 10 s is less than the check of 1,000 submissions for the keys of the solver (about 26 s, D12), so in the worst case the limit adds less time to a round than the check does.
+- At the limit, the best choice that CP-SAT found is a valid choice: each kind balances. In the exact rounds of 100 submissions, the limit of 10 s gives 468 of the 472 chosen submissions of the limit of 60 s.
+
+**Costs**:
+
+- A round that stops at the limit can fill fewer submissions than the optimal choice. The submissions that it leaves out stay in the pool, but the next round with the same inputs does not solve again (D6).
+- The time of CP-SAT depends on the device and on its number of cores. A limit below the time to the first choice fills no submission, as the column of 0.1 s shows. An operator with a slower device or a larger `--max-submissions` sets a longer limit.
+- With a limit in wall time, CP-SAT can choose differently on two runs of the same round.
+
+**Alternatives considered**:
+
+- **No limit**: rejected. A party can block the solver with one hard round, as the exact rounds show.
+- **`max_deterministic_time`**: rejected. It gives the same choice on each run, but its unit is only correlated with seconds (the comment of the parameter in `sat_parameters.proto`), so an operator cannot set a bound in wall time with it.
+- **A time-out of the round in the service**: rejected. CP-SAT runs in a blocking call that a time-out of tokio does not stop, and the round would lose the best choice that CP-SAT found.
+- **An error of the round at the limit**: rejected. The round then fills nothing also when CP-SAT has a valid choice, and the log shows an error for a round that worked as configured.

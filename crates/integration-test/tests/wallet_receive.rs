@@ -54,7 +54,7 @@ async fn a_wallet_receives_tokens_at_an_identifier_string_with_the_inception() -
     let solver_keys = GrumpkinSecretKeys::random();
     let solver = Solver {
         discovery: GrumpkinDiscovery,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         surplus_owner: SurplusOwner {
             owner_key_hash: sally.key_hash(),
             nullifier_key_commitment: sally.nullifier_key.commitment(),

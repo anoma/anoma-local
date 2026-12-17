@@ -200,7 +200,7 @@ fn new_solver(issuer: &Party, owner: &Party) -> anyhow::Result<BenchSolver> {
         secret_keys: keys,
         earlier_keys: Vec::new(),
         open_keys: None,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees: vec![MinimumFee {
             submission_type: SubmissionType::Intent,
