@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::fs;
+use std::fs::{self, File};
 use std::sync::OnceLock;
 
 use anoma_groth16_wrap::{
@@ -32,23 +32,47 @@ fn wrap() -> anyhow::Result<&'static Wrap> {
         .map_err(|error| anyhow!("{error}"))
 }
 
+/// Makes the setup and the wrap once for each test run. Nextest runs each test in its own process, so the processes of
+/// one run share them in a folder under a lock; `cargo test` runs the tests in one process, which makes them.
 fn make_wrap() -> anyhow::Result<Wrap> {
-    let directory = common::keys_directory("keys-of-one-input");
-    if directory.exists() {
-        fs::remove_dir_all(&directory)
-            .with_context(|| format!("remove the old keys in {}", directory.display()))?;
+    let run = std::env::var("NEXTEST_RUN_ID")
+        .unwrap_or_else(|_| format!("process {}", std::process::id()));
+    let directory = common::keys_directory("one-input");
+    let lock_path = directory.with_extension("lock");
+    let lock = File::create(&lock_path)
+        .with_context(|| format!("create the lock file {}", lock_path.display()))?;
+    lock.lock().context("lock the folder of the wrap")?;
+    let keys_directory = directory.join("keys");
+    let run_file = directory.join("run");
+    if fs::read_to_string(&run_file).ok().as_deref() != Some(run.as_str()) {
+        if directory.exists() {
+            fs::remove_dir_all(&directory)
+                .with_context(|| format!("remove the old wrap in {}", directory.display()))?;
+        }
+        fs::create_dir_all(&directory)?;
+        let keys = single_party_setup(&common::fixture("vk")?, &keys_directory)
+            .context("set up the keys")?;
+        let proof = prove(
+            &keys,
+            &common::fixture("proof")?,
+            &public_inputs(&common::fixture("public_inputs")?)?,
+        )
+        .context("wrap the fixture proof")?;
+        fs::write(directory.join("proof"), &proof.bytes)?;
+        fs::write(
+            directory.join("public_inputs"),
+            proof.public_inputs.as_flattened(),
+        )?;
+        fs::write(&run_file, &run)?;
     }
-    let keys =
-        single_party_setup(&common::fixture("vk")?, &directory).context("set up the keys")?;
-    let inner_proof = common::fixture("proof")?;
-    let inner_public_inputs = public_inputs(&common::fixture("public_inputs")?)?;
-    let proof =
-        prove(&keys, &inner_proof, &inner_public_inputs).context("wrap the fixture proof")?;
     Ok(Wrap {
-        keys,
-        inner_proof,
-        inner_public_inputs,
-        proof,
+        keys: WrapKeys::new(keys_directory),
+        inner_proof: common::fixture("proof")?,
+        inner_public_inputs: public_inputs(&common::fixture("public_inputs")?)?,
+        proof: Groth16Proof {
+            bytes: fs::read(directory.join("proof"))?,
+            public_inputs: public_inputs(&fs::read(directory.join("public_inputs"))?)?,
+        },
     })
 }
 
