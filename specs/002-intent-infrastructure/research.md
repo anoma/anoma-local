@@ -103,13 +103,13 @@ The solver accepts the intent only if the delta of its actions is the offer, plu
 
 1. It reads the submissions of each of its pools, and keeps one of each blob hash.
 2. It scans the wallet of its identity (D7), which reads the new events of the verifier and gives the nullifier set and the latest commitment tree root (001 D9).
-3. It finds the payloads for its keys and for the open keys (D5), checks each payload against its actions, and verifies the proofs. It keeps the result for each blob hash, so it verifies each submission one time.
+3. It finds the payloads for its keys and for the open keys (D5), checks each payload against its actions, and verifies the proofs. It keeps the result of each proof, so it verifies each proof one time, also across rounds.
 4. It skips each submission with a nullifier in the nullifier set or in a transaction that it sent and that is not in a block, and each submission whose fee is below its minimum fee for that type of submission and kind (FR-013, FR-028).
 5. The matcher chooses the submissions in at most the time limit of D15, and the solver proves the fills, its surplus and its fees, and the step, root and wrap proofs (`anoma_prover::transaction::prove` with the `Groth16Wrapper`).
 6. It scans again, and it estimates the gas of the transaction. If a nullifier is now spent or the estimate reverts, it sends nothing in this round (FR-014).
 7. It sends the transaction from its gas address, and keeps its nullifiers as in flight until the receipt comes or the transaction leaves the mempool.
 
-A round starts when the previous round has ended and the settlement chain has a new block, because only a new block can spend a nullifier or add a root. The service learns of new blocks with a subscription to new heads when `--rpc-url` is a WebSocket URL, and else with the polling block watcher of alloy, whose poll interval `--poll-interval` can change. The settlement chain can be a chain with shorter blocks and lower fees than Ethereum mainnet, so no block time is fixed in the service. A round that finds no new submission and no new nullifier proves nothing. `--max-submission-bytes` and `--max-submissions` limit what it reads (spec, Edge Cases). Their defaults come from the measurement of SC-008 (D12). The solver also announces itself at the start, and again each time half of the pool lifetime passes (D8).
+A round starts when the previous round has ended and the settlement chain has a new block, because only a new block can spend a nullifier or add a root; `run` also runs a round at the start. The service learns of new blocks with a subscription to new heads when `--rpc-url` is a WebSocket URL, and else with the polling block watcher of alloy, whose poll interval `--poll-interval` can change. The settlement chain can be a chain with shorter blocks and lower fees than Ethereum mainnet, so no block time is fixed in the service. A round that finds no new submission and no new nullifier proves nothing. `--max-submission-bytes` and `--max-submissions` limit what it checks (spec, Edge Cases): the pools download each blob, and the round leaves out each blob above the size and each submission above the number. Their defaults come from the measurement of SC-008 (D12). The solver also announces itself at the start, and again each time half of the shortest pool lifetime has passed, but no sooner than one second after the last announcement (D8).
 
 **Rationale**:
 
@@ -123,6 +123,7 @@ A round starts when the previous round has ended and the settlement chain has a 
 - The solver needs the wrap setup, about 8 GB of memory (`README.md`, Checks).
 - A round that proves and then finds a spent nullifier loses its proving time.
 - The solver reads and checks each submission of its pools, also those for other solvers (spec, Accepted risks). SC-008 measures this cost.
+- The pools download each blob before the round compares its size with `--max-submission-bytes`, so a blob above the limit still takes the time and the memory of its download.
 
 **Alternatives considered**:
 
@@ -200,8 +201,8 @@ On Nostr, an announcement is an addressable event of kind 34211 with a `d` tag o
 
 **Decision**: The wallet store of spec 001 gets a `submissions` table. For each submission it keeps its blob hash, its type (intent or partial transaction that leaves a fee), whether it is open, the chosen solvers by identifier or by public keys, and for each pool the id, the expiry and the withdrawal token. It also keeps its state (open, settled or void), the block and the time of its settlement, and the time of its creation. The scan sets the state, as it does for intents and transactions today (001 library.md, `scan`).
 
-- `resend_submission` puts the same blob again in each pool that the user names, or in all pools of the wallet. It needs no proof. It refuses a submission that is settled or void.
-- `withdraw_submission` asks each pool to drop the submission, with its withdrawal token, and keeps the state open (FR-005).
+- `resend_submission` puts the same blob again in each pool of the wallet, and adds the receipts to the record. The command gives the wallet the pools that the user names, or the pools of the record. It needs no proof. It refuses a submission that is settled or void.
+- `withdraw_submission` asks each pool to drop the submission, with its withdrawal token, keeps the state open (FR-005), and gives each pool that fails.
 - `solver_records` gives, for each chosen solver, the submissions for it, with their states and the time from creation to settlement (FR-029).
 
 No other operation puts a submission in a pool again (FR-003).

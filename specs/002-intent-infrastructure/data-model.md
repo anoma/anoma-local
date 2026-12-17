@@ -76,7 +76,7 @@ The signed record of a solver in a pool (FR-019, FR-020, D8).
 | `submitter` | address | The gas address of the solver. |
 | `logicRefs` | list of field elements | The logics that the solver fills. Not empty. |
 | `minimumFees` | list of `MinimumFee` | At most one entry for each pair of submission type and kind. |
-| `sequenceNumber` | `u64` | Grows with each announcement of the identity. |
+| `sequenceNumber` | `u64` | 0 for the first announcement of the identity, then one more for each announcement. The wallet store of the solver keeps the last one before the solver signs, so the number grows also after a restart and after an announcement that no pool took. |
 | `createdAt` | Unix time in seconds | For display; the order comes from `sequenceNumber`. |
 | `ownerSignature` | 64 bytes | ECDSA on P-256 over SHA-256 of the EIP-712 digest, with low `s`, by the owner key of the key event. |
 | `submitterSignature` | 65 bytes | ECDSA on secp256k1 of the EIP-712 digest, by `submitter`. |
@@ -128,6 +128,6 @@ What `anoma-solver` keeps between rounds (D6). It keeps it in memory; after a re
 
 | Field | Rule |
 | --- | --- |
-| `checked` | For each blob hash, the result of the checks of the payload and of the proofs, so that it verifies each submission one time. |
+| `checked` | For each proof, whether it verifies, so that the service verifies each proof one time, also across rounds. It keeps no failure of the prover itself, so a later round verifies that proof again. At the start of a round, it drops each result that the last round did not use. |
 | `in_flight` | The nullifiers and the hash of each transaction that it sent and that is not in a block yet. It removes them when the receipt comes, or when the RPC no longer knows the transaction (`eth_getTransactionByHash` gives null). |
-| `next_announcement` | The time of the next announcement: half of the pool lifetime after the last one. |
+| `next_announcement` | The time of the next announcement: half of the shortest pool lifetime after the last one, but no sooner than one second after it, also after one that failed. |

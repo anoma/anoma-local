@@ -121,7 +121,7 @@ Anyone runs a pool or a solver with the stack alone. A user can use any pool and
 - A resource of a submission is spent after the check of the solver and before its transaction is in a block: the whole transaction reverts, and the solver pays the gas. The other submissions of that transaction stay open, so the solver can submit them again without the spent one.
 - A chosen solver does not fill an intent: the intent stays open until the user gives it to another solver or consumes its resources. The proofs bind the payload, so to give the intent to another solver, the device of the user proves again the resource that carries the payload.
 - A pool drops or delays a submission or an announcement: the wallet puts each submission in more than one pool, and the solver reads more than one pool.
-- A party puts many or large submissions in a pool: each solver sets the largest submission and the number of submissions that it reads, and skips the rest. Each pool sets its own rules.
+- A party puts many or large submissions in a pool: each solver sets the largest submission and the number of submissions that it checks, and skips the rest. Each pool sets its own rules.
 - A party puts submissions in a pool whose quantities make the choice of the solver hard: the solver searches for a choice for a limited time, and then fills the best choice that it found, or no submission.
 - An announcement names the address of another solver: the wallet does not list it, because that address did not sign it.
 - A solver raises its minimum fee: the submissions with a lower fee stay open. The user sends a new submission of the same resources with a higher fee, and the first that settles consumes the resources.
