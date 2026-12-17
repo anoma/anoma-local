@@ -1,6 +1,7 @@
 //! The root proof wrapper of the Anoma prover: a Groth16 proof of the root proof, which the Solidity verifier of gnark
 //! checks.
 
+use std::fs::{self, File};
 use std::path::Path;
 
 use anoma_arm::field::{fields_to_bytes, to_bytes, to_hex};
@@ -48,6 +49,20 @@ impl Groth16Wrapper {
     ) -> Result<Self, Error> {
         let root = prover.verification_key(ROOT)?;
         let keys = directory.join(to_hex(root.hash));
+        if keys.exists() {
+            return Ok(Self {
+                keys: WrapKeys::new(keys),
+            });
+        }
+        // Processes that start at the same time make the setup once: one holds the lock, and the others then read its keys.
+        let lock = keys.with_extension("lock");
+        let io = |source| Error::Io {
+            path: lock.clone(),
+            source,
+        };
+        fs::create_dir_all(directory).map_err(io)?;
+        let file = File::create(&lock).map_err(io)?;
+        file.lock().map_err(io)?;
         if keys.exists() {
             return Ok(Self {
                 keys: WrapKeys::new(keys),
