@@ -92,6 +92,9 @@ jobs:
 
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
+        # Only `next` saves the cache: a pull request reads it, and pull request caches would push it out of the size limit.
+        with:
+          save-if: ${{ github.ref == 'refs/heads/next' }}
 
       - name: Run Forge tests
         run: just contracts-test
