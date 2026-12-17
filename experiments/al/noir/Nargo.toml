@@ -1,0 +1,2 @@
+[workspace]
+members = ["intent_logic_al"]
