@@ -188,11 +188,15 @@ enum Command {
     /// The intents of the wallet.
     #[command(subcommand)]
     Intent(IntentCommand),
-    /// Asks for the recovery phrase and restores each identity of it into a new store.
+    /// Asks for the recovery phrase and restores its identities into a new store: each owner identity in use of an
+    /// owner phrase, or the issuer identity of an issuer phrase.
     Restore {
         /// The file that holds the recovery phrase [default: a prompt on the terminal, with no echo].
         #[arg(long, value_name = "FILE")]
         phrase_file: Option<PathBuf>,
+        /// The phrase is the phrase of an issuer identity, which `issuer new` showed.
+        #[arg(long)]
+        issuer: bool,
     },
     /// Asks for the phrase, signs the rotation of the keys of an identity, and sends the moves of its resources.
     Rotate {
@@ -626,10 +630,7 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
             let mut text = String::new();
             let mut list = Vec::new();
             for identity in identities {
-                let kind = match identity.kind {
-                    IdentityKind::Owner => "owner",
-                    IdentityKind::Issuer => "issuer",
-                };
+                let kind = kind_name(identity.kind);
                 text.push_str(&format!(
                     "{} {kind} {} sequence {}\n",
                     identity.index, identity.identifier, identity.sequence_number
@@ -981,7 +982,17 @@ async fn run(global: &GlobalOptions, command: Command) -> Result<Output, CliErro
                 json: Value::Array(list),
             })
         }
-        Command::Restore { phrase_file } => restore(global, phrase_file.as_deref()).await,
+        Command::Restore {
+            phrase_file,
+            issuer,
+        } => {
+            let kind = if issuer {
+                IdentityKind::Issuer
+            } else {
+                IdentityKind::Owner
+            };
+            restore(global, phrase_file.as_deref(), kind).await
+        }
     }
 }
 
@@ -1006,19 +1017,23 @@ async fn identity_new(global: &GlobalOptions) -> Result<Output, CliError> {
     })
 }
 
-/// Restores each identity of the recovery phrase into a new store, or into a store with no identity and no chain data.
-/// If the restore fails or finds no identity in use, the command removes the store that it created.
-async fn restore(global: &GlobalOptions, phrase_file: Option<&Path>) -> Result<Output, CliError> {
+/// Restores the identities of the kind of the recovery phrase into a new store, or into a store with no identity and no
+/// chain data. If the restore fails or finds no identity in use, the command removes the store that it created.
+async fn restore(
+    global: &GlobalOptions,
+    phrase_file: Option<&Path>,
+    kind: IdentityKind,
+) -> Result<Output, CliError> {
     let phrase = read_phrase(phrase_file)?;
     let directory = store_directory(global)?;
     let database = directory.join(STORE_FILE);
     if database.exists() {
         let mut wallet = open(global, Use::Local).await?;
-        let report = wallet.restore(&phrase, IdentityKind::Owner).await?;
+        let report = wallet.restore(&phrase, kind).await?;
         return restore_output(&report);
     }
     let new_directory = !directory.exists();
-    let restored = restore_into_new_store(global, &phrase).await;
+    let restored = restore_into_new_store(global, &phrase, kind).await;
     if let Ok(report) = &restored
         && !report.identities.is_empty()
     {
@@ -1032,9 +1047,10 @@ async fn restore(global: &GlobalOptions, phrase_file: Option<&Path>) -> Result<O
 async fn restore_into_new_store(
     global: &GlobalOptions,
     phrase: &RecoveryPhrase,
+    kind: IdentityKind,
 ) -> Result<RestoreReport, CliError> {
     let mut wallet = create(global).await?;
-    Ok(wallet.restore(phrase, IdentityKind::Owner).await?)
+    Ok(wallet.restore(phrase, kind).await?)
 }
 
 /// Removes the store files of `database`, and the store directory if the command created it.
@@ -1076,14 +1092,16 @@ fn restore_output(report: &RestoreReport) -> Result<Output, CliError> {
     let mut identities = Vec::new();
     for identity in &report.identities {
         text.push_str(&format!(
-            "identity {}: {} sequence {}, account on the home chain: {}\n",
+            "identity {} ({}): {} sequence {}, account on the home chain: {}\n",
             identity.index,
+            kind_name(identity.kind),
             identity.identifier,
             identity.sequence_number,
             if identity.has_code { "yes" } else { "no" }
         ));
         identities.push(json!({
             "identity": identity.index,
+            "kind": kind_name(identity.kind),
             "identifier": identity.identifier.to_string(),
             "sequenceNumber": identity.sequence_number,
             "hasAccount": identity.has_code,
@@ -1106,6 +1124,14 @@ fn restore_output(report: &RestoreReport) -> Result<Output, CliError> {
             "unspent": unspent,
         }),
     })
+}
+
+/// The name of the kind of an identity in the output.
+fn kind_name(kind: IdentityKind) -> &'static str {
+    match kind {
+        IdentityKind::Owner => "owner",
+        IdentityKind::Issuer => "issuer",
+    }
 }
 
 /// Generates an issuer phrase and creates the issuer identity, in a new store and wallet if the store does not exist.

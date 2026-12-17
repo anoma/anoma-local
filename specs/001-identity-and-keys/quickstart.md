@@ -65,14 +65,14 @@ Each user story has one test file:
 ## Measurements
 
 ```bash
-NARGO=nargo BB=bb cargo bench -p anoma-integration-test --features slow-tests --bench rotation_times
+just crates-rotation-times
 ```
 
 Expected: a Markdown table with the time from the start of a rotation to the settlement of its moves for 1, 8 and 32 tokens, the scan time against the number of discovery keys, and the restore time, on the reference device (D13). The plan reports the table in research.md.
 
 ## Manual walk-through on anvil
 
-The command-line wallet does the same steps as the tests ([contracts/cli.md](contracts/cli.md)). With anvil, the deployed contracts, a solver and an intent pool running: here the home chain is also the settlement chain, so `--home-rpc-url` is the `--rpc-url`.
+The command-line wallet does the same steps as the tests ([contracts/cli.md](contracts/cli.md)). Start the chain, the pool and the solver, and set the options in the environment, as in [the walk-through of spec 002](../002-intent-infrastructure/quickstart.md). Here the home chain is also the settlement chain, so `--home-rpc-url` is the `--rpc-url`. Bob has tokens of an issuer `<issuer>`, for example from a `mint` of his own issuer identity, and each command that sends gives `--solver` with the identifier string of the solver.
 
 ```bash
 anoma-wallet --store alice-wallet identity new
@@ -81,7 +81,7 @@ anoma-wallet --store alice-wallet identity new
 Expected: 24 words, one time, and an identifier string `anoma:1:eip155:31337:0x…:…` with the inception.
 
 ```bash
-anoma-wallet --store bob-wallet transfer --from 0 --to "anoma:1:eip155:31337:0x…:…" --kind "<issuer>" --quantity 5 --fee 1
+anoma-wallet --store bob-wallet --solver "<solver>" transfer --from 0 --to "anoma:1:eip155:31337:0x…:…" --kind "<issuer>" --quantity 5 --fee 1
 ```
 
 ```bash
@@ -91,7 +91,11 @@ anoma-wallet --store alice-wallet scan
 Expected: a balance of 5 for Alice.
 
 ```bash
-anoma-wallet --store alice-wallet rotate 0 --reason theft --out rotation.json
+anoma-wallet --store alice-wallet fee-policy set --kind "<issuer>" --fee 1
+```
+
+```bash
+anoma-wallet --store alice-wallet --solver "<solver>" rotate 0 --reason theft --out rotation.json
 ```
 
 ```bash

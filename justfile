@@ -303,6 +303,10 @@ crates-test *args:
 crates-test-slow *args: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo test --workspace --all-features {{ args }} -- --test-threads 1
 
+# Print the time of each step of a rotation for 1, 8 and 32 tokens, the scan time against the number of discovery keys, and the restore time of an identity that rotated three times as Markdown tables
+crates-rotation-times: circuits-keys
+    NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench rotation_times
+
 # Print the time of each proof of a wrap, a transfer, an unwrap, a transfer with change and a split into three as a Markdown table
 crates-prove-times: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench prove_times

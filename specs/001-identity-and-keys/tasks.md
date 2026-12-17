@@ -200,13 +200,13 @@ description: "Task list of the feature Identity and Keys"
 ### Tests for User Story 5
 
 - [X] T068 [P] [US5] Write the end-to-end test `crates/integration-test/tests/wallet_issuer.rs` (`slow-tests`): create an issuer, mint at two times, and check that both mints have one kind (SC-006); a rotation of the issuer account reverts with `NextKeyMismatch`.
-- [ ] T069 [P] [US5] Write the unit tests `crates/wallet/tests/issuer.rs`: the issuer key comes from role 5 at index 0; an owner phrase never gives it; the next key digest is zero; `create_issuer` returns the warning of FR-019; `rotate` of an issuer gives `IssuerCannotRotate`; `restore` with the kind issuer restores the issuer identity. Done: all tests except one. Left: the test of `restore` waits for `Wallet::restore` with the kind issuer (T071).
+- [X] T069 [P] [US5] Write the unit tests `crates/wallet/tests/issuer.rs`: the issuer key comes from role 5 at index 0; an owner phrase never gives it; the next key digest is zero; `create_issuer` returns the warning of FR-019; `rotate` of an issuer gives `IssuerCannotRotate`; `restore` with the kind issuer restores the issuer identity.
 
 ### Implementation for User Story 5
 
 - [X] T070 [US5] Implement `Wallet::create_issuer` and `Wallet::mint` in `crates/wallet/src/issuer.rs`: the issuer identity with `data-model.md` Wallet store.identities.kind `issuer` and a zero `data-model.md` Key event.next_key_digest, the warning of FR-019, and a mint as a partial transaction with a fee of `data-model.md` Wallet store.transactions.kind `mint` (FR-018, FR-019).
-- [ ] T071 [US5] Extend `Wallet::restore` in `crates/wallet/src/restore.rs` with the kind issuer: role 5 for the owner key and a zero next key digest (data-model.md, Restore).
-- [ ] T072 [US5] Add the commands `issuer new`, `mint` and `restore --issuer` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of each new command: its exit code, its one-line error, the warning of FR-019 for `issuer new`, and no secret taken from an option or an environment variable. Done: `issuer new` and `mint`, with their tests. Left: `restore --issuer` waits for `Wallet::restore` (T066, T071, US4).
+- [X] T071 [US5] Extend `Wallet::restore` in `crates/wallet/src/restore.rs` with the kind issuer: role 5 for the owner key and a zero next key digest (data-model.md, Restore).
+- [X] T072 [US5] Add the commands `issuer new`, `mint` and `restore --issuer` of `contracts/cli.md` in `crates/wallet-cli/src/main.rs`. Extend `crates/wallet-cli/tests/cli.rs` with a test of each new command: its exit code, its one-line error, the warning of FR-019 for `issuer new`, and no secret taken from an option or an environment variable.
 
 **Checkpoint**: All user stories work alone.
 
@@ -216,12 +216,15 @@ description: "Task list of the feature Identity and Keys"
 
 **Purpose**: Measurements, documentation and the final checks.
 
-- [ ] T073 [P] Add the benchmark `crates/integration-test/benches/rotation_times.rs` with its `[[bench]]` entry (`required-features = ["slow-tests"]`) in `crates/integration-test/Cargo.toml` and a recipe `crates-rotation-times` in `justfile` (D13): the time from the start of a rotation to the settlement of its moves for 1, 8 and 32 tokens (SC-008), the scan time against the number of discovery keys, and the restore time of an identity that rotated three times, printed as a Markdown table.
+- [X] T073 [P] Add the benchmark `crates/integration-test/benches/rotation_times.rs` with its `[[bench]]` entry (`required-features = ["slow-tests"]`) in `crates/integration-test/Cargo.toml` and a recipe `crates-rotation-times` in `justfile` (D13): the time from the start of a rotation to the settlement of its moves for 1, 8 and 32 tokens (SC-008), the scan time against the number of discovery keys, and the restore time of an identity that rotated three times, printed as a Markdown table.
 - [ ] T074 Run `just crates-rotation-times` and the gas snapshot on the reference device, and record the tables with the device and the date in D13 and D4 of `specs/001-identity-and-keys/research.md`.
-- [ ] T075 [P] Write a test in `crates/wallet/tests/secrets.rs` that formats each `Error` variant and each secret type with `Display` and `Debug` and finds no byte of the test secrets in the output (FR-021).
-- [ ] T076 [P] Update `README.md`: the layout and components tables with `anoma-wallet` and `anoma-wallet-cli`, and the use of the command-line wallet.
-- [ ] T077 [P] Update the Project Structure in `specs/001-identity-and-keys/plan.md` with the files that the tasks added: `crates/wallet/src/error.rs`, `crates/wallet/src/scan.rs`, `crates/wallet/src/testing.rs` and `crates/bindings/src/deployments.rs`.
+- [X] T075 [P] Write a test in `crates/wallet/tests/secrets.rs` that formats each `Error` variant and each secret type with `Display` and `Debug` and finds no byte of the test secrets in the output (FR-021).
+- [X] T076 [P] Update `README.md`: the layout and components tables with `anoma-wallet` and `anoma-wallet-cli`, and the use of the command-line wallet.
+- [X] T077 [P] Update the Project Structure in `specs/001-identity-and-keys/plan.md` with the files that the tasks added: `crates/wallet/src/error.rs`, `crates/wallet/src/scan.rs`, `crates/wallet/src/testing.rs` and `crates/bindings/src/deployments.rs`.
 - [ ] T078 Run the checks and the walk-through of `specs/001-identity-and-keys/quickstart.md`: `just all-check`, `just crates-test-slow -p anoma-integration-test`, and the manual walk-through on anvil.
+  - Walk-through on the commands `local_chain` and `local_pool` of `crates/integration-test`, with the solver service: Bob mints 10 tokens of his issuer identity, then sends 5 to Alice with a fee of 1; Alice's `scan` finds 5; `fee-policy set`, `rotate 0 --reason theft` sends one move, and `key-event submit` creates and rotates Alice's account; `resolve` gives sequence 1; after the round of the solver, Alice's `scan` finds 4 under the new keys. `restore` of Alice's phrase finds identity 0 at sequence 1 with the 4 tokens, and `restore --issuer` finds the identifier that `issuer new` showed.
+  - `just crates-test-slow -p anoma-integration-test` passes (the recipe runs the slow tests of the whole workspace). `just all-check` passes up to `indexer-check`, which needs pnpm 9.15.9 and the packages of `indexer/pnpm-lock.yaml`: neither is on this machine.
+  - Left: `indexer-check`.
 
 ---
 

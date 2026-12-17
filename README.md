@@ -24,13 +24,15 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 | `crates/solver-service` | The solver service `anoma-solver`: it reads the pools, fills the submissions with the solver, sends the transaction to the AnomaVerifier through a `TransactionSubmitter`, and announces the solver in the pools |
 | `crates/bindings` | The Rust bindings of the `AnomaVerifier`, the `P256Account` and its factory |
 | `crates/account` | The client of the `P256Account`: key digests, rotation messages and signatures of a P-256 key |
+| `crates/wallet` | The wallet library `anoma-wallet`: identities from a recovery phrase, the resolution of an identifier string, the scan of the settlement chain, transfers, intents, key rotations with the moves of the resources, the restore from the phrase, issuers and mints, and the encrypted wallet store |
+| `crates/wallet-cli` | The command-line wallet `anoma-wallet` on the library `anoma-wallet` |
 | `crates/belt-ffi` | The commitment tree of `crates/arm` as a command, which the differential contract tests run |
 | `crates/integration-test` | The fixtures and the anvil chain of the end-to-end tests, and the commands `local_chain` and `local_pool` for a manual walk-through |
 | `indexer/` | A Ponder indexer of the events of the `AnomaVerifier`: a public instance on Postgres, or a local instance with no database to install |
 
 ## Components
 
-The resource machine in `crates/arm`, the provers of actions and transactions, the intent, the solver and the solver service use the components below only through their traits. An implementation can change without a change to the code that uses it.
+The resource machine in `crates/arm`, the provers of actions and transactions, the intent, the solver, the solver service and the wallet use the components below only through their traits. An implementation can change without a change to the code that uses it.
 
 | Trait | Module | Implementation | Job |
 | --- | --- | --- | --- |
@@ -42,6 +44,10 @@ The resource machine in `crates/arm`, the provers of actions and transactions, t
 | `IntentPool` | `anoma_intent_pool` | `MemoryIntentPool`, `NostrIntentPool` in `crates/nostr-intent-pool` | Holds the submissions and the solver announcements for the pool lifetime, and drops a submission when the holder of its withdrawal token asks |
 | `Matcher` | `anoma_solver::matching` | `CpSatMatcher` | Chooses the intents that balance together |
 | `TransactionSubmitter` | `anoma_solver_service::submitter` | `AlloySubmitter`, which signs with the key of the gas address | Estimates and sends a proved transaction to the AnomaVerifier, pays its gas, tells whether a block holds it, and signs the announcement for the gas address |
+| `KeyStateReader` | `anoma_wallet::resolver` | `RpcKeyStateReader`, `MemoryKeyStateReader` | Reads the key events of an identifier on its home chain |
+| `KeyEventSubmitter` | `anoma_wallet::submit` | `EthereumKeyEventSubmitter`, `MemoryKeyEventSubmitter` | Creates the account of an identity with its inception if it has no code, then puts a signed key event on the home chain, and pays the gas |
+| `ChainReader` | `anoma_wallet::chain` | `RpcChainReader`, `MemoryChainReader` | Gives the events of the AnomaVerifier on the settlement chain in chain order, and tells the wallet of a reorg |
+| `WalletStore` | `anoma_wallet::store` | `SqlCipherStore`, `MemoryStore` | Keeps the identities, the keys, the resources, the intents and the transactions of the wallet on the device, in atomic transactions |
 
 Each implementation must keep these constraints:
 
@@ -52,6 +58,9 @@ Each implementation must keep these constraints:
 - A discovery scheme encrypts BN254 field elements, as the plaintext of a resource and the intent payload are field elements. Its public keys are in the intent payload, so a new scheme also changes the payloads.
 - The methods of an intent pool are async, so that a pool on a network can wait for its answers. The pool checks no proof and no announcement; the solver and the wallet do.
 - A transaction submitter sends from one gas address, which the solver announcement names and the submitter signs.
+- A key state reader returns the key events as the home chain has them, and the wallet checks them. A key event submitter sends the key event as it is, because the next owner key signed it.
+- A chain reader gives each event one time, with no gap, and asks the RPC for no single membership path or nullifier, so that the RPC learns no resource of the user.
+- A wallet store keeps all or none of the writes of a transaction, never holds the recovery phrase, and with `SqlCipherStore` holds no key and no resource in clear.
 
 The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of the end-to-end tests are its client.
 
@@ -62,6 +71,25 @@ The chain is the ABI of the AnomaVerifier. `crates/bindings` and the `Chain` of 
 3. `first_step_k` verifies the leaf proofs of the first action, of k resources. Each `next_step_k` verifies the previous step proof and the leaf proofs of one more action of k resources. Each step adds the action to the action digest, with the public logic ref of each resource (CONTEXT.md), and its delta to the sum of the deltas.
 4. `root` verifies the last step proof, checks that the transaction is balanced, and binds the action digest to the chain ID and the address of the AnomaVerifier.
 5. The gnark circuit wraps the root proof into a Groth16 proof. The contract checks it against the bound action digest of the transaction.
+
+## The command-line wallet
+
+`anoma-wallet` in `crates/wallet-cli` is the command-line wallet. Each run opens the wallet store, does one operation and exits, as `cast wallet` does. `cargo build -p anoma-wallet-cli` builds it in `target/debug`. [contracts/cli.md](specs/001-identity-and-keys/contracts/cli.md) gives each command and option, and [quickstart.md](specs/001-identity-and-keys/quickstart.md) a walk-through on anvil.
+
+| Task | Commands |
+| --- | --- |
+| Identities | `identity new`, `identity add`, `identity list`, `identity show`, `resolve` |
+| Tokens | `scan`, `balance`, `transfer`, `intent new`, `intent list`, `intent cancel` |
+| Key rotation | `rotate`, `key-event submit`, `identity follow`, `move list`, `move send`, `fee-policy set` |
+| Restore | `restore`, `restore --issuer` |
+| Issuer | `issuer new`, `mint` |
+| Pools and solvers | `solver list`, `solver records`, `submission list`, `submission resend`, `submission withdraw` |
+
+The store is in `~/.anoma-local/wallet`, or in the directory of `--store`. A command reads a chain only if its operation needs it: then it needs `--rpc-url` for the settlement chain, and `--home-rpc-url` if the home chain of the identities is another chain. A command that sends a partial transaction also needs `--pool` for each pool, `--pool-lifetime`, `--circuits`, and `--solver` for each chosen solver or `--open`. `--deployment` names a deployment file, for a chain whose deployments are not in `anoma-bindings`. `--json` prints one JSON value.
+
+Secrets come only from a prompt with no echo or from a file that an option names: the store secret from `--store-secret-file`, the recovery phrase from `--phrase-file`, and the gas key of `key-event submit` from `--private-key-file` or `--keystore`. The wallet shows the recovery phrase one time, when `identity new` or `issuer new` creates it.
+
+`identity new` creates the store and identity 0, and prints the identifier string with the inception. A sender needs only this string: the account of the identity on the home chain does not need to exist. After a theft of the store, `rotate <IDENTITY> --reason theft --out rotation.json` asks for the recovery phrase, signs the next key event and sends the moves of the resources to the new keys. Any party with a funded account on the home chain then runs `key-event submit rotation.json`, which creates the account if it has no code and rotates it, so no account of the identity sends a transaction. On a new device, `restore` asks for the recovery phrase and restores each identity in use and its resources into a new store; `restore --issuer` restores the identity of an issuer phrase.
 
 ## Requirements
 
