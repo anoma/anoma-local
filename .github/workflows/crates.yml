@@ -3,7 +3,17 @@ name: Crates
 on:
   push:
     branches: [main]
+  # The crates use the bindings and the sources of `contracts/`, and the compiled circuits of `circuits/`.
   pull_request:
+    paths:
+      - "crates/**"
+      - "contracts/**"
+      - "circuits/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "justfile"
+      - ".config/nextest.toml"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 # Each job states the permissions that it needs.

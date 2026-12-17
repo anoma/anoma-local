@@ -3,7 +3,17 @@ name: Contracts
 on:
   push:
     branches: [main]
+  # The contract tests run `crates/belt-ffi`, which uses `crates/arm`, and the bindings check writes `crates/bindings`.
   pull_request:
+    paths:
+      - "contracts/**"
+      - "crates/arm/**"
+      - "crates/belt-ffi/**"
+      - "crates/bindings/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "justfile"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 # Each job states the permissions that it needs.
