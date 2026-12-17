@@ -11,7 +11,7 @@ The command `anoma-wallet` of [001 contracts/cli.md](../../001-identity-and-keys
 | Option | Environment variable | Change |
 | --- | --- | --- |
 | `--pool <RELAYS>@<BLOSSOM>…` | `ANOMA_POOLS` | New, in place of `--pool-relay` and `--pool-blossom`. One pool: its relays, separated by commas, then `@` and its Blossom server. The user gives it once for each pool. `ANOMA_POOLS` holds the pools, separated by spaces. |
-| `--pool-lifetime <SECONDS>` | `ANOMA_POOL_LIFETIME` | As in spec 001; it applies to each pool, and it needs `--pool`. |
+| `--pool-lifetime <SECONDS>` | `ANOMA_POOL_LIFETIME` | As in spec 001; it applies to each pool. |
 | `--solver <SOLVER>…` | `ANOMA_SOLVER` | Takes the identifier string of an announced solver, or its payload keys as before: a value that starts with `anoma:` is an identifier string. The user can give it more than once. `ANOMA_SOLVER` holds the solvers, separated by spaces. |
 | `--open` | | New. Makes the submission open, after the disclosure of FR-025. |
 | `--yes` | | New. Skips the confirmations of `--open` and of a fee below a minimum. |
