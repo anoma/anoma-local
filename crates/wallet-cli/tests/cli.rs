@@ -676,6 +676,23 @@ fn submission_resend_and_withdraw_of_an_unknown_blob_hash_fail_with_one_line_tha
 }
 
 #[test]
+fn submission_resend_and_withdraw_take_a_pool_lifetime_with_no_pool() -> Result<()> {
+    let store = Store::new()?;
+    store.json(&["identity", "new"])?;
+    let blob_hash = "ab".repeat(32);
+    for command in ["resend", "withdraw"] {
+        let output = store.run(&["--pool-lifetime", "60", "submission", command, &blob_hash])?;
+        // The error of an unknown blob hash shows that the command looked for the record, whose pools it then uses.
+        let line = error_line(&output)?;
+        ensure!(
+            line.contains(&blob_hash),
+            "{command}: the error does not name the blob hash: {line}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn submission_withdraw_says_that_a_solver_can_still_fill_the_submission() -> Result<()> {
     let output = wallet(&["submission", "withdraw", "--help"], &[])?;
     let help = String::from_utf8(output.stdout).context("the help is not UTF-8")?;

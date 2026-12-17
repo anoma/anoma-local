@@ -95,12 +95,7 @@ struct GlobalOptions {
     pool: Vec<PoolLocator>,
 
     /// How long each pool keeps each submission, in seconds.
-    #[arg(
-        long,
-        env = "ANOMA_POOL_LIFETIME",
-        value_name = "SECONDS",
-        requires = "pool"
-    )]
+    #[arg(long, env = "ANOMA_POOL_LIFETIME", value_name = "SECONDS")]
     pool_lifetime: Option<u64>,
 
     /// A solver: the identifier string of an announced solver, or its discovery key and encryption key in the

@@ -125,7 +125,7 @@ struct SolverAnnouncement {
 }
 ```
 
-Errors of a reader: `UnsupportedVersion`, `UnknownField`, `WrongDeployment` (another settlement chain or verifier), `InvalidSubmitterSignature`, `NotResolvable`, `StaleKeyEvent` (the key event is not the current one), `PayloadKeysMismatch`, `InvalidOwnerSignature`.
+Errors of a reader: the parse gives `UnsupportedVersion`, `UnknownField` and `Malformed` (not a JSON document of version 1), and the Nostr pool leaves out each announcement that does not parse, so these errors do not reach the wallet. The checks of the wallet (D8) give `UnsupportedVersion`, `WrongDeployment` (another settlement chain or verifier), `InvalidSubmitterSignature`, `NotResolvable` (with the reason of the resolver), `StaleKeyEvent` (the key event is not the current one), `PayloadKeysMismatch` and `InvalidOwnerSignature`.
 
 ## Nostr events
 
@@ -134,5 +134,7 @@ Errors of a reader: `UnsupportedVersion`, `UnknownField`, `WrongDeployment` (ano
 | Submission | 4211, regular | `x`: the SHA-256 hash of the blob; `v`: `1`; `expiration`: the end of the pool lifetime (NIP-40) | empty | a new key for each submission; its secret key is the withdrawal token |
 | Withdrawal | 5, NIP-09 deletion request | `e`: the submission event; `k`: `4211` | empty | the key of the submission |
 | Solver announcement | 34211, addressable | `d`: the identifier of the solver; `v`: `1`; `expiration`: the end of the pool lifetime | the announcement JSON | a Nostr key that the solver keeps |
+
+Of the announcement events of one key with one `d` tag, a relay keeps only the one with the latest creation time, in whole seconds, and of two with the same time the one with the lower id. So the pool gives a new announcement the time of the call, or one second after the latest announcement of the key and the identifier on the relays if that is later.
 
 The blob of a submission is on the Blossom server of the pool, with the content type `application/octet-stream`. The key of the submission signs the upload and, at a withdrawal, the deletion of the blob. If no relay takes the submission event, the pool tries to delete the blob before it gives the error, because the error drops the key. A withdrawal deletes the blob first and publishes the deletion request after it. A Blossom server can refuse a second deletion of a key, so a blob that the server does not list for the key counts as deleted: a withdrawal after an error at either step does both steps.
