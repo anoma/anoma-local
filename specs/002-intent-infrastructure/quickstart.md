@@ -58,6 +58,12 @@ just crates-execution-gas
 Expected: the gas and the calldata bytes of a transaction with 2 and with 8 submissions, with one chosen solver and with two (SC-009). The plan reports both tables in research.md, and the defaults of `--max-submission-bytes` and `--max-submissions` come from the first one.
 
 ```bash
+just crates-matcher-times
+```
+
+Expected: a Markdown table with the time of the CP-SAT matcher for rounds of 2 to 10,000 submissions of three types, and the submissions that it chooses with each time limit (D15). The default of `--matcher-time-limit` comes from it.
+
+```bash
 git diff --exit-code -- contracts/src circuits
 ```
 

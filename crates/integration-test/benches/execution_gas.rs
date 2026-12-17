@@ -306,7 +306,7 @@ fn settlement_solver(owner: &Party, issuers: [&Party; 2]) -> anyhow::Result<Benc
         secret_keys: keys,
         earlier_keys: Vec::new(),
         open_keys: None,
-        matcher: CpSatMatcher,
+        matcher: CpSatMatcher::default(),
         token_logic: Arc::new(TokenLogic::default()),
         minimum_fees,
     })

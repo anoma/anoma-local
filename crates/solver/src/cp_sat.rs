@@ -2,17 +2,34 @@
 //! constraint that the orders of the filled submissions give at least the quantities that they want.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use cp_sat::builder::{CpModelBuilder, LinearExpr};
-use cp_sat::proto::CpSolverStatus;
+use cp_sat::proto::{CpSolverStatus, SatParameters};
 
 use crate::matching::{KindRef, Matcher, Matching, Order};
 
 /// Chooses the most submissions that balance together, if each order of a filled submission gets the quantity that it
 /// wants and the solver keeps the surplus. It leaves out the submissions that would raise a sum of a kind above
-/// `MAX_SUM`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CpSatMatcher;
+/// `MAX_SUM`. CP-SAT searches for at most `time_limit`. If the limit stops the search, the matcher keeps the best choice
+/// that CP-SAT found, and chooses no submission if CP-SAT found no choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpSatMatcher {
+    /// The longest time that CP-SAT searches for one choice.
+    pub time_limit: Duration,
+}
+
+/// The default time limit of the matcher: about 60 times the longest choice of a round of 1,000 submissions of two or
+/// eight kinds on the reference device (research D15 of spec 002).
+pub const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+impl Default for CpSatMatcher {
+    fn default() -> Self {
+        Self {
+            time_limit: TIME_LIMIT,
+        }
+    }
+}
 
 /// The largest sum of the quantities of one kind that the orders in the model give, or that they want: CP-SAT rejects a
 /// constraint whose terms can sum above half of the largest 64-bit integer.
@@ -58,10 +75,16 @@ impl Matcher for CpSatMatcher {
                 .collect::<LinearExpr>(),
         );
 
-        let response = model.solve();
-        let status = response.status();
-        if !matches!(status, CpSolverStatus::Optimal | CpSolverStatus::Feasible) {
-            return Err(Error::Status(status));
+        let parameters = SatParameters {
+            max_time_in_seconds: Some(self.time_limit.as_secs_f64()),
+            ..SatParameters::default()
+        };
+        let response = model.solve_with_parameters(&parameters);
+        match response.status() {
+            CpSolverStatus::Optimal | CpSolverStatus::Feasible => {}
+            // A limit, such as the time limit, stopped the search before CP-SAT found a choice.
+            CpSolverStatus::Unknown => return Ok(Matching::default()),
+            status => return Err(Error::Status(status)),
         }
         let chosen: Vec<usize> = modeled
             .iter()

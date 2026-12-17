@@ -105,7 +105,7 @@ Secrets come only from a prompt with no echo or from a file that an option names
 
 `just crates-test-slow` also runs the tests that prove transactions and execute them on anvil. The first run makes the Groth16 setup of the root circuit, which takes minutes and about 8 GB of memory. Later runs read the keys from `target/tmp/wrap-keys`. This setup has one party, so that party can make false proofs; a deployment needs a setup with many parties.
 
-`just crates-prove-times` prints the time of each proof of a wrap, a transfer, an unwrap, a transfer with change and a split into three as a Markdown table. `just crates-execution-gas` executes them on anvil with the Osaka hardfork and prints their gas. Both use the same keys.
+`just crates-prove-times` prints the time of each proof of a wrap, a transfer, an unwrap, a transfer with change and a split into three as a Markdown table. `just crates-execution-gas` executes them on anvil with the Osaka hardfork and prints their gas. Both use the same keys. `just crates-matcher-times` prints the time of the CP-SAT matcher of the solver for rounds of 2 to 10,000 submissions, and needs no prover.
 
 `just crates-groth16-verifier` writes the Solidity verifier of these keys to `contracts/src/Groth16Verifier.sol`. Pass another path as an argument to write it elsewhere. The verifier contains the Groth16 verifying key of the root circuit, so each change of the root circuit or of the keys needs a new verifier. A comment below its license identifier names the key hash of the root circuit, and `just groth16-verifier-check` checks that hash against the compiled root circuit. CI runs this check only for `main`, so the root circuit can change on `next` without a new setup. The committed verifier comes from a single-party setup on one machine: only that machine has the proving key, and it can make false proofs. Use it for tests only.
 
@@ -132,6 +132,8 @@ anoma-wallet --store solver --store-secret-file solver.secret --rpc-url http://1
 ```bash
 anoma-solver run --store solver --store-secret-file solver.secret --rpc-url http://127.0.0.1:8545 --pool ws://127.0.0.1:7777@http://127.0.0.1:3000 --pool-lifetime 86400 --private-key-file gas.key --circuits circuits --wrap-keys target/tmp/wrap-keys/0x… --minimum-fee intent:<issuer>:0 --minimum-fee fee:<issuer>:1
 ```
+
+CP-SAT searches for the submissions of a round for at most `--matcher-time-limit` milliseconds, 10,000 (10 s) by default. At the limit, the round fills the best choice that CP-SAT found, or no submission if it found none. A pool is open to all, so a limit stops a round that is hard to solve from blocking the solver.
 
 A wallet that gives the same `--pool` and a `--pool-lifetime` lists the solver with `solver list`, and chooses it with `--solver` and the identifier string of the solver. `specs/002-intent-infrastructure/quickstart.md` walks through a swap of two wallets.
 

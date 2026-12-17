@@ -327,6 +327,10 @@ crates-execution-gas: circuits-keys
 crates-submission-scan: circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo bench -p anoma-integration-test --features slow-tests --bench submission_scan
 
+# Print the time of the CP-SAT matcher for rounds of 2 to 10,000 submissions, and the submissions that it chooses with time limits of 0.1 s to 60 s, as a Markdown table
+crates-matcher-times:
+    cargo bench -p anoma-solver --bench matcher_times
+
 # Run anvil on the given port with the contracts of the test wrap keys, write their deployment file, and print the RPC URL and the directory of the wrap keys
 local-chain deployment="deployment.json" port="8545": circuits-keys
     NARGO={{ nargo }} BB={{ bb }} cargo run -p anoma-integration-test --bin local_chain -- target/tmp/wrap-keys "{{ deployment }}" {{ port }}
