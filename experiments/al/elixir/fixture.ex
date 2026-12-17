@@ -3,7 +3,7 @@
 defmodule AnomaLocal.Fixture do
   alias AnomaLocal.Poseidon2
 
-  @domain %{commitment: 1, nullifier: 2, nullifier_key: 3, rcm: 4, psi: 5, action_tree: 8, terms: 10}
+  @domain %{commitment: 1, nullifier: 2, nullifier_key: 3, rcm: 4, psi: 5, action_tree: 8, terms: 10, public_key: 11}
   @nullifier_key 42
   @other_tag 43
   @max_resources 8
