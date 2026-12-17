@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  tests:
-    name: Crates Tests
+  lint:
+    name: Crates Format and Lint
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,23 +37,79 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Check the crate formatting
+        run: just crates-fmt-check
+
+      # Clippy runs the build scripts, so it needs Go for the wrap and OR-Tools for the solver.
       - name: Install Go
         uses: actions/setup-go@v6
         with:
           go-version-file: crates/groth16-wrap/go/go.mod
           cache-dependency-path: crates/groth16-wrap/go/go.sum
 
+      - name: Read the OR-Tools version
+        id: ortools
+        run: echo "version=$(sed -nE 's/^ortools_version := "(.+)"$/\1/p' justfile)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache OR-Tools
+        uses: actions/cache@v6
+        with:
+          path: ~/.ortools/v${{ steps.ortools.outputs.version }}
+          key: ortools-${{ runner.os }}-${{ runner.arch }}-${{ steps.ortools.outputs.version }}
+
       - name: Install OR-Tools
         run: just crates-tooling
 
-      - name: Check the crate formatting
-        run: just crates-fmt-check
-
-      - name: Build the crates
-        run: just crates-build
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
 
       - name: Lint the crates
         run: just crates-lint
+
+  tests:
+    name: Crates Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install just and cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: crates/groth16-wrap/go/go.mod
+          cache-dependency-path: crates/groth16-wrap/go/go.sum
+
+      - name: Read the OR-Tools version
+        id: ortools
+        run: echo "version=$(sed -nE 's/^ortools_version := "(.+)"$/\1/p' justfile)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache OR-Tools
+        uses: actions/cache@v6
+        with:
+          path: ~/.ortools/v${{ steps.ortools.outputs.version }}
+          key: ortools-${{ runner.os }}-${{ runner.arch }}-${{ steps.ortools.outputs.version }}
+
+      - name: Install OR-Tools
+        run: just crates-tooling
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the crates
+        run: just crates-build
 
       # The tests that prove transactions need more memory than the runner has, so CI runs only the other tests.
       - name: Run the crate tests
