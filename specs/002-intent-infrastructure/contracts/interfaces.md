@@ -41,7 +41,7 @@ pub trait IntentPool {
   - `submissions` gives each live submission once, with the blob that `submit` took, and no submission after its `expires_at` or after its withdrawal.
   - `withdraw` with a receipt of another pool, or a second time, does nothing. After an error, a later `withdraw` with the same receipt completes the withdrawal.
   - No method needs a key of the identity of the creator, and two submissions of one creator share no key (FR-004).
-- Errors: `Transport` (relays or server), `NotAccepted` (no relay took the event), `Upload` and `Delete` (the Blossom server), each with the id or hash that failed and no secret. A blob that does not decode is not an error: `submissions` leaves it out.
+- Errors of `NostrIntentPool`: `Relay` (the relays), `Sign` (an event does not sign), `NotAccepted` (no relay took the event), `Upload` and `Delete` (the Blossom server), and `NoAnnouncementKeys` (the pool has no Nostr key to sign an announcement). `NotAccepted`, `Upload` and `Delete` name the event or the blob that failed, and no error holds a secret. A blob that does not decode is not an error: `submissions` leaves it out.
 - Contract tests:
   - a submitted blob comes back the same from `submissions`;
   - a submission is not listed after its `expires_at`;
@@ -77,5 +77,5 @@ pub trait TransactionSubmitter {
 
 - Implementations: `AlloySubmitter` (`crates/solver-service`), with an alloy provider of the settlement chain and a local signer from a keystore or a private-key file; `MemorySubmitter` for unit tests, which records the transactions and returns the outcome that the test sets.
 - Guarantees: `send` sends the transaction as it is; `estimate` and `send` use the chain ID of the deployment.
-- Errors: `Reverts { error }`, with `PreExistingNullifier`, `NonExistingRoot` and the other errors of the verifier decoded with the bindings; `WrongChain`, if the chain ID of the provider is not the settlement chain of the deployment; `InsufficientFunds` for the gas; transport errors.
+- Errors: `Reverts { error }`, with `PreExistingNullifier`, `NonExistingRoot` and the other errors of the verifier decoded with the bindings; `WrongChain`, if the chain ID of the provider is not the settlement chain of the deployment; `InsufficientFunds` for the gas; `Sign`, if the gas key does not sign; `Transport` for the other errors of the settlement chain.
 - Contract tests: a valid transaction gives an estimate and a receipt in a block; a transaction with a spent nullifier gives `Reverts { PreExistingNullifier }` from `estimate`; `status` of an unknown hash gives unknown; the signature of an announcement recovers `submitter()`.
