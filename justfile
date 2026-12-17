@@ -303,13 +303,15 @@ crates-tooling:
 crates-build *args:
     cargo build --workspace --all-targets {{ args }}
 
-# Run the crate tests that need no prover
+# Run the crate tests that need no prover with cargo-nextest, then the doctests, which nextest does not run
 crates-test *args:
-    cargo test --workspace {{ args }}
+    cargo nextest run --workspace {{ args }}
+    cargo test --workspace --doc {{ args }}
 
-# Run all crate tests, also those that prove transactions and execute them on anvil; one thread, since each proof uses all cores
+# Run all crate tests, also those that prove transactions and execute them on anvil; `.config/nextest.toml` limits the tests that prove at one time
 crates-test-slow *args: circuits-keys
-    NARGO={{ nargo }} BB={{ bb }} cargo test --workspace --all-features {{ args }} -- --test-threads 1
+    NARGO={{ nargo }} BB={{ bb }} cargo nextest run --workspace --all-features {{ args }}
+    cargo test --workspace --all-features --doc {{ args }}
 
 # Print the time of each step of a rotation for 1, 8 and 32 tokens, the scan time against the number of discovery keys, and the restore time of an identity that rotated three times as Markdown tables
 crates-rotation-times: circuits-keys

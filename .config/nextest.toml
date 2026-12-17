@@ -1,0 +1,40 @@
+# The test settings of cargo-nextest, which `just crates-test` and `just crates-test-slow` run. Nextest runs each test in
+# its own process, and the tests in parallel. It does not run the doctests: the recipes run them with `cargo test --doc`.
+
+[test-groups]
+# Each proof of bb and of the gnark wrap uses all cores. A proving test uses up to 6.6 GB, and the setup of the wrap of
+# `anoma-groth16-wrap` up to 13 GB. A test of the group takes 4 of its 16 threads, so at most 4 tests of the group run
+# at one time.
+prover = { max-threads = 16 }
+# The wrap tests share one setup and one wrap under a lock, so the first test makes them and the others wait. One test at
+# a time keeps the waiting tests out of the slots of the prover group.
+groth16-wrap = { max-threads = 1 }
+
+[profile.default]
+# A test that runs longer than 1 minute shows as slow, and nextest stops it after 3 minutes.
+slow-timeout = { period = "60s", terminate-after = 3 }
+
+# The test binaries that prove with bb or wrap with gnark. A test of these binaries that does not prove takes seconds.
+[[profile.default.overrides]]
+filter = """
+binary_id(anoma-prover::action)
+| binary_id(anoma-prover::transaction)
+| binary_id(anoma-token::token_logic)
+| binary_id(/^anoma-solver::(fee|key_events|minimum_fee|open|settle)$/)
+| binary_id(anoma-solver-service::round)
+| (package(anoma-integration-test) & kind(test) & !binary_id(/^anoma-integration-test::(alloy_submitter|p256_account|wallet_rpc_interfaces)$/))
+"""
+test-group = "prover"
+threads-required = 4
+# The longest proving test took 308 s alone and 859 s next to three others; nextest stops a proving test after 30 minutes.
+slow-timeout = { period = "60s", terminate-after = 30 }
+
+[[profile.default.overrides]]
+filter = "binary_id(anoma-groth16-wrap::wrap)"
+test-group = "groth16-wrap"
+slow-timeout = { period = "60s", terminate-after = 30 }
+
+# The tests that took the longest alone (from 173 s to 308 s) start first, so that no long test starts at the end.
+[[profile.default.overrides]]
+filter = "binary_id(/^anoma-integration-test::(intent_infrastructure_(announce|fee|open|operator)|wallet_intents)$/)"
+priority = 10

@@ -3,7 +3,17 @@ name: Contracts
 on:
   push:
     branches: [main]
+  # The contract tests run `crates/belt-ffi`, which uses `crates/arm`, and the bindings check writes `crates/bindings`.
   pull_request:
+    paths:
+      - "contracts/**"
+      - "crates/arm/**"
+      - "crates/belt-ffi/**"
+      - "crates/bindings/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "justfile"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 # Each job states the permissions that it needs.
@@ -36,6 +46,9 @@ jobs:
 
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
+        # The bindings check compares with bindings that this forge version generated.
+        with:
+          version: v1.10.1
 
       - name: Show Foundry version
         run: forge --version
@@ -76,6 +89,9 @@ jobs:
       # The differential tests run a Rust binary, which `just contracts-test` builds.
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
 
       - name: Run Forge tests
         run: just contracts-test

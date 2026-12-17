@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      BB_VERSION: 6.1.0
 
     steps:
       - name: Checkout repository
@@ -39,11 +41,21 @@ jobs:
         with:
           toolchain: 1.0.0
 
+      - name: Cache bb
+        id: bb-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bb
+          key: bb-${{ runner.os }}-${{ runner.arch }}-${{ env.BB_VERSION }}
+
       - name: Install bb
+        if: steps.bb-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL https://raw.githubusercontent.com/AztecProtocol/aztec-packages/v6.1.0/barretenberg/bbup/install | bash
-          "$HOME/.bb/bbup" --version 6.1.0
-          echo "$HOME/.bb" >> "$GITHUB_PATH"
+          curl -fsSL "https://raw.githubusercontent.com/AztecProtocol/aztec-packages/v$BB_VERSION/barretenberg/bbup/install" | bash
+          "$HOME/.bb/bbup" --version "$BB_VERSION"
+
+      - name: Add bb to the path
+        run: echo "$HOME/.bb" >> "$GITHUB_PATH"
 
       - name: Show the Noir and bb versions
         run: nargo --version && bb --version
