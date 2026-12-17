@@ -95,6 +95,8 @@ jobs:
         # Only `next` saves the cache: a pull request reads it, and pull request caches would push it out of the size limit.
         with:
           save-if: ${{ github.ref == 'refs/heads/next' }}
+          # The crates and contracts test jobs have the same job id, which is part of the default key.
+          key: contracts
 
       - name: Run Forge tests
         run: just contracts-test
