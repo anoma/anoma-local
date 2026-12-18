@@ -86,7 +86,7 @@ pub struct ChainUpdate {
 
 - Implementations: `RpcChainReader::new(provider, verifier, block_range)` (`eth_getLogs` of `ActionExecuted`, `DiscoveryPayload` and `ResourcePayload` in ranges of at most `block_range` blocks, from the deployment block, on the settlement chain; if the hash of the last block of a range changes during the request, it gives no events and keeps the cursor); `MemoryChainReader` for unit tests. A later feature on sync adds an implementation that does not need every event.
 - Guarantees: the events come in chain order, with no gap and no repeat between two reads; the wallet keeps the commitment tree with `anoma_arm::belt::Belt` and asks no single path or nullifier, so the provider learns no resource of the user (constitution III).
-- Reorgs: the cursor holds the hash of the block before it. If that block is no longer in the chain, `read` returns `ReadError::Reorged`, and the wallet removes the chain events from its store and reads again from the deployment block (research D9).
+- Reorgs: the cursor holds the hash of the block before it. If that block is no longer in the chain, `read` returns `ReadError::Reorged`. Spec 004 defines how the wallet then rewinds: see `specs/004-reorg-rewind/contracts/interfaces.md`.
 - Contract tests: two reads with the cursor of the first give the events of one read; a reorg gives `Reorged`.
 
 ## WalletStore

@@ -46,7 +46,7 @@ The resource machine in `crates/arm`, the provers of actions and transactions, t
 | `TransactionSubmitter` | `anoma_solver_service::submitter` | `AlloySubmitter`, which signs with the key of the gas address | Estimates and sends a proved transaction to the AnomaVerifier, pays its gas, tells whether a block holds it, and signs the announcement for the gas address |
 | `KeyStateReader` | `anoma_wallet::resolver` | `RpcKeyStateReader`, `MemoryKeyStateReader` | Reads the key events of an identifier on its home chain |
 | `KeyEventSubmitter` | `anoma_wallet::submit` | `EthereumKeyEventSubmitter`, `MemoryKeyEventSubmitter` | Creates the account of an identity with its inception if it has no code, then puts a signed key event on the home chain, and pays the gas |
-| `ChainReader` | `anoma_wallet::chain` | `RpcChainReader`, `MemoryChainReader` | Gives the events of the AnomaVerifier on the settlement chain in chain order, and tells the wallet of a reorg |
+| `ChainReader` | `anoma_wallet::chain` | `RpcChainReader`, `MemoryChainReader` | Gives the events of the AnomaVerifier on the settlement chain in chain order, the hash of a block and the finalized block, and tells the wallet of a reorg |
 | `WalletStore` | `anoma_wallet::store` | `SqlCipherStore`, `MemoryStore` | Keeps the identities, the keys, the resources, the intents and the transactions of the wallet on the device, in atomic transactions |
 
 Each implementation must keep these constraints:
