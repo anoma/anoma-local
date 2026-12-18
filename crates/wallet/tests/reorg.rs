@@ -1,10 +1,11 @@
 //! The scan tests of spec 004 on the memory chains: the rewind to the newest checkpoint that the chain still has after
-//! a reorg (US1), and the final block (US2).
+//! a reorg (US1), the final block (US2), and an earlier store and an RPC that is behind (US3).
 
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anoma_arm::Fr;
@@ -16,7 +17,9 @@ use anoma_wallet::chain::{
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::scan::Rewind;
-use anoma_wallet::store::{IdentityKind, MemoryStore, ResourceRecord, StoreTx, WalletStore};
+use anoma_wallet::store::{
+    IdentityKind, MemoryStore, ResourceRecord, SqlCipherStore, StoreHeader, StoreTx, WalletStore,
+};
 use anoma_wallet::{SolverChoice, TokenKind, Wallet, WalletParts};
 use common::{DEPLOYMENT, HOME, POOL_LIFETIME, RecordingProver};
 
@@ -679,4 +682,128 @@ async fn scan_after_a_reorg_of_the_newest_block_makes_the_same_calls_for_100_and
         "the calls do not grow with the blocks before the final block (SC-003)"
     );
     Ok(())
+}
+
+/// The secret of the `SqlCipherStore` of the tests.
+const SECRET: &[u8] = b"correct horse battery staple";
+
+/// A wallet with the identity of `setup` on a `SqlCipherStore` of schema version 2 that scanned the chain of `setup`, as
+/// an earlier version of the wallet left it, opened again with this version.
+async fn wallet_of_schema_2(
+    setup: &Setup,
+    path: &Path,
+) -> anyhow::Result<Wallet<SqlCipherStore, MemoryKeyStateReader, CountingReader, MemoryIntentPool>>
+{
+    let mut wallet = Wallet::create(
+        SqlCipherStore::create(path, SECRET)?,
+        parts(setup.reader.clone()),
+    )
+    .await?;
+    wallet.create_identity(&setup.phrase)?;
+    wallet.scan().await?;
+    let (store, parts) = wallet.into_parts();
+    drop(store);
+    let key =
+        StoreHeader::from_json(&std::fs::read_to_string(StoreHeader::path(path))?)?.key(SECRET)?;
+    let connection = rusqlite::Connection::open(path)?;
+    connection.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(*key)))?;
+    // Schema 3 adds only the tables of the checkpoints.
+    connection.execute_batch(
+        "DROP TABLE checkpoints; DROP TABLE final_block; PRAGMA user_version = 2;",
+    )?;
+    drop(connection);
+    Ok(Wallet::open(SqlCipherStore::open(path, SECRET)?, parts).await?)
+}
+
+#[tokio::test]
+async fn scan_of_a_store_of_schema_2_continues_from_its_cursor_and_adds_checkpoints()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("wallet.db");
+    let mut setup = Setup::new().await?;
+    let mut received = vec![setup.receive(1)?, setup.receive(2)?];
+    let mut wallet = wallet_of_schema_2(&setup, &path).await?;
+    received.push(setup.receive(3)?);
+    let newest = setup.chain.height() - 1;
+    setup.reader.take_calls();
+
+    let report = wallet.scan().await?;
+
+    assert_eq!(report.rewind, None);
+    assert_eq!(
+        setup.reader.take_calls().event_blocks,
+        [newest].into(),
+        "the scan reads only the block after the cursor"
+    );
+    assert_eq!(
+        wallet
+            .resources()?
+            .iter()
+            .map(|record| record.commitment)
+            .collect::<BTreeSet<_>>(),
+        received.iter().map(Resource::commitment).collect()
+    );
+    let (mut store, _) = wallet.into_parts();
+    let checkpoints = store.transaction(|tx| -> Result<_, anyhow::Error> {
+        Ok((tx.checkpoints()?, tx.final_block()?))
+    })?;
+    assert_eq!(checkpoints, (vec![setup.checkpoint(newest).await?], None));
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_of_a_store_of_schema_2_whose_cursor_block_left_the_chain_reads_again_from_the_deployment_block()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("wallet.db");
+    let mut setup = Setup::new().await?;
+    let kept = setup.receive(1)?;
+    setup.receive(2)?;
+    let newest = setup.chain.height() - 1;
+    let mut wallet = wallet_of_schema_2(&setup, &path).await?;
+    setup.replace_with_empty_blocks(newest);
+
+    let report = wallet.scan().await?;
+
+    assert_eq!(
+        report.rewind,
+        Some(Rewind {
+            first_block: DEPLOYMENT.deployment_block,
+            from_deployment: true
+        }),
+        "the store of schema 2 has no checkpoint"
+    );
+    assert_eq!(
+        wallet
+            .resources()?
+            .iter()
+            .map(|record| record.commitment)
+            .collect::<Vec<_>>(),
+        [kept.commitment()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_with_a_reader_whose_chain_ends_before_the_cursor_rewinds_to_the_newest_checkpoint_that_it_has()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    for quantity in 1..=5 {
+        setup.receive(quantity)?;
+    }
+    setup.wallet.scan().await?;
+    let height = setup.chain.height() - 2;
+    setup.chain.remove_blocks(height);
+
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(
+        report.rewind,
+        Some(Rewind {
+            first_block: height,
+            from_deployment: false
+        }),
+        "the newest checkpoint that the reader has is its newest block"
+    );
+    setup.assert_same_as_a_restore().await
 }
