@@ -18,17 +18,30 @@ Jolt is the zkVM of a16z crypto: it proves the run of a RISC-V program. Akita is
 | Commitment tree | Merkle Mountain Belt with Poseidon2 nodes | Tree whose depth grows by one when it is full, with SHA-256 nodes, as in pa-evm (`contracts/src/libs/MerkleTree.sol` at `701a468`) |
 | Delta | Point on Grumpkin: each quantity times its kind base, plus `rcv` times the generator | A commitment on a lattice that adds up (to design, step 4) |
 | Signature in `token_logic` | ECDSA on P-256 | ML-DSA, FIPS 204 (step 5) |
-| Leaf proofs, on the device | One ZK UltraHonk proof for the compliance unit and one for each resource logic, KZG on BN254 | One Jolt proof for each action, Akita with Whiteout |
-| Step and root proofs, by any prover | UltraHonk recursion, KZG on BN254 | One Jolt guest program checks the proofs of the actions and the balance, Akita without zero knowledge |
+| Leaf proofs, on the device | One ZK UltraHonk proof for the compliance unit and one for each resource logic, KZG on BN254 | One Jolt proof for the compliance of each action and one for each resource logic, as in arm-risc0; Akita with Whiteout |
+| Step and root proofs, by any prover | UltraHonk recursion, KZG on BN254 | One Jolt aggregation guest checks the compliance and logic proofs of all actions and the balance, as `batch_aggregation` of arm-risc0; Akita without zero knowledge |
 | Check on chain | gnark Groth16 wrap on BN254 | Open: see "The check on chain" |
 
 Soundness of Akita and Whiteout is proved under Module-SIS in the classical random-oracle model (Whiteout paper, §2.6): the proof treats the hash as a random function and the attacker as a classical computer. A proof for an attacker with a quantum computer is open work.
+
+## The shape of the guest programs
+
+The Jolt code takes the layout of [anoma/arm-risc0](https://github.com/anoma/arm-risc0), the zkVM implementation of the resource machine with RISC Zero: `arm_core` for the types and the checks, `arm_gadgets` for checks that logics share, `arm` to prove and verify, one folder of `arm_circuits/` for each guest program, and `arm_tests`. Each guest program reads its witness, calls `constrain()` and returns its instance, so the tests run the same checks as plain code. Spec 005 starts this layout with `token_logic` (spec 005, research D14).
+
+A guest program can loop. So the guest programs do not copy the shapes that UltraHonk forces on the Noir circuits:
+
+- The compliance guest takes all consumed and created resources of an action, in any number, as the compliance guest of arm-risc0 does (`ComplianceWitness.resource_witnesses`). It needs no circuit for each count (`compliance_1` to `compliance_8`), and no step circuit that selects their keys.
+- It runs the checks of a consumed resource only for a consumed resource, and those of a created resource only for a created one. A slot of a Noir circuit computes both.
+- It computes a membership path to the depth of the root that it gets, not to a fixed maximum (spec 006, research D5).
+- The aggregation guest loops over the actions and their proofs, as `batch_aggregation` of arm-risc0, and replaces the chain of step proofs and the root proof.
+
+A Jolt proof shows its rounded trace length (Whiteout paper, §1.1), and a loop makes the trace longer for each resource and each level of the tree. The number of resources of an action is public already, because each of their tags is a public value, and the depth follows from the public root. A branch on a private value is different: a consumed ephemeral resource needs no membership path, so its run is shorter. The spec of step 6 must pad such runs, as spec 005 pads the skipped signature check (spec 005, FR-011).
 
 ## Steps
 
 ### 0. Measure Jolt (spec 005)
 
-A workspace `jolt/` builds Jolt and proves the statement of `token_logic` in four proof modes. It changes nothing in the stack. Its guest program uses the statement hashes of step 1, as spec 006 defines them, and not the Poseidon2 hashes of today, because that is the statement that Jolt will prove. So all its user stories can start now. Its code stays on the branch `heueristik/jolt-workspace`, with an open pull request, and merges into `next` with step 6.
+A workspace `jolt/`, in the layout of the section above, builds Jolt and proves the statement of `token_logic` in four proof modes. It changes nothing in the stack. Its guest program uses the statement hashes of step 1, as spec 006 defines them, and not the Poseidon2 hashes of today, because that is the statement that Jolt will prove. So all its user stories can start now. Its code stays on the branch `heueristik/jolt-workspace`, with an open pull request, and merges into `next` with step 6.
 
 ### 1. SHA-256 and the growing tree (protocol change, with step 6)
 
