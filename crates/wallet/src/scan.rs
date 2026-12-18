@@ -217,6 +217,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                 break;
             }
         }
+        self.move_final_block(cursor).await?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
@@ -288,6 +289,40 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             }
         }
         Ok(Some(candidates[high]))
+    }
+
+    /// Moves the final block to the finalized block of the chain, but not after the cursor block, and deletes the
+    /// checkpoints at or before it (D4). The final block does not move backward, and it does not move if the chain no
+    /// longer has the cursor block.
+    async fn move_final_block(&mut self, cursor: ChainCursor) -> Result<(), Error> {
+        let (Some(block), Some(hash)) = (cursor.next_block.checked_sub(1), cursor.last_block_hash)
+        else {
+            return Ok(());
+        };
+        let cursor_block = Checkpoint { block, hash };
+        let Some(finalized) = self
+            .parts
+            .chain
+            .finalized_block()
+            .await
+            .map_err(Error::chain)?
+        else {
+            return Ok(());
+        };
+        let moved = if finalized.block >= cursor_block.block {
+            cursor_block
+        } else {
+            finalized
+        };
+        let final_block = transact(&mut self.store, |tx| Ok(tx.final_block()?))?;
+        if final_block.is_some_and(|final_block| moved.block <= final_block.block) {
+            return Ok(());
+        }
+        // The finalized block is in the chain that the wallet read only if that chain has the cursor block after the answer.
+        if !self.has_checkpoint(cursor_block).await? {
+            return Ok(());
+        }
+        transact(&mut self.store, |tx| Ok(tx.set_final_block(&moved)?))
     }
 
     /// Whether the chain still has the block of the checkpoint.

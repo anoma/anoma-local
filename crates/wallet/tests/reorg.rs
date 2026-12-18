@@ -1,5 +1,5 @@
 //! The scan tests of spec 004 on the memory chains: the rewind to the newest checkpoint that the chain still has after
-//! a reorg (US1).
+//! a reorg (US1), and the final block (US2).
 
 mod common;
 
@@ -11,7 +11,7 @@ use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_intent_pool::MemoryIntentPool;
 use anoma_wallet::chain::{
-    ChainCursor, ChainReader, ChainUpdate, Checkpoint, MemoryChainReader, ReadError,
+    ChainCursor, ChainReader, ChainUpdate, Checkpoint, ExecutedAction, MemoryChainReader, ReadError,
 };
 use anoma_wallet::derivation::RecoveryPhrase;
 use anoma_wallet::resolver::MemoryKeyStateReader;
@@ -27,11 +27,16 @@ type TestWallet = Wallet<MemoryStore, MemoryKeyStateReader, CountingReader, Memo
 struct CountingReader {
     inner: MemoryChainReader,
     calls: Arc<Mutex<Calls>>,
+    /// A block from which the next call of `finalized_block` first replaces the blocks, as a reorg between the last
+    /// read and the answer of the finalized block does.
+    reorg_before_finalized: Arc<Mutex<Option<u64>>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Calls {
+    reads: u64,
     block_hashes: u64,
+    finalized_blocks: u64,
     /// The blocks of the events that the reads gave.
     event_blocks: BTreeSet<u64>,
 }
@@ -41,6 +46,7 @@ impl CountingReader {
         Self {
             inner,
             calls: Arc::default(),
+            reorg_before_finalized: Arc::default(),
         }
     }
 
@@ -63,6 +69,7 @@ impl ChainReader for CountingReader {
     async fn read(&self, cursor: ChainCursor) -> Result<ChainUpdate, ReadError<Infallible>> {
         let update = self.inner.read(cursor).await;
         let mut calls = self.calls();
+        calls.reads += 1;
         if let Ok(update) = &update {
             calls
                 .event_blocks
@@ -80,6 +87,19 @@ impl ChainReader for CountingReader {
     }
 
     async fn finalized_block(&self) -> Result<Option<Checkpoint>, Infallible> {
+        self.calls().finalized_blocks += 1;
+        let reorg = self
+            .reorg_before_finalized
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(block) = reorg {
+            let height = self.inner.height();
+            self.inner.remove_blocks(block);
+            for _ in block..height {
+                self.inner.push_block(Vec::new(), Vec::new());
+            }
+        }
         self.inner.finalized_block().await
     }
 }
@@ -165,6 +185,38 @@ impl Setup {
             .into_iter()
             .map(|record| (record.commitment, record))
             .collect())
+    }
+
+    /// The checkpoints and the final block of the store.
+    fn checkpoints(&self) -> anyhow::Result<(Vec<Checkpoint>, Option<Checkpoint>)> {
+        let mut store = self.wallet.store().clone();
+        Ok(store.transaction(|tx| -> Result<_, Infallible> {
+            Ok((tx.checkpoints()?, tx.final_block()?))
+        })?)
+    }
+
+    /// The checkpoint of block `block` of the chain as it is now.
+    async fn checkpoint(&self, block: u64) -> anyhow::Result<Checkpoint> {
+        let hash = self
+            .chain
+            .block_hash(block)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the chain has block {block}"))?;
+        Ok(Checkpoint { block, hash })
+    }
+
+    /// Checks SC-004: the store keeps no checkpoint at or before the final block.
+    fn assert_no_checkpoint_at_or_before_the_final_block(&self) -> anyhow::Result<()> {
+        let (checkpoints, final_block) = self.checkpoints()?;
+        if let Some(final_block) = final_block {
+            assert!(
+                checkpoints
+                    .iter()
+                    .all(|checkpoint| checkpoint.block > final_block.block),
+                "{checkpoints:?} after the final block {final_block:?}"
+            );
+        }
+        Ok(())
     }
 
     /// Checks SC-001: the chain events and the resources equal those of a wallet that restores from the phrase on the
@@ -388,4 +440,243 @@ async fn scan_after_a_deep_reorg_checks_a_number_of_blocks_that_grows_with_the_l
         "{checks} checks of block hashes, at most {bound}"
     );
     setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_sets_the_final_block_to_the_finalized_block_and_deletes_the_checkpoints_at_or_before_it()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    for quantity in 1..=5 {
+        setup.receive(quantity)?;
+    }
+    let newest = setup.chain.height() - 1;
+    let finalized = newest - 2;
+    setup.chain.set_finalized(Some(finalized));
+
+    setup.wallet.scan().await?;
+
+    let (checkpoints, final_block) = setup.checkpoints()?;
+    assert_eq!(final_block, Some(setup.checkpoint(finalized).await?));
+    assert_eq!(
+        checkpoints
+            .iter()
+            .map(|checkpoint| checkpoint.block)
+            .collect::<Vec<_>>(),
+        (finalized + 1..=newest).collect::<Vec<_>>(),
+        "the store keeps the checkpoints after the final block (SC-004)"
+    );
+    setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_sets_the_final_block_to_the_cursor_block_if_the_finalized_block_is_at_or_after_it()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    setup.receive(1)?;
+    setup.receive(2)?;
+    let newest = setup.chain.height() - 1;
+    setup.chain.set_finalized(Some(newest));
+
+    let report = setup.wallet.scan().await?;
+
+    let cursor_block = setup.checkpoint(newest).await?;
+    assert_eq!(
+        report.cursor,
+        Some(ChainCursor {
+            next_block: newest + 1,
+            last_block_hash: Some(cursor_block.hash),
+        }),
+        "the premise is that the cursor block is the newest block"
+    );
+    assert_eq!(setup.checkpoints()?, (Vec::new(), Some(cursor_block)));
+    setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_after_a_reorg_of_every_block_after_the_final_block_reads_again_from_the_block_after_it()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    for quantity in 1..=5 {
+        setup.receive(quantity)?;
+    }
+    let finalized = setup.chain.height() - 3;
+    setup.chain.set_finalized(Some(finalized));
+    setup.wallet.scan().await?;
+    setup.replace_with_empty_blocks(finalized + 1);
+
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(
+        report.rewind,
+        Some(Rewind {
+            first_block: finalized + 1,
+            from_deployment: false
+        })
+    );
+    setup.assert_no_checkpoint_at_or_before_the_final_block()?;
+    setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_after_a_reorg_of_the_final_block_reads_again_from_the_deployment_block()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    for quantity in 1..=5 {
+        setup.receive(quantity)?;
+    }
+    let finalized = setup.chain.height() - 3;
+    setup.chain.set_finalized(Some(finalized));
+    setup.wallet.scan().await?;
+    setup.replace_with_empty_blocks(finalized);
+
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(
+        report.rewind,
+        Some(Rewind {
+            first_block: DEPLOYMENT.deployment_block,
+            from_deployment: true
+        })
+    );
+    setup.assert_no_checkpoint_at_or_before_the_final_block()?;
+    setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_keeps_the_final_block_when_the_reader_reports_an_earlier_finalized_block()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    for quantity in 1..=5 {
+        setup.receive(quantity)?;
+    }
+    let finalized = setup.chain.height() - 2;
+    setup.chain.set_finalized(Some(finalized));
+    setup.wallet.scan().await?;
+    let kept = setup.checkpoints()?.1;
+    assert_eq!(
+        kept,
+        Some(setup.checkpoint(finalized).await?),
+        "the premise is a final block"
+    );
+    setup.receive(6)?;
+    setup.chain.set_finalized(Some(finalized - 2));
+
+    setup.wallet.scan().await?;
+
+    assert_eq!(
+        setup.checkpoints()?.1,
+        kept,
+        "the final block does not move backward"
+    );
+    setup.assert_no_checkpoint_at_or_before_the_final_block()?;
+    setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_keeps_each_checkpoint_when_the_reader_reports_no_finalized_block()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    for quantity in 1..=5 {
+        setup.receive(quantity)?;
+    }
+    let newest = setup.chain.height() - 1;
+    setup.chain.set_finalized(None);
+    setup.wallet.scan().await?;
+    let (checkpoints, final_block) = setup.checkpoints()?;
+    assert_eq!(
+        (checkpoints.len() as u64, final_block),
+        (newest + 1, None),
+        "the store keeps a checkpoint for each block with events"
+    );
+    setup.replace_with_empty_blocks(newest);
+
+    let report = setup.wallet.scan().await?;
+
+    assert_eq!(report.rewind.map(|rewind| rewind.first_block), Some(newest));
+    setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_does_not_move_the_final_block_after_a_reorg_before_the_answer_of_the_finalized_block()
+-> anyhow::Result<()> {
+    let mut setup = Setup::new().await?;
+    for quantity in 1..=5 {
+        setup.receive(quantity)?;
+    }
+    let newest = setup.chain.height() - 1;
+    let finalized = newest - 2;
+    setup.chain.set_finalized(Some(finalized));
+    *setup
+        .reader
+        .reorg_before_finalized
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(finalized + 1);
+
+    setup.wallet.scan().await?;
+
+    assert_eq!(
+        setup.checkpoints()?.1,
+        None,
+        "the chain no longer has the cursor block after the answer"
+    );
+    let report = setup.wallet.scan().await?;
+    assert_eq!(
+        report.rewind,
+        Some(Rewind {
+            first_block: finalized + 1,
+            from_deployment: false
+        }),
+        "the next scan rewinds"
+    );
+    assert_eq!(
+        setup.checkpoints()?.1,
+        Some(setup.checkpoint(finalized).await?)
+    );
+    setup.assert_no_checkpoint_at_or_before_the_final_block()?;
+    setup.assert_same_as_a_restore().await
+}
+
+#[tokio::test]
+async fn scan_after_a_reorg_of_the_newest_block_makes_the_same_calls_for_100_and_10000_blocks_before_the_final_block()
+-> anyhow::Result<()> {
+    let mut calls = Vec::new();
+    for before_final in [100u64, 10_000] {
+        let mut setup = Setup::new().await?;
+        for block in 0..before_final {
+            setup.chain.push_block(
+                vec![ExecutedAction {
+                    block: 0,
+                    nullifiers: Vec::new(),
+                    commitments: vec![Fr::from(block)],
+                }],
+                Vec::new(),
+            );
+        }
+        setup.chain.set_finalized(Some(before_final - 1));
+        for quantity in 1..=3 {
+            setup.receive(quantity)?;
+        }
+        setup.wallet.scan().await?;
+        setup.replace_with_empty_blocks(setup.chain.height() - 1);
+        setup.reader.take_calls();
+
+        let report = setup.wallet.scan().await?;
+
+        assert_eq!(
+            report.rewind.map(|rewind| rewind.first_block),
+            Some(before_final + 2)
+        );
+        let Calls {
+            reads,
+            block_hashes,
+            finalized_blocks,
+            ..
+        } = setup.reader.take_calls();
+        calls.push((reads, block_hashes, finalized_blocks));
+    }
+    assert_eq!(
+        calls[0], calls[1],
+        "the calls do not grow with the blocks before the final block (SC-003)"
+    );
+    Ok(())
 }
