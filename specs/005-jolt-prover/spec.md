@@ -114,8 +114,8 @@ These changes stay on the branch `heueristik/jolt-workspace` until the prover sw
 
 ### Key Entities
 
-- **Jolt workspace**: the folder `jolt/` with the host, the guest program and their pinned tools.
-- **Guest program**: the RISC-V program that checks the statement of `token_logic`. Its inputs are the public values and the private inputs, and a run with a failed check ends in a failure that the proof shows.
+- **Jolt workspace**: the folder `jolt/` with the host, the guest program and their pinned tools, in the layout of arm-risc0 (plan).
+- **Guest program**: the RISC-V program that checks the statement of `token_logic`. It reads the public values and the private inputs, gives the public values as its output, and a run with a failed check ends in a failure that the proof shows.
 - **Host**: the program that builds the inputs, runs the prover of a proof mode and verifies the proof.
 - **Proof mode**: one configuration of the Jolt prover:
   - **Dory**: the Dory commitment scheme, which uses pairings over BN254. Its proofs are not zero-knowledge.

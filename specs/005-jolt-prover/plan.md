@@ -13,7 +13,8 @@ The design in short (each decision is in [research.md](research.md)):
 - `jolt/` has its own lock file and toolchain, so the patches that Jolt needs do not reach the main workspace (D1).
 - The pin is the branch `whiteout/e2e`, the only revision with Akita and Whiteout (D2).
 - One copy of each Jolt crate needs a second URL for the Jolt repository and a patch that maps the Jolt crates of Akita to it. A probe resolved and type-checked this layout on 2026-12-18 (D3). The arkworks patch names the branch that Jolt names, and the lock file pins the commit (D4).
-- The host uses the low-level Jolt API, one build for each proof mode (D5). The guest program is a `no_std` crate. Its public values are its inputs, its private inputs are untrusted advice, and a failed check panics (D6).
+- The crates follow the layout of arm-risc0: `arm_core` for the types and the checks, `arm_gadgets` for the P-256 check, `arm` to build, prove and verify, `arm_circuits/token_logic` for the witness, the guest program and the measurement, and `arm_tests` for the fixtures and the tests (D14).
+- The prover crate uses the low-level Jolt API, one build for each proof mode (D5). The guest program reads the witness as untrusted advice, calls `constrain()` and returns the four public values as its output. A failed check panics (D6).
 - The guest program computes the statement hashes of spec 006 (SHA-256), the statement of the prover switch, with the SHA-256 inline of Jolt. Tests compare them with a reference that uses `sha2` (D7).
 - Each proof uses one trace length and one RAM size, so a proof does not show a skipped signature check (D8).
 
@@ -29,11 +30,11 @@ The design in short (each decision is in [research.md](research.md)):
 
 **Storage**: none.
 
-**Testing**: `cargo nextest` for the fast tests of the guest crate (plain code with the feature `host`) and of the host. The slow tests prove and verify in release, one run for each proof mode (FR-014). Fixtures: the keys, signatures and resources of the Noir tests of `token_logic`.
+**Testing**: `cargo nextest` for the fast tests in `arm_tests`, which run the checks of `arm_core`, `arm_gadgets` and the witness crate as plain code with the feature `host`. The slow tests prove and verify in release, one run for each proof mode (FR-014). Fixtures: the keys, signatures and resources of the Noir tests of `token_logic`.
 
 **Target Platform**: arm64 macOS and Linux x86_64 (CI on `ubuntu-latest`). The reference device for the measurement is the Apple M5 Pro with 64 GB of memory (spec 001, research D13).
 
-**Project Type**: a Rust workspace with one guest crate (library and RISC-V binary), one host crate (library, measurement binary, tests), recipes and one CI workflow.
+**Project Type**: a Rust workspace in the layout of arm-risc0 (D14): the libraries `arm_core`, `arm_gadgets` and `arm`, the three crates of the token logic (witness, guest program, measurement binary) and a test crate; recipes and one CI workflow.
 
 **Performance Goals**: no target. FR-015 measures each proof mode, and the research records it next to UltraHonk (SC-005). For scale only: the Whiteout paper proves an mDOC statement with two P-256 checks in 4.35 s on one thread of an Apple M4 Max (Table 8).
 
@@ -52,7 +53,7 @@ The design in short (each decision is in [research.md](research.md)):
 | III. Information flow | The private inputs are untrusted advice (D6). Each proof of a consumed token shows the same trace length and RAM size (FR-011, D8). Only Akita with Whiteout keeps the privacy of a recorded proof without a hardness assumption (D12). No Jolt proof leaves the device. | Pass |
 | IV. Client-side proving | The measurement gives the prove time of each proof mode on the reference device, with all threads and with one thread (FR-015). | Pass |
 | V. Verification | The AnomaVerifier does not change. No Jolt proof goes on chain, so there is no gas to report. | Pass |
-| VI. Interfaces | [contracts/guest-program.md](contracts/guest-program.md) defines the guest program, the host and the measurement binary; [contracts/recipes.md](contracts/recipes.md) defines the recipes and CI. The host is not an implementation of `CircuitProver`, because no caller of the stack uses it (spec, Non-goals). | Pass |
+| VI. Interfaces | [contracts/guest-program.md](contracts/guest-program.md) defines the guest program, the prover crate and the measurement binary; [contracts/recipes.md](contracts/recipes.md) defines the recipes and CI. The prover crate is not an implementation of `CircuitProver`, because no caller of the stack uses it (spec, Non-goals). | Pass |
 | VII. Simplicity | A second proof system in the repository is a second mechanism for leaf proofs. It is an experiment that no part of the stack calls, and the folder, its recipes and its workflow remove it. | Pass, with Complexity Tracking |
 | VIII. Legibility | `jolt/README.md` states the aim and that no part of the stack uses the workspace (D13). `CONTEXT.md` gets the terms zkVM, guest program and proof mode. The manifest explains the second URL in one comment line (D3). | Pass |
 | IX. Tests | Fast tests for each check and each failure of the guest program, also for each hash against a reference with `sha2` (D7). Slow tests for each proof mode (FR-014). | Pass |
@@ -69,11 +70,11 @@ Re-check after Phase 1: the data model and the contracts add no mechanism and no
 ```text
 specs/005-jolt-prover/
 ├── plan.md              # This file
-├── research.md          # D1–D13 and the results
+├── research.md          # D1–D14 and the results
 ├── data-model.md        # Inputs, derived values, proof modes, measurement row
 ├── quickstart.md        # Commands that check the feature
 ├── contracts/
-│   ├── guest-program.md # Guest program, host, measurement binary
+│   ├── guest-program.md # Guest program, prover crate, measurement binary
 │   └── recipes.md       # Recipes and CI
 ├── checklists/
 │   └── requirements.md
@@ -88,29 +89,48 @@ jolt/
 ├── Cargo.lock
 ├── rust-toolchain.toml      # 1.99.1, riscv64imac-unknown-none-elf (D9)
 ├── README.md                # Aim, status, commands, the second URL
-├── token-logic/             # anoma-jolt-token-logic: the guest program
-│   ├── Cargo.toml           # features: guest (no_std build), host (inlines on the host)
-│   ├── src/
-│   │   ├── lib.rs           # #[jolt::provable] token_logic, the checks as plain functions
-│   │   ├── main.rs          # The RISC-V binary
-│   │   ├── field.rs         # Field elements: decoding with the modulus check
-│   │   ├── hash.rs          # The statement hash of spec 006 and its domains (D7)
-│   │   ├── resource.rs      # Commitment, nullifier key commitment, nullifier
-│   │   └── signer.rs        # Key hash, low-s rule, ECDSA on P-256 over SHA-256
-│   └── tests/
-│       ├── fixtures/mod.rs  # The keys, signatures and resources of the Noir tests
-│       ├── reference/mod.rs # The statement hash with `sha2`
-│       ├── statement.rs     # Each accepted and each rejected case as plain code
-│       └── statement_hash.rs  # Each hash against the reference
-└── host/                    # anoma-jolt-host
-    ├── Cargo.toml           # features: zk, akita (D5), slow-tests
+├── arm_core/                # anoma-rm-jolt-core: types and checks with no prover, no_std (D14)
+│   └── src/
+│       ├── lib.rs
+│       ├── field.rs         # Field elements: decoding with the modulus check
+│       ├── hash.rs          # The statement hash of spec 006 and its domains (D7)
+│       ├── resource.rs      # Commitment, nullifier key commitment, nullifier
+│       ├── logic_instance.rs  # LogicInstance: the four public values of a logic proof
+│       └── resource_logic.rs  # The trait LogicCircuit: constrain() checks a witness and gives its LogicInstance
+├── arm_gadgets/             # anoma-rm-jolt-gadgets: checks that logics share, no_std
+│   └── src/
+│       ├── lib.rs
+│       └── authority.rs     # Key hash, low-s rule, ECDSA on P-256 over SHA-256
+├── arm/                     # anoma-rm-jolt: build, prove, verify; re-exports arm_core
+│   ├── Cargo.toml           # features: zk, akita (D5)
+│   └── src/
+│       ├── lib.rs           # build, prove, verify (contracts/guest-program.md)
+│       ├── mode.rs          # The proof mode of the build
+│       ├── io.rs            # The witness as untrusted advice, the output as the instance
+│       └── config.rs        # The fixed trace length and RAM size (D8)
+├── arm_circuits/            # One folder for each guest program
+│   └── token_logic/         # token-logic: the measurement (D11)
+│       ├── src/
+│       │   ├── lib.rs       # The measurement and its row
+│       │   └── main.rs      # The binary prove_times
+│       ├── tests/
+│       │   └── measurement_row.rs
+│       ├── witness/         # token-logic-witness: TokenLogicWitness and its LogicCircuit, no_std
+│       │   └── src/lib.rs
+│       └── guest/           # token-logic-guest: the guest program
+│           └── src/
+│               ├── lib.rs   # #[jolt::provable] token_logic: reads the witness, calls constrain(), returns the instance
+│               └── main.rs  # The RISC-V binary
+└── arm_tests/               # anoma-rm-jolt-tests: features host, zk, akita, slow-tests
     ├── src/
-    │   ├── lib.rs           # build, prove, verify (contracts/guest-program.md)
-    │   ├── mode.rs          # The proof mode of the build
-    │   ├── inputs.rs        # Encoding of the public values and the private inputs
-    │   ├── config.rs        # The fixed trace length and RAM size (D8)
-    │   └── bin/prove_times.rs  # The measurement (D11)
+    │   ├── lib.rs
+    │   ├── fixtures.rs      # The keys, signatures and resources of the Noir tests
+    │   └── reference.rs     # The statement hash with `sha2`
     └── tests/
+        ├── build.rs         # The guest program builds
+        ├── field.rs
+        ├── statement_hash.rs  # Each hash against the reference
+        ├── statement.rs     # Each accepted and each rejected case as plain code
         └── prove.rs         # Slow tests (FR-014)
 .github/workflows/jolt.yml
 justfile                     # jolt-* recipes, all-check
@@ -118,7 +138,7 @@ README.md                    # Row for jolt/, Jolt tools
 CONTEXT.md                   # zkVM, guest program, proof mode
 ```
 
-**Structure Decision**: One workspace with two crates, the guest program and the host, as the examples of Jolt (`examples/mdoc-verify`). The guest crate holds all checks, so the fast tests need no prover. The host holds everything that depends on the proof mode.
+**Structure Decision**: One workspace in the layout of arm-risc0 (D14). The checks are plain Rust in `arm_core`, `arm_gadgets` and the witness crate, so the fast tests need no prover. The guest program only reads the witness, calls `constrain()` and returns the instance. `arm` holds everything that depends on the proof mode.
 
 ## Complexity Tracking
 

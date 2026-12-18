@@ -86,7 +86,7 @@ A git revision names the content, so the second URL gives the same code as the f
 
 ## D5. The host: the low-level Jolt API, one build for each proof mode
 
-**Decision**: The host crate `anoma-jolt-host` calls `jolt-host`, `jolt-program`, `jolt-witness`, `jolt-prover` and `jolt-verifier` directly. It has the features `zk` and `akita`, which turn on the features of the same name in `jolt-prover` and `jolt-verifier`. The four proof modes are the four feature sets: none (Dory), `zk` (Dory with BlindFold), `akita` (Akita), `akita,zk` (Akita with Whiteout).
+**Decision**: The prover crate `anoma-rm-jolt` calls `jolt-host`, `jolt-program`, `jolt-witness`, `jolt-prover` and `jolt-verifier` directly. It has the features `zk` and `akita`, which turn on the features of the same name in `jolt-prover` and `jolt-verifier`. The four proof modes are the four feature sets: none (Dory), `zk` (Dory with BlindFold), `akita` (Akita), `akita,zk` (Akita with Whiteout).
 
 **Rationale**:
 
@@ -105,13 +105,13 @@ A git revision names the content, so the second URL gives the same code as the f
 - The host helpers of `jolt-sdk`: no Akita.
 - The profile tool of `jolt-prover` (`src/profile.rs`): it proves fixed workloads only.
 
-## D6. The guest program and its inputs
+## D6. The guest program: witness in, instance out
 
-**Decision**: The guest crate `anoma-jolt-token-logic` is a `no_std` library with a binary, as the guest `examples/mdoc-verify/guest` of the pinned revision. Its entry point `token_logic` has the attribute `#[jolt::provable]`. The four public values are its inputs. The private inputs are one `jolt::UntrustedAdvice` argument. A failed check panics. The host accepts only proofs whose panic flag is not set, and it compares the public values with its own (FR-012).
+**Decision**: The guest crate `token-logic-guest` is a `no_std` library with a binary, as the guest `examples/mdoc-verify/guest` of the pinned revision. Its entry point `token_logic` has the attribute `#[jolt::provable]`. It reads the `TokenLogicWitness` as one `jolt::UntrustedAdvice` argument, calls `constrain()`, and returns the `LogicInstance`, the four public values, as its output. The guest programs of arm-risc0 commit their instance in the same way (D14). A failed check panics. The prover crate accepts only proofs whose panic flag is not set and whose output is the instance that the caller gives (FR-012).
 
 **Rationale**:
 
-- The inputs of a provable function are public, and untrusted advice is private. The test `akita_zk_private_advice_marginals` of `crates/jolt-prover/tests/akita_zk_e2e.rs` checks the privacy of untrusted advice with Whiteout.
+- The inputs and the output of a provable function are public, and untrusted advice is private. The program input and output of Jolt holds the inputs, the outputs and the panic flag (`common/src/jolt_device.rs`). The test `akita_zk_private_advice_marginals` of `crates/jolt-prover/tests/akita_zk_e2e.rs` checks the privacy of untrusted advice with Whiteout.
 - A run that panics ends at `ebreak`, and the proof proves the public panic flag (`crates/jolt-prover/tests/support/mod.rs`, field `panics`). The verify function of `jolt-sdk` takes the panic flag as an input (`jolt-sdk/macros/src/lib.rs`). So the verifier, not the prover, rejects a run with a failed check.
 - The inlines `jolt-inlines-sha2` and `jolt-inlines-p256` give SHA-256 and ECDSA on P-256. With their feature `host`, they run as plain code on the host (`jolt-inlines/p256/src/sdk.rs`: "`ark_secp256r1` arithmetic on host builds"), so the fast tests run the checks without a proof (FR-010).
 - The guest program checks that s is at most half of the group order before it calls the ECDSA check, because the circuit accepts only a low s (`circuits/crates/token_logic/src/public_key.nr`).
@@ -122,6 +122,7 @@ A git revision names the content, so the second URL gives the same code as the f
 
 - A guest with the standard library: it needs the ZeroOS toolchain, a further download (`crates/jolt-host/src/program.rs`: target `riscv64imac-zero-linux-musl`).
 - Trusted advice for the private inputs: a third party commits to trusted advice before the proof, which the token logic does not need.
+- The four public values as inputs of the provable function (the first version of this plan): it proves the same statement, but the compliance guest of the prover switch computes its instance, as in arm-risc0, and one shape for all guest programs is simpler.
 
 ## D7. Field elements and the statement hash in the guest program
 
@@ -190,7 +191,7 @@ This decision changed on 2026-12-18. The first version of this plan gave the gue
 
 ## D11. The measurement
 
-**Decision**: The binary `prove_times` of the host proves the statement for a consumed persistent token with a signature of its owner. It builds the guest program, traces it and preprocesses once, then proves and verifies three times, as the benchmark `crates/integration-test/benches/prove_times.rs` does (`ROUNDS = 3`). It prints one Markdown row with the values of data-model.md. The recipe `jolt-prove-times` runs it for each proof mode, once with all threads and once with `RAYON_NUM_THREADS=1`, and prints the table with the device, the date and `jolt_rev`. The peak memory is the maximum resident set size of the process (`getrusage`), so each row runs in its own process. The proof size is the length of the proof under `bincode` with the standard configuration, as the profile tool of Jolt measures it (`crates/jolt-prover/src/profile.rs`). The UltraHonk time comes from the row of the same consumed token in the output of `just crates-prove-times` on the same device.
+**Decision**: The binary `prove_times` of the crate `token-logic` proves the statement for a consumed persistent token with a signature of its owner. It builds the guest program, traces it and preprocesses once, then proves and verifies three times, as the benchmark `crates/integration-test/benches/prove_times.rs` does (`ROUNDS = 3`). It prints one Markdown row with the values of data-model.md. The recipe `jolt-prove-times` runs it for each proof mode, once with all threads and once with `RAYON_NUM_THREADS=1`, and prints the table with the device, the date and `jolt_rev`. The peak memory is the maximum resident set size of the process (`getrusage`), so each row runs in its own process. The proof size is the length of the proof under `bincode` with the standard configuration, as the profile tool of Jolt measures it (`crates/jolt-prover/src/profile.rs`). The UltraHonk time comes from the row of the same consumed token in the output of `just crates-prove-times` on the same device.
 
 **Rationale**: One process for each row keeps the peak memory of one proof mode apart from the others. Three runs and the median follow the existing benchmark. The serialization of Jolt keeps the proof sizes comparable with the numbers of Jolt and of the Whiteout paper.
 
@@ -218,6 +219,29 @@ So only Akita with Whiteout keeps the privacy of a recorded proof if BN254 break
 **Costs**: A reader of the repository can take the Jolt workspace for a part of the stack. `jolt/README.md` states in its first paragraph that it is an experiment that no part of the stack uses.
 
 **Rejected**: No experiment until Jolt has an audit: then the project has no numbers to decide whether an audit of Jolt is worth its cost.
+
+## D14. Crates as in arm-risc0
+
+**Decision**: The workspace takes the layout of [anoma/arm-risc0](https://github.com/anoma/arm-risc0) (main, read on 2026-12-18), the zkVM implementation of the resource machine with RISC Zero:
+
+- `arm_core` (`anoma-rm-jolt-core`): the types and the checks that need no prover: field elements, the statement hash, the resource, the `LogicInstance` and the trait `LogicCircuit`, whose `constrain()` checks a witness and gives its instance. It is `no_std`, and of Jolt it uses only the SHA-256 inline.
+- `arm_gadgets` (`anoma-rm-jolt-gadgets`): checks that more than one logic can use. Here it is the P-256 check of `token_logic`.
+- `arm` (`anoma-rm-jolt`): build, prove and verify for the proof mode of the build, generic over the witness and the instance. It re-exports `arm_core`.
+- `arm_circuits/token_logic`: the witness crate `token-logic-witness` with `TokenLogicWitness` and its `LogicCircuit`, the guest program `token-logic-guest`, and the crate `token-logic` with the measurement binary.
+- `arm_tests` (`anoma-rm-jolt-tests`): the fixtures, the reference statement hash, the fast tests and the slow tests.
+
+**Rationale**:
+
+- arm-risc0 separates the checks (`arm_core`), the checks that logics share (`arm_gadgets`), the prover (`arm`), one folder for each guest program (`arm_circuits/`) and the test crates (`arm_tests/`). Each of its guest programs reads its witness, calls `constrain()` and commits the instance (`arm_circuits/trivial_logic/methods/guest/src/main.rs`). With the same layout, the prover switch adds the compliance, the other logics and the aggregation as more folders of `arm_circuits/`, and they share `arm_core`, `arm_gadgets` and `arm`.
+- The checks are plain Rust in libraries, so the fast tests run them without a prover (FR-010), and the guest program has no check of its own.
+- `arm_core` does not use P-256, as `arm_core` of arm-risc0 does not use k256 (its README). So a guest program with no signature does not build the P-256 code.
+
+**Costs**: seven crates for one guest program, where Jolt's examples use two. The folder names repeat `crates/arm` of the stack, which is a different crate with the Poseidon2 hashes; the crate names start with `anoma-rm-jolt` to keep them apart.
+
+**Rejected**:
+
+- Two crates, a guest crate with all checks and a host, as `examples/mdoc-verify` of Jolt (the first version of this plan): the compliance and the other logics of the prover switch could not share the checks and the prover without a move.
+- The crates of arm-risc0 as dependencies: they have another resource format, with other hash inputs and a delta on secp256k1 (the `k256` patch of its guest programs). The prover switch can choose that format. This feature measures the statement of spec 006.
 
 ## Results
 

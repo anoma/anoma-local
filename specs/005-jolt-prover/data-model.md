@@ -1,6 +1,6 @@
 # Data Model: Prove the Token Logic With the Jolt zkVM in Its Own Workspace
 
-This feature stores no data. The entities below are the values that pass between the host and the guest program, and the values of the measurement. The terms follow `CONTEXT.md` and the spec.
+This feature stores no data. The entities below are the values that pass between the prover crate and the guest program, and the values of the measurement. The terms follow `CONTEXT.md` and the spec.
 
 ## Field element
 
@@ -10,7 +10,7 @@ This feature stores no data. The entities below are the values that pass between
 
 ## Public values
 
-The public inputs of `token_logic`, in this order (`circuits/crates/token_logic/src/main.nr`):
+The `LogicInstance` of `arm_core`: the public inputs of `token_logic`, in this order (`circuits/crates/token_logic/src/main.nr`). The guest program returns it as its output:
 
 | Field | Type | Rule |
 |---|---|---|
@@ -19,11 +19,11 @@ The public inputs of `token_logic`, in this order (`circuits/crates/token_logic/
 | `action_tree_root` | field element | The root that the signer signs. |
 | `app_data_hash` | field element | Not checked, as in the circuit. |
 
-The proof binds the public values: the verifier gets them from the host, and a changed value makes the proof fail (FR-012, SC-003).
+The proof binds the public values: the verifier gets the instance from its caller, and a changed value makes the proof fail (FR-012, SC-003).
 
 ## Private inputs
 
-The private inputs of `token_logic`, which the guest program reads as untrusted advice, so that the proof does not show them (research D6):
+The private inputs of `token_logic`. The `TokenLogicWitness` of `token-logic-witness` holds them and the four public values, and the guest program reads it as untrusted advice, so that the proof does not show the private inputs (research D6). `constrain()` runs the checks of Run outcome and returns the four public values as the `LogicInstance`:
 
 | Field | Type | Rule |
 |---|---|---|
