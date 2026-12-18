@@ -77,3 +77,11 @@ The terms internal identity, external identity and identity name come from the i
 - **Gas address**: the EVM address from which a solver sends transactions and pays their gas. Its key is not a key of the solver identity.
 - **Surplus**: what is left of a kind after the solver fills the chosen intents. The solver creates it for itself from an ephemeral resource of quantity 0.
 - **Fee payload**: the data that a solver needs to balance a partial transaction that leaves a fee, and to take the fee: the kind and the quantity of the fee and the rcv sum of the partial transaction. The wallet encrypts it to each solver that the user chooses, and to the open keys for an open submission, in the app data of the first created resource.
+
+## Chain reads
+
+- **Cursor**: the next block of the settlement chain that the wallet reads, and the hash of the block before it.
+- **Reorg**: a change of the chain that replaces one or more blocks that the wallet read.
+- **Checkpoint**: a block that the wallet read, and its hash. The wallet keeps one for each block after its final block in which it read an event of the AnomaVerifier, for the block before its cursor, and for its final block.
+- **Final block**: the newest block that the wallet read at or before the finalized block that the RPC reports, with its hash. The chain does not replace it, and it never moves backward.
+- **Rewind**: after a reorg, the removal of the chain events after the newest checkpoint that the chain still has, and the read again from the block after it.
