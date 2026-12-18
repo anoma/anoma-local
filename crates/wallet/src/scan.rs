@@ -14,7 +14,7 @@ use anoma_discovery::{Discovery, GrumpkinDiscovery};
 use anoma_intent::Terms;
 use anoma_intent_pool::IntentPool;
 
-use crate::chain::{ChainCursor, ChainReader, ChainUpdate, PayloadKind, ReadError};
+use crate::chain::{ChainCursor, ChainReader, ChainUpdate, Checkpoint, PayloadKind, ReadError};
 use crate::identity::{InternalIdentity, SignedKeyEvent};
 use crate::resolver::{KeyStateReader, check_key_events};
 use crate::rotation::plan_earlier_moves;
@@ -46,8 +46,8 @@ pub struct ScanReport {
     pub cancelled_intents: Vec<u64>,
     /// Each transaction in the pool, with its age.
     pub pending: Vec<PendingTransaction>,
-    /// Whether a reorg made the scan read again from the deployment block.
-    pub reorged: bool,
+    /// The rewind of this scan, if a reorg made the wallet read blocks again.
+    pub rewind: Option<Rewind>,
     /// The cursor after the scan.
     pub cursor: Option<ChainCursor>,
     /// The key events of the wallet that a key event of the home chain with the same sequence number replaced since
@@ -63,6 +63,15 @@ pub struct ScanReport {
     pub moves: Vec<u64>,
     /// The unspent resources of earlier key events that the scan did not move.
     pub unmoved: Vec<UnmovedResource>,
+}
+
+/// The blocks that a scan read again after a reorg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rewind {
+    /// The first block that the wallet read again; the earliest one if the scan rewound more than one time.
+    pub first_block: u64,
+    /// Whether the chain had no checkpoint of the wallet, so that the wallet read again from the deployment block.
+    pub from_deployment: bool,
 }
 
 /// A key event of an identity of the wallet.
@@ -92,7 +101,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
     /// Reads the settlement chain after the cursor of the store, keeps its commitments and nullifiers, finds the new
     /// resources of the published external identity of each key event and of each unpublished external identity that
     /// an intent took (FR-025), and derives the state of each resource, each transaction and each intent. After a
-    /// reorg, it reads again from the deployment block.
+    /// reorg, it reads again from the newest checkpoint that the chain still has.
     pub async fn scan(&mut self) -> Result<ScanReport, Error> {
         let start = ChainCursor::start(self.parts.deployment.deployment_block);
         let (mut cursor, receivers, mut known) = transact(&mut self.store, |tx| {
@@ -123,10 +132,10 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                     });
                 }
             }
-            let known: BTreeSet<Fr> = tx
+            let known: BTreeMap<Fr, u64> = tx
                 .resources()?
                 .iter()
-                .map(|record| record.commitment)
+                .map(|record| (record.commitment, record.block))
                 .collect();
             Ok((tx.chain_cursor()?.unwrap_or(start), receivers, known))
         })?;
@@ -137,22 +146,40 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             let update = match self.parts.chain.read(cursor).await {
                 Ok(update) => update,
                 Err(ReadError::Reorged) => {
-                    // The store keeps the hash of no earlier block, so the wallet cannot find the last common block.
-                    report.reorged = true;
+                    let common = self.newest_common_checkpoint(cursor).await?;
+                    let restart = common.map_or(start, |checkpoint| ChainCursor {
+                        next_block: checkpoint.block + 1,
+                        last_block_hash: Some(checkpoint.hash),
+                    });
+                    report.rewind = Some(Rewind {
+                        first_block: report.rewind.map_or(restart.next_block, |rewind| {
+                            rewind.first_block.min(restart.next_block)
+                        }),
+                        from_deployment: common.is_none()
+                            || report.rewind.is_some_and(|rewind| rewind.from_deployment),
+                    });
                     transact(&mut self.store, |tx| {
-                        tx.revert_chain_events(start.next_block)?;
-                        Ok(tx.set_chain_cursor(&start)?)
+                        tx.revert_chain_events(restart.next_block)?;
+                        Ok(tx.set_chain_cursor(&restart)?)
                     })?;
-                    blocks.clear();
-                    cursor = start;
+                    blocks.retain(|_, &mut block| block < restart.next_block);
+                    cursor = restart;
                     continue;
                 }
                 Err(ReadError::Reader(error)) => return Err(Error::chain(error)),
             };
-            let found: Vec<ResourceRecord> = discover(&receivers, &update)
-                .into_iter()
-                .filter(|record| known.insert(record.commitment))
-                .collect();
+            let mut found = Vec::new();
+            // The resources that a read after a rewind found again in another block (D10).
+            let mut moved: BTreeMap<Fr, u64> = BTreeMap::new();
+            for record in discover(&receivers, &update) {
+                match known.insert(record.commitment, record.block) {
+                    None => found.push(record),
+                    Some(block) if block != record.block => {
+                        moved.insert(record.commitment, record.block);
+                    }
+                    Some(_) => {}
+                }
+            }
             transact(&mut self.store, |tx| {
                 for action in &update.actions {
                     tx.add_chain_events(action.block, &action.commitments, &action.nullifiers)?;
@@ -160,8 +187,21 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                 for record in &found {
                     tx.put_resource(record)?;
                 }
+                if !moved.is_empty() {
+                    for record in tx.resources()? {
+                        if let Some(&block) = moved.get(&record.commitment) {
+                            tx.put_resource(&ResourceRecord { block, ..record })?;
+                        }
+                    }
+                }
+                tx.add_checkpoints(&update.checkpoints)?;
                 Ok(tx.set_chain_cursor(&update.cursor)?)
             })?;
+            for record in &mut report.found {
+                if let Some(&block) = moved.get(&record.commitment) {
+                    record.block = block;
+                }
+            }
             report.found.extend(found);
             for action in &update.actions {
                 blocks.extend(
@@ -204,6 +244,61 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
         self.read_home_chain(&mut report).await?;
         self.move_late_resources(&mut report).await?;
         Ok(report)
+    }
+
+    /// The newest checkpoint that the chain still has, after a read from `cursor` gave `Reorged`, or `None` if the chain has
+    /// none (D3). The checkpoints from the newest are in the chain from one position on, so the search checks the
+    /// positions 0, 1, 3, 7, … and then searches between the last two.
+    async fn newest_common_checkpoint(
+        &mut self,
+        cursor: ChainCursor,
+    ) -> Result<Option<Checkpoint>, Error> {
+        let (stored, final_block) = transact(&mut self.store, |tx| {
+            Ok((tx.checkpoints()?, tx.final_block()?))
+        })?;
+        // The chain no longer has the block before the cursor.
+        let candidates: Vec<Checkpoint> = stored
+            .into_iter()
+            .rev()
+            .filter(|checkpoint| checkpoint.block + 1 < cursor.next_block)
+            .chain(final_block)
+            .collect();
+        let Some(last) = candidates.len().checked_sub(1) else {
+            return Ok(None);
+        };
+        // Each candidate before `low` is not in the chain.
+        let mut low = 0;
+        let mut position = 0;
+        let mut high = loop {
+            if self.has_checkpoint(candidates[position]).await? {
+                break position;
+            }
+            if position == last {
+                return Ok(None);
+            }
+            low = position + 1;
+            position = (2 * position + 1).min(last);
+        };
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.has_checkpoint(candidates[middle]).await? {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        Ok(Some(candidates[high]))
+    }
+
+    /// Whether the chain still has the block of the checkpoint.
+    async fn has_checkpoint(&self, checkpoint: Checkpoint) -> Result<bool, Error> {
+        let hash = self
+            .parts
+            .chain
+            .block_hash(checkpoint.block)
+            .await
+            .map_err(Error::chain)?;
+        Ok(hash == Some(checkpoint.hash))
     }
 
     /// Reads the key events of each identity on the home chain, and derives the state of each key event of the wallet

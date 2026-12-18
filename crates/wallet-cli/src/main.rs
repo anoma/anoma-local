@@ -2024,10 +2024,15 @@ fn scan_output(report: &ScanReport) -> Output {
             }
         ));
     }
-    if report.reorged {
-        text.push_str(
+    match report.rewind {
+        Some(rewind) if rewind.from_deployment => text.push_str(
             "the chain had a reorg: the wallet read it again from the deployment block\n",
-        );
+        ),
+        Some(rewind) => text.push_str(&format!(
+            "the chain had a reorg: the wallet read it again from block {}\n",
+            rewind.first_block
+        )),
+        None => {}
     }
     let next_block = report.cursor.map(|cursor| cursor.next_block);
     if let Some(next_block) = next_block {
@@ -2064,8 +2069,63 @@ fn scan_output(report: &ScanReport) -> Output {
             "otherKeyEvents": key_event_ids_json(&report.other_key_events),
             "moves": report.moves,
             "unmoved": unmoved_json(&report.unmoved),
-            "reorged": report.reorged,
+            "reorged": report.rewind.is_some(),
+            "rewindFrom": report.rewind.map(|rewind| rewind.first_block),
+            "rewindFromDeployment": report.rewind.is_some_and(|rewind| rewind.from_deployment),
             "nextBlock": next_block,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anoma_wallet::scan::{Rewind, ScanReport};
+    use serde_json::json;
+
+    use super::scan_output;
+
+    #[test]
+    fn scan_output_states_the_first_block_that_the_wallet_read_again() {
+        let report = |rewind| ScanReport {
+            rewind,
+            ..ScanReport::default()
+        };
+        let cases = [
+            (None, None, json!(false), json!(null), json!(false)),
+            (
+                Some(Rewind {
+                    first_block: 42,
+                    from_deployment: false,
+                }),
+                Some("the chain had a reorg: the wallet read it again from block 42"),
+                json!(true),
+                json!(42),
+                json!(false),
+            ),
+            (
+                Some(Rewind {
+                    first_block: 7,
+                    from_deployment: true,
+                }),
+                Some("the chain had a reorg: the wallet read it again from the deployment block"),
+                json!(true),
+                json!(7),
+                json!(true),
+            ),
+        ];
+        for (rewind, line, reorged, from, from_deployment) in cases {
+            let output = scan_output(&report(rewind));
+            assert_eq!(
+                output.text.lines().find(|text| text.contains("reorg")),
+                line,
+                "{rewind:?}"
+            );
+            assert_eq!(output.json["reorged"], reorged, "{rewind:?}");
+            assert_eq!(output.json["rewindFrom"], from, "{rewind:?}");
+            assert_eq!(
+                output.json["rewindFromDeployment"], from_deployment,
+                "{rewind:?}"
+            );
+        }
     }
 }

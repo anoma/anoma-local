@@ -508,7 +508,7 @@ async fn scan_after_a_reorg_removes_the_resources_that_left_the_chain() -> anyho
 
     let report = setup.wallet.scan().await?;
 
-    assert!(report.reorged);
+    assert!(report.rewind.is_some());
     assert_eq!(
         report
             .found
