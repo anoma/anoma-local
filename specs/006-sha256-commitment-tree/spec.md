@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-18
 
-**Status**: Draft
+**Status**: Parked on 2026-12-18. The stack keeps Poseidon2 and the Merkle Mountain Belt until the prover switch of the roadmap (step 6), which takes up this spec. The reasons are in [research.md](research.md), D13.
 
 **Input**: User description: "SHA-256 and the growing-depth commitment tree, step 1 of specs/jolt-roadmap.md: a protocol change that replaces Poseidon2 with SHA-256 in each hash of the resource machine that a proof or the AnomaVerifier computes (commitment, nullifier, nullifier key commitment, rcm, psi, nonce, the nullifier chain, kind, action tree, terms of intent_logic, public key hash of token_logic, and the commitment tree nodes), and replaces the Merkle Mountain Belt with the growing-depth Merkle tree of merkle-accumulators, as pa-evm does. The proof system stays UltraHonk with the Groth16 wrap; the Grumpkin delta and P-256 stay; the discovery encryption and the hash of the circuit keys of the step and root circuits stay Poseidon2. A new AnomaVerifier deployment with a migration path, measured gas of execute and of the append, and measured proving times on the reference device."
 

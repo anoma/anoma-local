@@ -6,6 +6,9 @@
 
 ## Summary
 
+This plan is parked (research D13). The prover switch of the roadmap takes it up. Then the decisions D6 and D7, which apply only to UltraHonk, no longer apply.
+
+
 The feature replaces Poseidon2 with SHA-256 in each statement hash, and the Merkle Mountain Belt with the growing-depth Merkle tree of `merkle-accumulators`. It is step 1 of [the plan to move all proofs to Jolt](../jolt-roadmap.md). The proof system, the Grumpkin delta and P-256 do not change.
 
 The design in short (each decision is in [research.md](research.md)):

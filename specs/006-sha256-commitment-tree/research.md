@@ -215,3 +215,27 @@ The spec's FR-009 did not list the payload tags. The planning adds them.
 **Decision**: The baseline is `next` at `d779a51`, the base of this branch. On the reference device (spec 001, research D13), the maintainer runs `just crates-prove-times`, `just crates-execution-gas` and `just contracts-gas-snapshot` on the baseline and on this branch, and records both tables in this research, with the date and the commit. `crates/integration-test/benches/prove_times.rs` gets the worst case of FR-015: an action of 8 consumed persistent resources, each with a path at the depth 32.
 
 **Rationale**: The constitution requires the proving time of each circuit change (IV) and the gas of each verifier change (V), each with a source.
+
+## D13. Park the change until the prover switch
+
+**Decision**: The stack keeps Poseidon2 and the Merkle Mountain Belt until the prover switch (roadmap, step 6). The new statement hashes and the new tree come with the Jolt guest programs, in one protocol change.
+
+**Rationale**:
+
+- The right hash depends on the proof system. Poseidon2 costs few gates in UltraHonk, and SHA-256 has inlines in Jolt. With SHA-256 under UltraHonk, the compliance proof of a transfer grows from 18,357 to 445,964 gates even with D6, and the token logic from 52,416 to 135,999 (Measurements).
+- Step 6 replaces the Noir circuits with Rust guest programs. The SHA-256 code in Noir, the 36 compliance circuits of D6 and the key selection of the step circuits exist only for UltraHonk.
+- The gas gain has no user yet. No public chain has an AnomaVerifier (D9), so no one pays the gas of an append today.
+- The tree cannot change alone. With Poseidon2 nodes, an append to the growing-depth tree costs 783,747 gas, against 174,480 to 246,937 for the belt (merkle-accumulators v0.1.0, `contracts/snapshots/AppendGasBenchmark.json`). The gas gain needs a node hash that is cheap on the EVM, and that node hash is the path that costs about 286,000 gates in each consumed slot.
+- The prover switch needs a new AnomaVerifier anyway, so the hash change needs no migration of its own.
+
+**What stays valid for the prover switch**: D1 (the encoding), D2 (the domains), D3 (the hashes that stay Poseidon2, to check again then), D4 (the tree and its hooks), D5 (the maximum depth), D8 (the gas test), D9 (the version), D10 (the fixed values) and the Measurements. A guest program in Rust can use the statement hash of `crates/arm` directly.
+
+**What does not apply under Jolt**: D6 and D7. A guest program computes the path only for a consumed persistent resource, so it needs no split by consumed count. The proving times of D7 are those of UltraHonk.
+
+**Costs**: Until the prover switch, an append costs the gas of the belt with Poseidon2, and the Jolt guest of spec 005 proves a statement that the stack does not use yet.
+
+**Alternatives**:
+
+- The change now, as planned: rejected for the reasons above.
+- The growing-depth tree with Poseidon2 nodes now: rejected. It costs more gas than the belt.
+- SHA-256 for the tree nodes only, Poseidon2 for the other hashes: rejected. The path is about 286,000 of the about 394,000 gates of a consumed slot, so this keeps most of the cost of the proof.
