@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
-use alloy::primitives::Bytes;
+use alloy::primitives::{B256, Bytes};
 use anoma_arm::Fr;
 use anoma_arm::resource::Resource;
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
 use anoma_intent::Terms;
 use anoma_intent_pool::{Receipt, SubmissionType};
 
-use crate::chain::ChainCursor;
+use crate::chain::{ChainCursor, Checkpoint};
 use crate::derivation::DerivationSecret;
 use crate::identity::{ExternalIdentity, Identifier, InternalIdentity, KeyEvent};
 use crate::{SolverRef, TokenKind};
@@ -104,8 +104,16 @@ pub trait StoreTx {
         commitments: &[Fr],
         nullifiers: &[Fr],
     ) -> Result<(), Self::Error>;
-    /// Removes the commitments and the nullifiers of the blocks from `block`, after a reorg.
+    /// Removes the commitments, the nullifiers and the checkpoints of the blocks from `block`, and the final block if it
+    /// is at or after `block`, after a reorg.
     fn revert_chain_events(&mut self, block: u64) -> Result<(), Self::Error>;
+    /// The checkpoints after the final block and before the cursor block, by block.
+    fn checkpoints(&self) -> Result<Vec<Checkpoint>, Self::Error>;
+    /// Adds the checkpoints. A checkpoint of a block that the store has replaces it.
+    fn add_checkpoints(&mut self, checkpoints: &[Checkpoint]) -> Result<(), Self::Error>;
+    fn final_block(&self) -> Result<Option<Checkpoint>, Self::Error>;
+    /// Sets the final block and deletes the checkpoints at or before it.
+    fn set_final_block(&mut self, final_block: &Checkpoint) -> Result<(), Self::Error>;
 
     /// The submissions, by blob hash.
     fn submissions(&self) -> Result<Vec<SubmissionRecord>, Self::Error>;
@@ -360,6 +368,9 @@ pub struct MemoryTables {
     /// Each commitment with its block, in order.
     commitments: Vec<(u64, Fr)>,
     nullifiers: BTreeMap<Fr, u64>,
+    /// The hash of each checkpoint, by block.
+    checkpoints: BTreeMap<u64, B256>,
+    final_block: Option<Checkpoint>,
     submissions: BTreeMap<[u8; 32], SubmissionRecord>,
     announcement_sequence_numbers: BTreeMap<u32, u64>,
 }
@@ -517,6 +528,38 @@ impl StoreTx for MemoryTables {
     fn revert_chain_events(&mut self, block: u64) -> Result<(), Infallible> {
         self.commitments.retain(|&(added, _)| added < block);
         self.nullifiers.retain(|_, added| *added < block);
+        self.checkpoints.retain(|&checkpoint, _| checkpoint < block);
+        self.final_block = self
+            .final_block
+            .filter(|final_block| final_block.block < block);
+        Ok(())
+    }
+
+    fn checkpoints(&self) -> Result<Vec<Checkpoint>, Infallible> {
+        Ok(self
+            .checkpoints
+            .iter()
+            .map(|(&block, &hash)| Checkpoint { block, hash })
+            .collect())
+    }
+
+    fn add_checkpoints(&mut self, checkpoints: &[Checkpoint]) -> Result<(), Infallible> {
+        self.checkpoints.extend(
+            checkpoints
+                .iter()
+                .map(|checkpoint| (checkpoint.block, checkpoint.hash)),
+        );
+        Ok(())
+    }
+
+    fn final_block(&self) -> Result<Option<Checkpoint>, Infallible> {
+        Ok(self.final_block)
+    }
+
+    fn set_final_block(&mut self, final_block: &Checkpoint) -> Result<(), Infallible> {
+        self.final_block = Some(*final_block);
+        self.checkpoints
+            .retain(|&checkpoint, _| checkpoint > final_block.block);
         Ok(())
     }
 

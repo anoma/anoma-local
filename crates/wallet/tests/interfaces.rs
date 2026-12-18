@@ -2,10 +2,11 @@
 
 use std::path::Path;
 
+use alloy::primitives::B256;
 use alloy::primitives::address;
 use anoma_arm::field::{fields_to_bytes, to_bytes};
 use anoma_bindings::deployments::{Deployment, HomeDeployment};
-use anoma_wallet::chain::MemoryChainReader;
+use anoma_wallet::chain::{ChainCursor, ChainReader, MemoryChainReader};
 use anoma_wallet::resolver::MemoryKeyStateReader;
 use anoma_wallet::store::{
     MemoryStore, SCHEMA_VERSION, SqlCipherStore, SqlCipherStoreError, StoreHeader,
@@ -44,6 +45,22 @@ async fn memory_chain_reader_passes_the_chain_reader_suite() -> Result<(), Suite
         deployment_block: 0,
     };
     testing::chain_reader(&mut (MemoryChainReader::new(10), deployment)).await
+}
+
+#[tokio::test]
+async fn memory_chain_reader_reports_no_finalized_block_unless_a_test_sets_one()
+-> Result<(), SuiteError> {
+    let reader = MemoryChainReader::new(10);
+    reader.push_block(Vec::new(), Vec::new());
+    assert_eq!(reader.finalized_block().await?, None);
+    reader.set_finalized(Some(0));
+    assert_eq!(
+        reader.finalized_block().await?.map(|block| block.block),
+        Some(0)
+    );
+    reader.set_finalized(None);
+    assert_eq!(reader.finalized_block().await?, None);
+    Ok(())
 }
 
 #[test]
@@ -285,10 +302,12 @@ fn sqlcipher_store_migrates_a_store_of_schema_1_and_keeps_its_records() -> Resul
     let mut store = SqlCipherStore::create(&path, SECRET)?;
     testing::write_records(&mut store, &records)?;
     drop(store);
-    // Schema 2 adds only the tables of the submission records and of the announcements.
+    // Schema 2 adds only the tables of the submission records and of the announcements, and schema 3 only those of
+    // the checkpoints.
     keyed_connection(&path)?.execute_batch(
         "DROP TABLE submissions; DROP TABLE submission_solvers; DROP TABLE submission_receipts;
-         DROP TABLE announcements; PRAGMA user_version = 1;",
+         DROP TABLE announcements; DROP TABLE checkpoints; DROP TABLE final_block;
+         PRAGMA user_version = 1;",
     )?;
 
     let mut store = SqlCipherStore::open(&path, SECRET)?;
@@ -308,6 +327,33 @@ fn sqlcipher_store_migrates_a_store_of_schema_1_and_keeps_its_records() -> Resul
     let version: i64 =
         keyed_connection(&path)?.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     assert_eq!(version, SCHEMA_VERSION);
+    Ok(())
+}
+
+#[test]
+fn sqlcipher_store_migrates_a_store_of_schema_2_with_no_checkpoint_and_no_final_block()
+-> Result<(), SuiteError> {
+    let (_directory, path) = store_path()?;
+    let records = StoreRecords::new()?;
+    let cursor = ChainCursor {
+        next_block: 12,
+        last_block_hash: Some(B256::repeat_byte(6)),
+    };
+    let mut store = SqlCipherStore::create(&path, SECRET)?;
+    testing::write_records(&mut store, &records)?;
+    store.transaction(|tx| tx.set_chain_cursor(&cursor))?;
+    drop(store);
+    // Schema 3 adds only the tables of the checkpoints.
+    keyed_connection(&path)?.execute_batch(
+        "DROP TABLE checkpoints; DROP TABLE final_block; PRAGMA user_version = 2;",
+    )?;
+
+    let mut store = SqlCipherStore::open(&path, SECRET)?;
+    let chain = store.transaction(|tx| -> Result<_, SqlCipherStoreError> {
+        Ok((tx.chain_cursor()?, tx.checkpoints()?, tx.final_block()?))
+    })?;
+    assert_eq!(chain, (Some(cursor), Vec::new(), None));
+    testing::check_records(&mut store, &records)?;
     Ok(())
 }
 

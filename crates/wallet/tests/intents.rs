@@ -1138,7 +1138,7 @@ async fn scan_after_a_reorg_opens_again_an_intent_whose_fill_left_the_chain() ->
     setup.receive(&setup.published(0)?, cherry(), 1, 3)?;
     let report = setup.wallet.scan().await?;
 
-    assert!(report.reorged);
+    assert!(report.rewind.is_some());
     assert_eq!(setup.intent_state(created.intent)?, IntentState::Open);
     assert_eq!(
         setup.balance(apple())?,

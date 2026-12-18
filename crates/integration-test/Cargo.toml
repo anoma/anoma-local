@@ -61,3 +61,8 @@ required-features = ["slow-tests"]
 name = "submission_scan"
 harness = false
 required-features = ["slow-tests"]
+
+[[bench]]
+name = "reorg_rewind"
+harness = false
+required-features = ["slow-tests"]

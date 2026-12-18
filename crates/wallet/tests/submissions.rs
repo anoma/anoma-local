@@ -477,7 +477,7 @@ async fn scan_settles_a_submission_whose_commitments_are_on_chain_and_opens_it_a
 
     setup.chain.remove_blocks(block);
     setup.chain.push_block(Vec::new(), Vec::new());
-    assert!(setup.wallet.scan().await?.reorged);
+    assert!(setup.wallet.scan().await?.rewind.is_some());
     let reopened = setup.record(blob_hash)?;
     assert_eq!(
         (reopened.state, reopened.settlement),

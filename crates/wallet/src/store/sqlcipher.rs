@@ -33,7 +33,7 @@ use super::{
     SubmissionRecord, SubmissionState, TransactionKind, TransactionRecord, TransactionState,
     UnpublishedIdentityRecord, WalletStore,
 };
-use crate::chain::ChainCursor;
+use crate::chain::{ChainCursor, Checkpoint};
 use crate::derivation::DerivationSecret;
 use crate::identity::{ExternalIdentity, Identifier, InternalIdentity, KeyEvent};
 use crate::{SolverRef, TokenKind};
@@ -43,7 +43,7 @@ pub const STORE_HEADER_VERSION: u64 = 1;
 
 /// The schema of each version: the migration at index `i` changes schema version `i` to `i + 1`. Version 0 is the
 /// empty database.
-const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2];
+const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2, SCHEMA_3];
 
 /// The schema version of the database that this wallet writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -180,6 +180,20 @@ CREATE TABLE submission_receipts (
 CREATE TABLE announcements (
     identity INTEGER PRIMARY KEY,
     sequence_number BLOB NOT NULL
+) STRICT;
+";
+
+/// The checkpoints and the final block of spec 004 (data-model). A store of an earlier version has none, and its cursor
+/// is its first checkpoint.
+const SCHEMA_3: &str = "
+CREATE TABLE checkpoints (
+    block BLOB PRIMARY KEY,
+    hash BLOB NOT NULL
+) STRICT;
+CREATE TABLE final_block (
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    block BLOB NOT NULL,
+    hash BLOB NOT NULL
 ) STRICT;
 ";
 
@@ -992,6 +1006,54 @@ impl StoreTx for SqlTx<'_> {
         self.execute(
             "DELETE FROM nullifiers WHERE block >= ?1",
             [block.to_be_bytes()],
+        )?;
+        self.execute(
+            "DELETE FROM checkpoints WHERE block >= ?1",
+            [block.to_be_bytes()],
+        )?;
+        self.execute(
+            "DELETE FROM final_block WHERE block >= ?1",
+            [block.to_be_bytes()],
+        )
+    }
+
+    fn checkpoints(&self) -> Result<Vec<Checkpoint>, SqlCipherStoreError> {
+        self.rows(
+            "checkpoints",
+            "SELECT block, hash FROM checkpoints ORDER BY block",
+            [],
+            checkpoint,
+        )
+    }
+
+    fn add_checkpoints(&mut self, checkpoints: &[Checkpoint]) -> Result<(), SqlCipherStoreError> {
+        for checkpoint in checkpoints {
+            self.execute(
+                "INSERT OR REPLACE INTO checkpoints (block, hash) VALUES (?1, ?2)",
+                params![checkpoint.block.to_be_bytes(), checkpoint.hash.0],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn final_block(&self) -> Result<Option<Checkpoint>, SqlCipherStoreError> {
+        let mut rows = self.rows(
+            "final_block",
+            "SELECT block, hash FROM final_block",
+            [],
+            checkpoint,
+        )?;
+        Ok(rows.pop())
+    }
+
+    fn set_final_block(&mut self, final_block: &Checkpoint) -> Result<(), SqlCipherStoreError> {
+        self.execute(
+            "INSERT OR REPLACE INTO final_block (id, block, hash) VALUES (0, ?1, ?2)",
+            params![final_block.block.to_be_bytes(), final_block.hash.0],
+        )?;
+        self.execute(
+            "DELETE FROM checkpoints WHERE block <= ?1",
+            [final_block.block.to_be_bytes()],
         )
     }
 
@@ -1182,6 +1244,14 @@ impl StoreTx for SqlTx<'_> {
             params![identity, sequence_number.to_be_bytes()],
         )
     }
+}
+
+/// A checkpoint from the columns `block` and `hash`.
+fn checkpoint(row: &Row<'_>) -> Decoded<Checkpoint> {
+    Ok(Checkpoint {
+        block: number(row, 0)?,
+        hash: B256::from(row.get::<_, [u8; 32]>(1)?),
+    })
 }
 
 fn number(row: &Row<'_>, index: usize) -> Decoded<u64> {
