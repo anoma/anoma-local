@@ -25,5 +25,5 @@
 | Push to `main`; pull request into `main` | `Jolt Slow Tests` | `just jolt-tooling`, then `just jolt-test-slow` |
 
 - Runner: `ubuntu-latest`.
-- Caches: the `jolt` binary, keyed by `jolt_rev`; the Rust build of `jolt/`, saved only on `next`.
+- Caches: the `jolt` binary, keyed by `jolt_rev`; the Rust build of `jolt/`, saved only on `next`. Until `jolt/` is on `next`, the runs of the pull request of `heueristik/jolt-workspace` save it.
 - Permissions: `contents: read`. Checkout without persisted credentials, as in the other workflows.

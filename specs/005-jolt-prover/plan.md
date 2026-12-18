@@ -6,7 +6,7 @@
 
 ## Summary
 
-The feature adds the folder `jolt/`: an own Cargo workspace that builds the Jolt zkVM at a pinned revision, a guest program that checks the statement of `token_logic`, and a host that proves and verifies it in four proof modes. Recipes, `all-check` and a CI workflow build and test it. A measurement gives the cycles, the prove time, the peak memory and the proof size of each proof mode on the reference device. Nothing of the stack changes.
+The feature adds the folder `jolt/`: an own Cargo workspace that builds the Jolt zkVM at a pinned revision, a guest program that checks the statement of `token_logic`, and a host that proves and verifies it in four proof modes. Recipes, `all-check` and a CI workflow build and test it. The code stays on the branch `heueristik/jolt-workspace`, with an open pull request into `next`, until the prover switch (spec, Assumptions). A measurement gives the cycles, the prove time, the peak memory and the proof size of each proof mode on the reference device. Nothing of the stack changes.
 
 The design in short (each decision is in [research.md](research.md)):
 

@@ -28,7 +28,7 @@ Soundness of Akita and Whiteout is proved under Module-SIS in the classical rand
 
 ### 0. Measure Jolt (spec 005)
 
-A workspace `jolt/` builds Jolt and proves the statement of `token_logic` in four proof modes. It changes nothing in the stack. Its guest program uses the statement hashes of step 1, as spec 006 defines them, and not the Poseidon2 hashes of today, because that is the statement that Jolt will prove. So all its user stories can start now.
+A workspace `jolt/` builds Jolt and proves the statement of `token_logic` in four proof modes. It changes nothing in the stack. Its guest program uses the statement hashes of step 1, as spec 006 defines them, and not the Poseidon2 hashes of today, because that is the statement that Jolt will prove. So all its user stories can start now. Its code stays on the branch `heueristik/jolt-workspace`, with an open pull request, and merges into `next` with step 6.
 
 ### 1. SHA-256 and the growing tree (protocol change, with step 6)
 
@@ -94,7 +94,7 @@ The check on chain decides only soundness. The proofs that reach the chain carry
 
 ## Wait or move in parts
 
-- **Move now**: step 2 changes no protocol and makes step 6 smaller. Spec 005 measures Jolt on the statement of step 1.
+- **Move now**: step 2 changes no protocol and makes step 6 smaller. Spec 005 measures Jolt on the statement of step 1, on its own branch.
 - **With step 6**: step 1. It would save up to about 200,000 gas for each append (246,937 gas for the belt today, against the target of at most 50,000 in spec 006), but under UltraHonk the compliance proof of a transfer grows from 18,357 to at least 445,964 gates (spec 006, research). Spec 006 keeps its plan for step 6.
 - **Research now**: steps 4 and 5 need designs and reviews before step 6 can use them.
 - **Wait**: step 6. It needs all three rows of its table. Signals to watch: #2603 merged; a proved run in `examples/akita-recursion`; a check on chain at a gas that a transaction can pay.

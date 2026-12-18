@@ -25,7 +25,7 @@ A developer of anoma-local clones the repository. One command installs the pinne
 1. **Given** a checkout and the tools from the install command, **When** the developer runs the Jolt check, **Then** it checks the format, runs the linter with no warning for each proof mode, builds the host and the guest program, and runs the fast tests.
 2. **Given** that the install command ran once, **When** it runs again, **Then** it installs nothing and succeeds.
 3. **Given** a checkout, **When** the developer runs the crate check, **Then** it builds no crate of the Jolt workspace, and the lock file of the main workspace contains no Jolt crate.
-4. **Given** a pull request into `next` that changes the Jolt workspace, its workflow or the `justfile`, **When** CI runs, **Then** it runs the Jolt check. A push to `next` also runs it, so that pull requests can read its build cache, as the other workflows do.
+4. **Given** a pull request into `next` that changes the Jolt workspace, its workflow or the `justfile`, **When** CI runs, **Then** it runs the Jolt check. Once `jolt/` is on `next`, a push to `next` also runs it, so that pull requests can read its build cache, as the other workflows do.
 5. **Given** two builds of the same commit, **When** each builds the guest program, **Then** both use the same revisions of Jolt and of the crates that it patches, the same Rust toolchain and the same Jolt command-line tool.
 
 ---
@@ -104,6 +104,8 @@ Proof modes and measurement:
 
 ### Changes to Existing Behaviour
 
+These changes stay on the branch `heueristik/jolt-workspace` until the prover switch (Assumptions).
+
 - The `justfile` gets the recipes that install the Jolt tools, run the Jolt check, run the slow Jolt tests and run the measurement. `all-check` also runs the Jolt check.
 - CI gets one workflow for the Jolt check and the slow Jolt tests.
 - The components table of `README.md` gets a row for `jolt/`, and its section on tools names the Jolt tools.
@@ -128,7 +130,7 @@ Proof modes and measurement:
 
 ### Measurable Outcomes
 
-- **SC-001**: The Jolt check passes in CI and on the reference device. The plan reports the time of the CI job with no cache and with the cache of `next`.
+- **SC-001**: The Jolt check passes in CI and on the reference device. The plan reports the time of the CI job with no cache and with the cache of an earlier run.
 - **SC-002**: For each fixture and each failure case of the Noir tests of `token_logic`, the code of the guest program accepts or rejects as the circuit does, and it computes the tag and the key hash that a reference of the statement hash of spec 006 computes.
 - **SC-003**: In each of the four proof modes, each accepted case gives a proof that verifies, and each changed public value makes the proof fail.
 - **SC-004**: In each proof mode, the proofs of all accepted consumed cases show the same trace length and the same memory size.
@@ -172,6 +174,7 @@ Non-goals:
 
 - The users are the developers of anoma-local, as in spec 001 and spec 002, so the spec uses the terms of `CONTEXT.md`.
 - The reference device is the Apple M5 Pro with 64 GB of memory (spec 001, research D13).
+- This spec is on `next`, but the code of the feature is not. The code stays on the branch `heueristik/jolt-workspace`, and its pull request into `next` stays open. It merges with the prover switch, step 6 of the [Jolt roadmap](../jolt-roadmap.md). Until then, `next` has no `jolt/`, no Jolt recipe and no Jolt workflow.
 - On 2026-12-18, only the branch `whiteout/e2e` of a16z/jolt has Akita with Whiteout. Its draft pull request #2603 is not merged, and on the main branch the features `akita` and `zk` exclude each other (`crates/jolt-prover/src/lib.rs` at main `b272601`). So the workspace pins a revision of `whiteout/e2e` until #2603 merges, and then moves the pin to main. The plan checks that this revision builds the four proof modes.
 - The Jolt book states that Dory uses pairings over BN254 or BLS12-381, that Akita uses lattices over a 128-bit prime field, and that BlindFold gives zero knowledge for Dory ([PCS appendix](https://jolt.a16zcrypto.com/how/appendix/pcs.html)).
 - Jolt has inlines, instructions that make SHA-256 and P-256 faster in a guest program, and none for Poseidon2 ([Jolt book, inlines](https://jolt.a16zcrypto.com/how/optimizations/inlines.html); the folder `jolt-inlines` of the pinned revision). So the guest program uses the statement hashes of spec 006, which are SHA-256. Spec 006 is parked until the prover switch, so the stack keeps Poseidon2 meanwhile (spec 006, research D13).

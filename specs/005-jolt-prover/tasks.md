@@ -73,7 +73,7 @@ description: "Task list of the feature Prove the Token Logic With the Jolt zkVM 
 - [ ] T011 [US1] Add the recipes `jolt-fmt-check`, `jolt-lint` (clippy with `--all-targets --no-deps -- -Dwarnings` for each of the four feature sets of research D5), `jolt-build` (the host for each feature set, then the guest program through `jolt-host` with `JOLT_PATH={{ jolt_prefix }}/bin/jolt`) and `jolt-test` (`cargo nextest run --locked` of the fast tests) to `justfile`. Each recipe that needs the `jolt` binary fails with a message that names `just jolt-tooling` when it is missing (FR-004)
 - [ ] T012 [US1] Add `jolt-check: jolt-fmt-check jolt-lock-check jolt-lint jolt-build jolt-test` to `justfile`, and add `jolt-check` to `all-check`
 - [ ] T013 [US1] Add a host operation `build` that builds the guest program with `jolt_host::Program` and returns it with its preprocessing for the proof mode of the build, in `jolt/host/src/lib.rs` and `jolt/host/src/mode.rs`, with the error cases of contracts/guest-program.md; and a fast test in `jolt/host/tests/build.rs` that builds the guest program
-- [ ] T014 [US1] Create `.github/workflows/jolt.yml` with the job `Jolt Check` of contracts/recipes.md: triggers, `ubuntu-latest`, `contents: read`, checkout without persisted credentials, just and cargo-nextest, the toolchain of `jolt/rust-toolchain.toml`, the cache of `{{ jolt_prefix }}` keyed by `jolt_rev`, the Rust cache of `jolt/` saved only on `next` with the key `jolt`, then `just jolt-tooling` and `just jolt-check`
+- [ ] T014 [US1] Create `.github/workflows/jolt.yml` with the job `Jolt Check` of contracts/recipes.md: triggers, `ubuntu-latest`, `contents: read`, checkout without persisted credentials, just and cargo-nextest, the toolchain of `jolt/rust-toolchain.toml`, the cache of `{{ jolt_prefix }}` keyed by `jolt_rev`, the Rust cache of `jolt/` with the key `jolt`, saved only on `next` and, until `jolt/` is on `next`, on the pull request of `heueristik/jolt-workspace`, then `just jolt-tooling` and `just jolt-check`
 - [ ] T015 [US1] Check SC-006: `git diff next -- Cargo.lock` is empty, and `cargo tree --workspace` at the root names no `anoma-jolt-*` crate. Note the result in the description of the pull request
 
 **Checkpoint**: User Story 1 works alone: the workspace builds and CI checks it.
@@ -138,7 +138,7 @@ description: "Task list of the feature Prove the Token Logic With the Jolt zkVM 
 - [ ] T033 [P] Write `jolt/README.md`: in the first paragraph, that the workspace is an experiment that no part of the stack uses (research D13); the proof modes and what each assumes (research D12); the commands of contracts/recipes.md; and the reason for the second URL (research D3)
 - [ ] T034 [P] Add the row for `jolt/` to the components table of `README.md`, and the Jolt tools to its section on tools
 - [ ] T035 [P] Add the terms zkVM, guest program and proof mode to the section Proofs of `CONTEXT.md`, as the spec defines them
-- [ ] T036 Record in the Results section of `specs/005-jolt-prover/research.md` the time of `just jolt-tooling`, and the time of the job `Jolt Check` with no cache and with the cache of `next`, from the runs of the pull request (SC-001)
+- [ ] T036 Record in the Results section of `specs/005-jolt-prover/research.md` the time of `just jolt-tooling`, and the time of the job `Jolt Check` with no cache and with the cache of an earlier run, from the runs of the pull request (SC-001)
 - [ ] T037 Run each step of `specs/005-jolt-prover/quickstart.md` on the reference device, and run `just all-check`
 
 ---
@@ -191,4 +191,4 @@ Task: "T018 [US2] Write jolt/token-logic/tests/field.rs"
 3. User Story 3: the measurement and the results.
 4. Polish: documentation and CI times.
 
-Each step is one pull request into `next`, or one pull request with one commit for each task.
+Each step is one or more commits on the branch `heueristik/jolt-workspace`. Its pull request into `next` stays open until the prover switch (spec, Assumptions).

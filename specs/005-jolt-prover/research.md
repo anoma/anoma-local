@@ -180,7 +180,7 @@ This decision changed on 2026-12-18. The first version of this plan gave the gue
 
 - Recipes: `jolt-tooling`, `jolt-fmt-check`, `jolt-lint` (clippy with `-Dwarnings` for each of the four feature sets), `jolt-build`, `jolt-test` (the fast tests), `jolt-check` (the four recipes before it and the checks of the lock file), `jolt-test-slow` (the slow tests for each proof mode, in release) and `jolt-prove-times` (FR-015). `all-check` runs `jolt-check`.
 - The checks of the lock file: one copy of each Jolt crate and of each arkworks crate (D3, D4), and the revision of D9.
-- `.github/workflows/jolt.yml`: on a push to `main` or `next` and on a pull request that changes `jolt/**`, the `justfile` or the workflow. The job `Jolt Check` runs `just jolt-check` on `ubuntu-latest`, with the cache of the `jolt` binary keyed by `jolt_rev` and a Rust cache for `jolt/` that only `next` saves, as in the other workflows. The job `Jolt Slow Tests` runs `just jolt-test-slow` only on a push to `main` and on a pull request into `main`, as `groth16-verifier.yml` runs `just groth16-verifier-check`.
+- `.github/workflows/jolt.yml`: on a push to `main` or `next` and on a pull request that changes `jolt/**`, the `justfile` or the workflow. The job `Jolt Check` runs `just jolt-check` on `ubuntu-latest`, with the cache of the `jolt` binary keyed by `jolt_rev` and a Rust cache for `jolt/` that only `next` saves, as in the other workflows. Until `jolt/` is on `next`, the runs of the open pull request of `heueristik/jolt-workspace` save this cache, because no run on `next` makes it. The job `Jolt Slow Tests` runs `just jolt-test-slow` only on a push to `main` and on a pull request into `main`, as `groth16-verifier.yml` runs `just groth16-verifier-check`.
 
 **Rationale**: The memory note of the project and `groth16-verifier.yml` keep slow checks off `next`. `groth16-verifier-check` is not in `all-check` either, so `jolt-test-slow` follows the same rule.
 
@@ -221,4 +221,4 @@ So only Akita with Whiteout keeps the privacy of a recorded proof if BN254 break
 
 ## Results
 
-The implementation fills this section: the time of the Jolt check in CI with no cache and with the cache of `next`, the time of `jolt-tooling`, and the measurement table of FR-015 next to the UltraHonk row, with the device, the date and `jolt_rev`.
+The implementation fills this section: the time of the Jolt check in CI with no cache and with the cache of an earlier run, the time of `jolt-tooling`, and the measurement table of FR-015 next to the UltraHonk row, with the device, the date and `jolt_rev`.
