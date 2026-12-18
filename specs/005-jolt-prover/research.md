@@ -116,33 +116,36 @@ A git revision names the content, so the second URL gives the same code as the f
 - The inlines `jolt-inlines-sha2` and `jolt-inlines-p256` give SHA-256 and ECDSA on P-256. With their feature `host`, they run as plain code on the host (`jolt-inlines/p256/src/sdk.rs`: "`ark_secp256r1` arithmetic on host builds"), so the fast tests run the checks without a proof (FR-010).
 - The guest program checks that s is at most half of the group order before it calls the ECDSA check, because the circuit accepts only a low s (`circuits/crates/token_logic/src/public_key.nr`).
 
-**Costs**: A `no_std` guest needs its own encoding of the inputs (data-model.md) and its own Poseidon2 (D7).
+**Costs**: A `no_std` guest needs its own encoding of the inputs (data-model.md) and its own statement hash (D7).
 
 **Rejected**:
 
 - A guest with the standard library: it needs the ZeroOS toolchain, a further download (`crates/jolt-host/src/program.rs`: target `riscv64imac-zero-linux-musl`).
 - Trusted advice for the private inputs: a third party commits to trusted advice before the proof, which the token logic does not need.
 
-## D7. Field elements and Poseidon2 in the guest program
+## D7. Field elements and the statement hash in the guest program
 
-**Decision**: The guest program computes Poseidon2 over the scalar field of BN254 with its own permutation on `ark_bn254::Fr` of the arkworks fork: 4 full rounds, 56 partial rounds and 4 full rounds, the S-box x^5, state width 4, and the round constants and the internal diagonal of `bn254_blackbox_solver` 1.0.0, the crate that `crates/arm/src/hash.rs` calls. A script writes the constants file from that crate. The sponge and the domains follow `crates/arm/src/hash.rs`. The fast tests compare each hash, the commitment, the nullifier and the key hash with `anoma-arm` (a path dev-dependency `../crates/arm`) on the fixtures and on random inputs. Each field element of the inputs must be below the modulus.
+**Decision**: The guest program computes each hash with the statement hash of spec 006 (research D1 and D2): SHA-256 of one domain byte and the inputs as 32 big-endian bytes, cut to the low 253 bits, with the domain numbers of `crates/arm/src/hash.rs`. It calls `Sha256::digest` of `jolt-inlines-sha2`. Each field element of the inputs must be below the modulus of the BN254 scalar field, which the guest checks as a comparison of bytes. The fast tests compare each hash with a reference in the tests, which uses the `sha2` crate, on the fixtures and on random inputs.
+
+This decision changed on 2026-12-18. The first version of this plan gave the guest its own Poseidon2, so that each value equals the value of the circuit. Then spec 006 was parked: the stack keeps Poseidon2 until the prover switch, and the switch brings SHA-256 (spec 006, research D13; `specs/jolt-roadmap.md`, step 1).
 
 **Rationale**:
 
-- `bn254_blackbox_solver` needs the standard library and the ACVM crates, and it uses arkworks 0.6 (`Cargo.lock` of `next`), so the guest cannot use it. `anoma-arm` needs the standard library too.
-- Jolt has no inline for Poseidon2 (folder `jolt-inlines` of the pinned revision: bigint, blake2, blake3, grumpkin, keccak256, ntt, p256, secp256k1, sha2).
-- A comparison with `anoma-arm` tests the guest code against the code that the stack uses (constitution X: reviewed primitives).
+- The prover switch proves the statement of spec 006. A guest with Poseidon2 measures a statement that the stack will not prove with Jolt.
+- Jolt has an inline for SHA-256 and none for Poseidon2 (folder `jolt-inlines` of the pinned revision: bigint, blake2, blake3, grumpkin, keccak256, ntt, p256, secp256k1, sha2). The guest already needs the SHA-256 inline for the signed digest (D5).
+- The guest needs no arithmetic in the BN254 field: the hash works on bytes, and the modulus check is a comparison of bytes.
+- `sha2` is the crate that `crates/arm` uses for the action digest, so the reference uses a reviewed library (constitution X).
 - One encoding for each field element keeps a public value from having two forms.
 
 **Costs**:
 
-- About 300 lines of new hash code in the guest crate, which only the comparison tests cover.
-- `anoma-arm` as a dev-dependency builds its dependencies (alloy-primitives, merkle-accumulators, the ACVM crates) in the Jolt workspace with Rust 1.99.1 and the arkworks fork for `ruint`. If it does not build, the tests compare with `bn254_blackbox_solver` 1.0.0 directly, which the task list checks first.
+- The tags and the key hashes of the guest differ from those of the circuit. The measurement compares the same checks with two hash functions, not the same values. For scale: with the statement hash of spec 006, `token_logic` has 135,999 gates in UltraHonk instead of 52,416 (spec 006, research, Measurements).
+- `anoma-arm` cannot be the reference while spec 006 is parked: it has no SHA-256 statement hash.
 
 **Rejected**:
 
-- The feature `field-inline`, which gives native BN254 field instructions: it works only with Dory, and it excludes `bls12-381` (`crates/jolt-prover/src/lib.rs` of main `b272601`). With it, the Dory and Akita guest programs would differ. It is a candidate for a later measurement.
-- A dependency of the guest on `anoma-arm`: it needs the standard library.
+- Poseidon2 in the guest, with its own permutation and the constants of `bn254_blackbox_solver` 1.0.0: the decision of the first version of this plan. It measures a statement that the prover switch does not prove, and it needs about 300 lines of hash code and a script for the constants.
+- A dependency of the guest on `anoma-arm`: it needs the standard library, and it has no SHA-256 statement hash.
 
 ## D8. The same trace length and RAM size for each consumed token
 

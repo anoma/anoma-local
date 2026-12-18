@@ -32,15 +32,15 @@ A developer of anoma-local clones the repository. One command installs the pinne
 
 ### User Story 2 - Prove and verify the statement of the token logic (Priority: P1)
 
-The guest program checks the statement of `token_logic` with the same inputs and gives the same values. For a consumed token, it checks that the tag is the nullifier of the token. For a consumed token whose quantity is not 0, it also checks that the signer is the owner of a persistent token or the issuer of an ephemeral token, and that the P-256 signature of the signer over the action tree root is valid. For a created token, it checks nothing, as the circuit. The public values are the four public inputs of `token_logic`: the tag, the consumed flag, the action tree root and the app data hash. The token, the nullifier key, the signer and the signature are private inputs. The host proves the statement in each proof mode and verifies the proof.
+The guest program checks the statement of `token_logic` with the same inputs and the same checks. It computes each hash with the statement hash of spec 006 (SHA-256), not with the Poseidon2 hash of the circuit, because the prover switch of the roadmap proves that statement (`specs/jolt-roadmap.md`, step 1). So its tags and key hashes differ from those of the circuit. For a consumed token, it checks that the tag is the nullifier of the token. For a consumed token whose quantity is not 0, it also checks that the signer is the owner of a persistent token or the issuer of an ephemeral token, and that the P-256 signature of the signer over the action tree root is valid. For a created token, it checks nothing, as the circuit. The public values are the four public inputs of `token_logic`: the tag, the consumed flag, the action tree root and the app data hash. The token, the nullifier key, the signer and the signature are private inputs. The host proves the statement in each proof mode and verifies the proof.
 
-**Why this priority**: A measurement of a program that does not check what the circuit checks gives no comparison. The same values let a later spec put a Jolt leaf proof in place of an UltraHonk one.
+**Why this priority**: A measurement of a program that does not check what the circuit checks gives no comparison. The statement hashes of spec 006 let a later spec use the guest program as a leaf proof after the prover switch.
 
 **Independent Test**: The fast tests run the checks of the guest program as plain code, with the fixtures and the failure cases of the Noir tests of `token_logic`. The slow tests prove and verify the same cases in each proof mode.
 
 **Acceptance Scenarios**:
 
-1. **Given** the owner key of the fixtures of `token_logic`, **When** the code of the guest program computes its key hash, **Then** the value is `0x16c77995e1a58f0bece092eba36efa37d5639b78b99c28828f29ba4e0b09ef00`, the value that the Noir test `public_key_hash_matches_the_rust_crate` checks.
+1. **Given** the owner key of the fixtures of `token_logic`, **When** the code of the guest program computes its key hash, **Then** the value is `0x1a945289c5a69d8dd037b389472c3f11cab387f68209ba3a663c9b4739e1f71d`, the statement hash of the domain "public key" of spec 006 (research D1), which Python's `hashlib` gave on 2026-12-18.
 2. **Given** a consumed persistent token, its nullifier key and a signature of its owner over the action tree root, **When** the host proves in a proof mode and verifies, **Then** the proof verifies with the nullifier of the token as the tag, the consumed flag set, the action tree root and the app data hash as public values.
 3. **Given** a consumed ephemeral token and a signature of its issuer, **When** the host proves and verifies, **Then** the proof verifies.
 4. **Given** a consumed token of quantity 0 and no signature, **When** the host proves and verifies, **Then** the proof verifies.
@@ -90,7 +90,7 @@ Workspace and build:
 Statement:
 
 - **FR-007**: The guest program MUST check the statement of `token_logic`, with the same four public values in the same order and the same private inputs.
-- **FR-008**: The guest program MUST compute the commitment, the nullifier and the key hash with the same Poseidon2 hash over the scalar field of BN254 and the same domains as `circuits/crates/arm` and `crates/arm`, so that each value is the same field element. The hash uses only arithmetic modulo the prime of that field: it uses no curve point and no pairing.
+- **FR-008**: The guest program MUST compute the commitment, the nullifier and the key hash with the statement hash of spec 006 (research D1 and D2): SHA-256 of one domain byte and the inputs as 32 big-endian bytes, cut to the low 253 bits, with the domain numbers of `crates/arm/src/hash.rs`. The hash uses no curve point and no pairing.
 - **FR-009**: The guest program MUST accept a signature only under the rule of the circuit: an ECDSA signature on P-256 with a low s, over the SHA-256 hash of the 32 big-endian bytes of the action tree root (`circuits/crates/token_logic/src/public_key.nr`).
 - **FR-010**: The fast tests MUST run the checks of the guest program as plain code, with each case of acceptance scenarios 1 to 6 of User Story 2.
 - **FR-011**: For each consumed token, a proof MUST show the same trace length and the same memory size, so that it does not show whether the quantity is 0 or whether the token is ephemeral.
@@ -129,7 +129,7 @@ Proof modes and measurement:
 ### Measurable Outcomes
 
 - **SC-001**: The Jolt check passes in CI and on the reference device. The plan reports the time of the CI job with no cache and with the cache of `next`.
-- **SC-002**: For each fixture and each failure case of the Noir tests of `token_logic`, the code of the guest program accepts or rejects as the circuit does, and it computes the same tag and the same key hash.
+- **SC-002**: For each fixture and each failure case of the Noir tests of `token_logic`, the code of the guest program accepts or rejects as the circuit does, and it computes the tag and the key hash that a reference of the statement hash of spec 006 computes.
 - **SC-003**: In each of the four proof modes, each accepted case gives a proof that verifies, and each changed public value makes the proof fail.
 - **SC-004**: In each proof mode, the proofs of all accepted consumed cases show the same trace length and the same memory size.
 - **SC-005**: The research of this feature records the measurement table for the four proof modes on the reference device, next to the time of the UltraHonk logic proof of the same token from `just crates-prove-times`, with the device and the date.
@@ -163,7 +163,7 @@ Non-goals:
 
 - A leaf proof that a transaction uses: no step circuit verifies a Jolt proof, no logic ref names a guest program, and no AnomaVerifier changes.
 - A verifier of Jolt proofs on the EVM, a wrap of a Jolt proof, and recursion.
-- A statement that is secure against a quantum computer: the token logic keeps P-256 and Poseidon2 over the scalar field of BN254.
+- A statement that is secure against a quantum computer: the token logic keeps P-256.
 - The compliance circuit and the other logics.
 - A measurement on a phone.
 - The same bytes of the guest program on different machines. A later spec needs this when a guest program gets a logic ref.
@@ -174,6 +174,6 @@ Non-goals:
 - The reference device is the Apple M5 Pro with 64 GB of memory (spec 001, research D13).
 - On 2026-12-18, only the branch `whiteout/e2e` of a16z/jolt has Akita with Whiteout. Its draft pull request #2603 is not merged, and on the main branch the features `akita` and `zk` exclude each other (`crates/jolt-prover/src/lib.rs` at main `b272601`). So the workspace pins a revision of `whiteout/e2e` until #2603 merges, and then moves the pin to main. The plan checks that this revision builds the four proof modes.
 - The Jolt book states that Dory uses pairings over BN254 or BLS12-381, that Akita uses lattices over a 128-bit prime field, and that BlindFold gives zero knowledge for Dory ([PCS appendix](https://jolt.a16zcrypto.com/how/appendix/pcs.html)).
-- Jolt has inlines, instructions that make SHA-256 and P-256 faster in a guest program, and none for Poseidon2 ([Jolt book, inlines](https://jolt.a16zcrypto.com/how/optimizations/inlines.html); the folder `jolt-inlines` of the pinned revision). So in the four proof modes, Poseidon2 runs as plain arithmetic in the guest program.
+- Jolt has inlines, instructions that make SHA-256 and P-256 faster in a guest program, and none for Poseidon2 ([Jolt book, inlines](https://jolt.a16zcrypto.com/how/optimizations/inlines.html); the folder `jolt-inlines` of the pinned revision). So the guest program uses the statement hashes of spec 006, which are SHA-256. Spec 006 is parked until the prover switch, so the stack keeps Poseidon2 meanwhile (spec 006, research D13).
 - For scale only, not as a claim about this feature: the Whiteout paper proves an mDOC statement with two P-256 signature checks and SHA-256 in 1,018,562 cycles, with a proof of 106.7 KiB in 4.35 s on one thread and 0.74 s on 16 threads of an Apple M4 Max (Whiteout paper, Table 8; [PDF](https://people.cs.georgetown.edu/jthaler/whiteout.pdf), 2026-12-17).
 - Out of scope: the compliance circuit, `intent_logic` and `trivial_logic`, a Jolt implementation of `CircuitProver`, and a change to the leaf proofs of the stack.

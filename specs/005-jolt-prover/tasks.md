@@ -50,9 +50,9 @@ description: "Task list of the feature Prove the Token Logic With the Jolt zkVM 
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T007 Check that `anoma-arm` (`path = "../../crates/arm"`) builds as a dev-dependency of `jolt/token-logic/Cargo.toml` with `cargo check --locked --tests --features host -p anoma-jolt-token-logic`. If it does not, use `bn254_blackbox_solver` 1.0.0 as the dev-dependency and record the reason in research D7. This task changes `jolt/Cargo.lock`
+- [ ] T007 Add `sha2` 0.11.1 as a dev-dependency of `jolt/token-logic/Cargo.toml` and check it with `cargo check --locked --tests --features host -p anoma-jolt-token-logic` (research D7). This task changes `jolt/Cargo.lock`
 - [ ] T008 [P] Write the test fixtures in `jolt/token-logic/tests/fixtures/mod.rs`: the owner key, the issuer key and their signatures, `NULLIFIER_KEY` 42, `ACTION_TREE_ROOT` 77, and the owned and the ephemeral token, as `circuits/crates/token_logic/src/main.nr` defines them, plus a function that signs any root with a test key through `p256`
-- [ ] T009 [P] Write `jolt/scripts/poseidon2_constants.py`: it takes the path of `src/poseidon2_constants.rs` of `bn254_blackbox_solver` 1.0.0 as its argument and writes the internal diagonal and the round constants to standard output as a Rust file (research D7)
+- [ ] T009 [P] Write the reference statement hash in `jolt/token-logic/tests/reference/mod.rs`: SHA-256 with `sha2` of one domain byte and the inputs as 32 big-endian bytes, cut to the low 253 bits, and the derived values of data-model.md, Derived values (spec 006, research D1; research D7)
 
 **Checkpoint**: Foundation ready. The user stories can start.
 
@@ -90,16 +90,16 @@ description: "Task list of the feature Prove the Token Logic With the Jolt zkVM 
 
 > Write these tests first, and check that they fail before the implementation.
 
-- [ ] T016 [P] [US2] Write `jolt/token-logic/tests/arm.rs`: for the fixtures and for 100 random inputs from a fixed seed, each hash of the guest crate equals the hash of `anoma-arm` (or of the crate of T007): the Poseidon2 sponge for each domain and for 1 to 8 inputs, and the derived values `rcm`, `psi`, commitment, nullifier key commitment, nullifier and key hash of data-model.md, Derived values
-- [ ] T017 [P] [US2] Write `jolt/token-logic/tests/statement.rs` with one rstest case for each accepted and each rejected case of spec, User Story 2, scenarios 1 to 6: the key hash `0x16c7…ef00` of the owner, an owned token, an ephemeral token, quantity 0 without a signature, a created token, a persistent token that its issuer signs, an ephemeral token that its owner signs, a signature over the root 78, a tag of another token, a nullifier key that does not open the commitment of data-model.md `Private inputs.token.nullifier_key_commitment`, and a signature whose s is the group order minus the s of the owner signature (data-model.md `Private inputs.signature`)
+- [ ] T016 [P] [US2] Write `jolt/token-logic/tests/statement_hash.rs`: for the fixtures and for 100 random inputs from a fixed seed, each hash of the guest crate equals the hash of the reference of T009: the statement hash for each domain of data-model.md, Derived values, and the derived values `rcm`, `psi`, commitment, nullifier key commitment, nullifier and key hash of data-model.md, Derived values
+- [ ] T017 [P] [US2] Write `jolt/token-logic/tests/statement.rs` with one rstest case for each accepted and each rejected case of spec, User Story 2, scenarios 1 to 6: the key hash `0x1a94…f71d` of the owner, an owned token, an ephemeral token, quantity 0 without a signature, a created token, a persistent token that its issuer signs, an ephemeral token that its owner signs, a signature over the root 78, a tag of another token, a nullifier key that does not open the commitment of data-model.md `Private inputs.token.nullifier_key_commitment`, and a signature whose s is the group order minus the s of the owner signature (data-model.md `Private inputs.signature`)
 - [ ] T018 [P] [US2] Write the field tests in `jolt/token-logic/tests/field.rs`: the modulus minus 1 decodes, the modulus and `0xff…ff` fail (data-model.md, Field element), and the decoding of the public values and private inputs follows data-model.md `Public values` and `Private inputs` (`token.quantity` as u128, `token.is_ephemeral` as bool, `signer.x` and `signer.y` as 32 big-endian bytes)
 - [ ] T019 [US2] Write the slow tests in `jolt/host/tests/prove.rs` behind the feature `slow-tests`, for the proof mode of the build: each accepted case of T017 proves and verifies; each change of one public value of data-model.md `Public values` makes `verify` fail; each rejected case of T017 gives no proof; a proof with the panic flag set fails `verify`; and all accepted consumed cases have the same trace length and RAM size (FR-011, FR-014, SC-003, SC-004)
 
 ### Implementation for User Story 2
 
-- [ ] T020 [US2] Run `jolt/scripts/poseidon2_constants.py` on the source of `bn254_blackbox_solver` 1.0.0 in the Cargo registry and commit its output as `jolt/token-logic/src/poseidon2_constants.rs`, with a header line that names the script and the crate version
+- [ ] T020 [US2] Write the domains of data-model.md, Derived values, as constants in `jolt/token-logic/src/hash.rs`, with the numbers of `crates/arm/src/hash.rs`
 - [ ] T021 [P] [US2] Implement the decoding of field elements with the modulus check in `jolt/token-logic/src/field.rs` (data-model.md, Field element)
-- [ ] T022 [US2] Implement the Poseidon2 permutation and the sponge with the domains of `crates/arm/src/hash.rs` in `jolt/token-logic/src/poseidon2.rs` (research D7)
+- [ ] T022 [US2] Implement the statement hash with `Sha256::digest` of `jolt-inlines-sha2` in `jolt/token-logic/src/hash.rs` (research D7)
 - [ ] T023 [US2] Implement the commitment, the nullifier key commitment and the nullifier in `jolt/token-logic/src/resource.rs`, after `circuits/crates/arm/src/resource.nr` (data-model.md, Derived values; check 2 of the run outcome)
 - [ ] T024 [US2] Implement the key hash, the rule on s and the ECDSA check on P-256 over the SHA-256 hash of the root in `jolt/token-logic/src/signer.rs`, with `jolt-inlines-sha2` and `jolt-inlines-p256` (data-model.md `Private inputs.signer.x`, `Private inputs.signer.y`, `Private inputs.signature`; FR-009)
 - [ ] T025 [US2] Implement the checks of data-model.md, Run outcome, as a plain function, and call it from the provable entry point `token_logic` with the public values and the untrusted advice, in `jolt/token-logic/src/lib.rs` (research D6)
@@ -171,7 +171,7 @@ description: "Task list of the feature Prove the Token Logic With the Jolt zkVM 
 ## Parallel Example: User Story 2
 
 ```text
-Task: "T016 [US2] Write jolt/token-logic/tests/arm.rs"
+Task: "T016 [US2] Write jolt/token-logic/tests/statement_hash.rs"
 Task: "T017 [US2] Write jolt/token-logic/tests/statement.rs"
 Task: "T018 [US2] Write jolt/token-logic/tests/field.rs"
 ```

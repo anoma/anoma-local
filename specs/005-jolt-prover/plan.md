@@ -14,7 +14,7 @@ The design in short (each decision is in [research.md](research.md)):
 - The pin is the branch `whiteout/e2e`, the only revision with Akita and Whiteout (D2).
 - One copy of each Jolt crate needs a second URL for the Jolt repository and a patch that maps the Jolt crates of Akita to it. A probe resolved and type-checked this layout on 2026-12-18 (D3). The arkworks patch names the branch that Jolt names, and the lock file pins the commit (D4).
 - The host uses the low-level Jolt API, one build for each proof mode (D5). The guest program is a `no_std` crate. Its public values are its inputs, its private inputs are untrusted advice, and a failed check panics (D6).
-- The guest program has its own Poseidon2. Tests compare it with `crates/arm` (D7).
+- The guest program computes the statement hashes of spec 006 (SHA-256), the statement of the prover switch, with the SHA-256 inline of Jolt. Tests compare them with a reference that uses `sha2` (D7).
 - Each proof uses one trace length and one RAM size, so a proof does not show a skipped signature check (D8).
 
 ## Technical Context
@@ -24,8 +24,8 @@ The design in short (each decision is in [research.md](research.md)):
 **Primary Dependencies**:
 
 - New, from GitHub, pinned by the lock file: a16z/jolt at `a065660` (`jolt-sdk`, `jolt-host`, `jolt-program`, `jolt-witness`, `jolt-prover`, `jolt-verifier`, `jolt-inlines-sha2`, `jolt-inlines-p256` and the crates that they use), LayerZero-Labs/akita at `5658dae`, and a16z/arkworks-algebra on `dev/twist-shout` at `c9058af` (D2, D3, D4). The user allowed the download of Jolt, Akita and the branch of #2603 for a measurement in this session, and chose the layout `jolt/` on 2026-12-18.
-- New, from crates.io: `postcard` and `serde` (input encoding, as the guests of Jolt), `bincode` (proof size, D11), `libc` (peak memory, D11), `rand` (random test inputs), `p256` (test signatures, already in the main workspace).
-- From the repository: `anoma-arm` (`../crates/arm`) as a dev-dependency of the guest crate (D7).
+- New, from crates.io: `postcard` and `serde` (input encoding, as the guests of Jolt), `bincode` (proof size, D11), `libc` (peak memory, D11), `rand` (random test inputs), `p256` (test signatures, already in the main workspace), `sha2` 0.11.1 (the reference of the statement hash, already in the main workspace, D7).
+- From the repository: no crate.
 
 **Storage**: none.
 
@@ -55,10 +55,10 @@ The design in short (each decision is in [research.md](research.md)):
 | VI. Interfaces | [contracts/guest-program.md](contracts/guest-program.md) defines the guest program, the host and the measurement binary; [contracts/recipes.md](contracts/recipes.md) defines the recipes and CI. The host is not an implementation of `CircuitProver`, because no caller of the stack uses it (spec, Non-goals). | Pass |
 | VII. Simplicity | A second proof system in the repository is a second mechanism for leaf proofs. It is an experiment that no part of the stack calls, and the folder, its recipes and its workflow remove it. | Pass, with Complexity Tracking |
 | VIII. Legibility | `jolt/README.md` states the aim and that no part of the stack uses the workspace (D13). `CONTEXT.md` gets the terms zkVM, guest program and proof mode. The manifest explains the second URL in one comment line (D3). | Pass |
-| IX. Tests | Fast tests for each check and each failure of the guest program, also for each hash against `crates/arm` (D7). Slow tests for each proof mode (FR-014). | Pass |
-| X. Security | The spec has the threat model. The feature adds no cryptography to the stack (D13). The prover does not run in constant time, an accepted risk of the spec, and the workspace makes no proof for a user. The new Poseidon2 code is tested against the code of the stack (D7). | Pass |
+| IX. Tests | Fast tests for each check and each failure of the guest program, also for each hash against a reference with `sha2` (D7). Slow tests for each proof mode (FR-014). | Pass |
+| X. Security | The spec has the threat model. The feature adds no cryptography to the stack (D13). The prover does not run in constant time, an accepted risk of the spec, and the workspace makes no proof for a user. The statement hash uses the SHA-256 inline of Jolt, and tests compare it with the `sha2` crate (D7). | Pass |
 | XI. Compatibility | No format that more than one party or version reads. | Pass |
-| Governance | The spec states the changes of tested behaviour: the `justfile`, a workflow, `README.md`, `CONTEXT.md`. Each decision is in research.md, with its sources. The workspace commits no built artifact (no ELF, no key), so the rebuild check does not apply. `jolt-check` is in `all-check`; `jolt-test-slow` runs in CI only for `main`, as `groth16-verifier-check` (D10). The licenses: Jolt Apache-2.0 and MIT (`LICENSE-APACHE`, `LICENSE-MIT`), Akita Apache-2.0 (GitHub), the arkworks fork Apache-2.0 and MIT. The Poseidon2 constants come from `bn254_blackbox_solver`, Apache-2.0 or MIT. | Pass |
+| Governance | The spec states the changes of tested behaviour: the `justfile`, a workflow, `README.md`, `CONTEXT.md`. Each decision is in research.md, with its sources. The workspace commits no built artifact (no ELF, no key), so the rebuild check does not apply. `jolt-check` is in `all-check`; `jolt-test-slow` runs in CI only for `main`, as `groth16-verifier-check` (D10). The licenses: Jolt Apache-2.0 and MIT (`LICENSE-APACHE`, `LICENSE-MIT`), Akita Apache-2.0 (GitHub), the arkworks fork Apache-2.0 and MIT. `sha2` is Apache-2.0 or MIT. | Pass |
 
 Re-check after Phase 1: the data model and the contracts add no mechanism and no MUST violation. The verify operation checks the trace length and the RAM size of D8, so FR-011 holds also for a proof that another prover made. The result stays the same.
 
@@ -94,26 +94,24 @@ jolt/
 │   │   ├── lib.rs           # #[jolt::provable] token_logic, the checks as plain functions
 │   │   ├── main.rs          # The RISC-V binary
 │   │   ├── field.rs         # Field elements: decoding with the modulus check
-│   │   ├── poseidon2.rs     # The permutation and the sponge with domains (D7)
-│   │   ├── poseidon2_constants.rs  # Written by scripts/poseidon2_constants.py
+│   │   ├── hash.rs          # The statement hash of spec 006 and its domains (D7)
 │   │   ├── resource.rs      # Commitment, nullifier key commitment, nullifier
 │   │   └── signer.rs        # Key hash, low-s rule, ECDSA on P-256 over SHA-256
 │   └── tests/
-│       ├── fixtures.rs      # The keys, signatures and resources of the Noir tests
+│       ├── fixtures/mod.rs  # The keys, signatures and resources of the Noir tests
+│       ├── reference/mod.rs # The statement hash with `sha2`
 │       ├── statement.rs     # Each accepted and each rejected case as plain code
-│       └── arm.rs           # Each hash against anoma-arm
-├── host/                    # anoma-jolt-host
-│   ├── Cargo.toml           # features: zk, akita (D5), slow-tests
-│   ├── src/
-│   │   ├── lib.rs           # build, prove, verify (contracts/guest-program.md)
-│   │   ├── mode.rs          # The proof mode of the build
-│   │   ├── inputs.rs        # Encoding of the public values and the private inputs
-│   │   ├── config.rs        # The fixed trace length and RAM size (D8)
-│   │   └── bin/prove_times.rs  # The measurement (D11)
-│   └── tests/
-│       └── prove.rs         # Slow tests (FR-014)
-└── scripts/
-    └── poseidon2_constants.py
+│       └── statement_hash.rs  # Each hash against the reference
+└── host/                    # anoma-jolt-host
+    ├── Cargo.toml           # features: zk, akita (D5), slow-tests
+    ├── src/
+    │   ├── lib.rs           # build, prove, verify (contracts/guest-program.md)
+    │   ├── mode.rs          # The proof mode of the build
+    │   ├── inputs.rs        # Encoding of the public values and the private inputs
+    │   ├── config.rs        # The fixed trace length and RAM size (D8)
+    │   └── bin/prove_times.rs  # The measurement (D11)
+    └── tests/
+        └── prove.rs         # Slow tests (FR-014)
 .github/workflows/jolt.yml
 justfile                     # jolt-* recipes, all-check
 README.md                    # Row for jolt/, Jolt tools

@@ -41,7 +41,7 @@ The private inputs of `token_logic`, which the guest program reads as untrusted 
 
 ## Derived values
 
-The guest program computes these values with Poseidon2 over the scalar field of BN254, with the domains of `crates/arm/src/hash.rs`:
+The guest program computes these values with the statement hash of spec 006 (research D1 and D2): SHA-256 of one domain byte and the inputs as 32 big-endian bytes, cut to the low 253 bits, with the domain numbers of `crates/arm/src/hash.rs`:
 
 | Value | Definition |
 |---|---|
