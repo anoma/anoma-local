@@ -90,7 +90,7 @@ A holder of tokens under an earlier AnomaVerifier moves them to the new one. The
 - **Full tree**: an append that would make the depth larger than the maximum depth makes the contract revert, so that no transaction creates a resource that no proof can consume.
 - **Depth of the root**: the depth of a membership path is the depth of the tree at the root that the path leads to, not the age of the resource. The root is a public input, so the depth shows nothing that the root does not show.
 - **Second preimage**: a commitment must never read as an inner node of the tree. A node hash and a commitment have different domains (User Story 2, scenario 4).
-- **The empty leaf**: an append of the empty leaf of the tree makes the contract revert, as the `merkle-accumulators` tree does.
+- **The empty leaf**: an append of the empty leaf of the tree makes the contract revert, as the `merkle-accumulators` tree does. The empty leaf is a hash of its own domain, so no commitment equals it.
 - **A value outside the field**: each statement hash gives a value below 2^253, so it is always a field element of the BN254 scalar field, as the action digest is today. The contract keeps its check that each leaf is in that field.
 - **A path of the wrong length**: a path that is shorter or longer than the depth of its root does not lead to that root, because a commitment and a node hash have different domains, so a commitment cannot read as a node.
 
@@ -106,12 +106,12 @@ A holder of tokens under an earlier AnomaVerifier moves them to the new one. The
 - **FR-006**: The contract MUST revert on an append that would make the leaf count 2^32 or more, which is a depth of 33 or more.
 - **FR-007**: The contract MUST keep its events and its views: `CommitmentTreeRootAdded`, `commitmentCount`, `isCommitmentTreeRootHistorical` and `latestCommitmentTreeRoot`, with the same meaning. The indexer MUST work with no change.
 - **FR-008**: The wallet MUST compute the root and the membership path of each commitment of the growing-depth tree from the commitments that it reads.
-- **FR-009**: These hashes MUST stay Poseidon2: the shared key, the keystream and the ciphertext tag of the discovery encryption, and the hash of the circuit keys of the step and root circuits.
+- **FR-009**: These hashes MUST stay Poseidon2: the shared key, the keystream and the ciphertext tag of the discovery encryption, the tags of the fee payload and of the intent payload, and the hash of the circuit keys of the step and root circuits.
 - **FR-010**: The proof system, the Groth16 wrap, the Grumpkin delta and the P-256 signature of the token logic MUST NOT change.
 - **FR-011**: The change MUST come with new circuit keys, a new Groth16 verifier and a new AnomaVerifier, and their creation code hashes MUST be in `contracts/creation-code-hashes.json`.
 - **FR-012**: A wallet store of the earlier version MUST open in this version (constitution XI), and the wallet MUST NOT offer a resource of an earlier AnomaVerifier as an input of a transaction under the new one.
 - **FR-013**: The README MUST describe the move of a token from an earlier AnomaVerifier to the new one: an unwrap under the earlier one with the earlier wallet version, then a wrap under the new one.
-- **FR-014**: The execution gas benchmark MUST report an append of one commitment to a tree of 2^20 commitments, and the research MUST record each row of the execution gas table and of the proving-time table on the earlier commit and on this one.
+- **FR-014**: The gas snapshot of the contracts MUST report an append of one commitment to a tree of 2^20 commitments, and the research MUST record each row of the execution gas table and of the proving-time table on the earlier commit and on this one.
 - **FR-015**: The proving-time benchmark MUST report a compliance unit of 8 consumed persistent resources with paths at the maximum depth.
 
 ### Changes to Existing Behaviour
@@ -120,6 +120,8 @@ A holder of tokens under an earlier AnomaVerifier moves them to the new one. The
 - The commitment tree is the growing-depth tree, not the Merkle Mountain Belt. A membership path has the depth of its root, at most 32 hashes, not 67.
 - `CONTEXT.md`: the entries "Merkle Mountain Belt" and "Membership path" change, and the README row of `crates/arm` names the tree.
 - The compliance, logic, step and root circuits, their keys, the Groth16 verifier and the AnomaVerifier change. The test deployment gets new addresses.
+- There is one compliance circuit for each count of consumed and created resources, 36 instead of 8, and an action lists its consumed resources first (research D6).
+- The AnomaVerifier gets `VERSION()`, and a wallet makes no proof for an AnomaVerifier of another major version (research D9).
 - The leaf proofs take longer and need more memory (User Story 3). The plan accepts this until step 6 of the roadmap.
 
 ### Key Entities
