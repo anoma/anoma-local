@@ -182,7 +182,7 @@ This decision changed on 2026-12-18. The first version of this plan gave the gue
 - The checks of the lock file: one copy of each Jolt crate and of each arkworks crate (D3, D4), and the revision of D9.
 - `.github/workflows/jolt.yml`: on a push to `main` or `next` and on a pull request that changes `jolt/**`, the `justfile` or the workflow. The job `Jolt Check` runs `just jolt-check` on `ubuntu-latest`, with the cache of the `jolt` binary keyed by `jolt_rev` and a Rust cache for `jolt/` that only `next` saves, as in the other workflows. Until `jolt/` is on `next`, the runs of the open pull request of `heueristik/jolt-workspace` save this cache, because no run on `next` makes it. The job `Jolt Slow Tests` runs `just jolt-test-slow` only on a push to `main` and on a pull request into `main`, as `groth16-verifier.yml` runs `just groth16-verifier-check`.
 
-**Rationale**: The memory note of the project and `groth16-verifier.yml` keep slow checks off `next`. `groth16-verifier-check` is not in `all-check` either, so `jolt-test-slow` follows the same rule.
+**Rationale**: `groth16-verifier.yml` keeps slow checks off `next`. `groth16-verifier-check` is not in `all-check` either, so `jolt-test-slow` follows the same rule.
 
 **Costs**: The Jolt check lints four builds of the prover on each pull request that changes `jolt/`. SC-001 measures the time.
 
