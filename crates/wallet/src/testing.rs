@@ -2,9 +2,10 @@
 //! generic parameter, so that each implementation passes the same tests: the memory implementations in the tests of
 //! this crate, and the RPC implementations on anvil in `crates/integration-test`. A suite panics on a failed check.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 
-use alloy::primitives::{Address, B256, Bytes};
+use alloy::primitives::{Address, B256, Bytes, U256};
 use alloy::signers::SignerSync;
 use alloy::signers::local::PrivateKeySigner;
 use anoma_arm::Fr;
@@ -18,8 +19,8 @@ use ark_ff::UniformRand;
 use rand_core::OsRng;
 
 use crate::chain::{
-    ChainCursor, ChainReader, ChainUpdate, ExecutedAction, MemoryChainReader, PayloadBlob,
-    PayloadKind, ReadError,
+    ChainCursor, ChainReader, ChainUpdate, Checkpoint, ExecutedAction, MemoryChainReader,
+    PayloadBlob, PayloadKind, ReadError,
 };
 use crate::derivation::RecoveryPhrase;
 use crate::identity::{Identifier, IdentifierString, InternalIdentity, KeyEvent, SignedKeyEvent};
@@ -312,8 +313,8 @@ pub trait SettlementChain {
     /// Adds a block with at least one executed action and one payload blob.
     fn add_block(&mut self) -> impl Future<Output = Result<(), SuiteError>>;
 
-    /// Replaces the last block with another block, as a reorg does.
-    fn replace_last_block(&mut self) -> impl Future<Output = Result<(), SuiteError>>;
+    /// Replaces each block from `block` with a new block that has events, as a reorg does.
+    fn replace_blocks_from(&mut self, block: u64) -> impl Future<Output = Result<(), SuiteError>>;
 }
 
 /// The `ChainReader` contract tests.
@@ -344,6 +345,29 @@ pub async fn chain_reader<C: SettlementChain>(chain: &mut C) -> Result<(), Suite
         whole.payloads
     );
     assert_eq!(whole.cursor, second.cursor);
+    let event_blocks: BTreeSet<u64> = whole
+        .actions
+        .iter()
+        .map(|action| action.block)
+        .chain(whole.payloads.iter().map(|payload| payload.block))
+        .collect();
+    assert_eq!(
+        whole
+            .checkpoints
+            .iter()
+            .map(|checkpoint| checkpoint.block)
+            .collect::<Vec<_>>(),
+        event_blocks.into_iter().collect::<Vec<_>>(),
+        "a checkpoint for each block of the events, in chain order"
+    );
+    for checkpoint in &whole.checkpoints {
+        assert_eq!(
+            chain.reader().block_hash(checkpoint.block).await?,
+            Some(checkpoint.hash),
+            "the hash of checkpoint {} is the hash of its block",
+            checkpoint.block
+        );
+    }
     let nothing = read(chain.reader(), second.cursor).await?;
     assert_eq!(
         (nothing.actions.len(), nothing.payloads.len()),
@@ -351,7 +375,20 @@ pub async fn chain_reader<C: SettlementChain>(chain: &mut C) -> Result<(), Suite
         "no new block gives no event"
     );
 
-    chain.replace_last_block().await?;
+    let newest = second.cursor.next_block - 1;
+    let newest_hash = chain.reader().block_hash(newest).await?;
+    let previous_hash = chain.reader().block_hash(newest - 1).await?;
+    chain.replace_blocks_from(newest).await?;
+    assert_ne!(
+        chain.reader().block_hash(newest).await?,
+        newest_hash,
+        "a reorg of the newest block changes its hash"
+    );
+    assert_eq!(
+        chain.reader().block_hash(newest - 1).await?,
+        previous_hash,
+        "a reorg of the newest block keeps the hash of the block before it"
+    );
     let reorged = chain.reader().read(second.cursor).await;
     assert!(
         matches!(reorged, Err(ReadError::Reorged)),
@@ -361,6 +398,34 @@ pub async fn chain_reader<C: SettlementChain>(chain: &mut C) -> Result<(), Suite
     assert_ne!(
         again.cursor, second.cursor,
         "the new block has another hash"
+    );
+
+    let head = again.cursor.next_block - 1;
+    assert_eq!(
+        chain.reader().block_hash(head + 1).await?,
+        None,
+        "a block after the head has no hash"
+    );
+    let finalized = chain
+        .reader()
+        .finalized_block()
+        .await?
+        .ok_or("the chain reports no finalized block")?;
+    assert!(
+        finalized.block <= head,
+        "the finalized block {} is at or before the head {head}",
+        finalized.block
+    );
+    assert_eq!(
+        chain.reader().block_hash(finalized.block).await?,
+        Some(finalized.hash),
+        "the hash of the finalized block is the hash of its block"
+    );
+    chain.replace_blocks_from(finalized.block).await?;
+    assert_ne!(
+        chain.reader().block_hash(finalized.block).await?,
+        Some(finalized.hash),
+        "a reorg of the finalized block changes its hash"
     );
     Ok(())
 }
@@ -372,6 +437,7 @@ async fn read<R: ChainReader>(reader: &R, cursor: ChainCursor) -> Result<ChainUp
         actions: Vec::new(),
         payloads: Vec::new(),
         cursor,
+        checkpoints: Vec::new(),
     };
     loop {
         let update = reader
@@ -383,6 +449,7 @@ async fn read<R: ChainReader>(reader: &R, cursor: ChainCursor) -> Result<ChainUp
             })?;
         whole.actions.extend(update.actions);
         whole.payloads.extend(update.payloads);
+        whole.checkpoints.extend(update.checkpoints);
         if update.cursor == whole.cursor {
             return Ok(whole);
         }
@@ -401,15 +468,22 @@ impl SettlementChain for (MemoryChainReader, Deployment) {
         self.1
     }
 
+    /// Adds a block, and makes the block two blocks before it finalized, as anvil with one slot in each epoch does.
     async fn add_block(&mut self) -> Result<(), SuiteError> {
-        self.0
+        let number = self
+            .0
             .push_block(vec![random_action()], vec![random_payload()]);
+        self.0.set_finalized(number.checked_sub(2));
         Ok(())
     }
 
-    async fn replace_last_block(&mut self) -> Result<(), SuiteError> {
-        self.0.remove_blocks(self.0.height() - 1);
-        self.add_block().await
+    async fn replace_blocks_from(&mut self, block: u64) -> Result<(), SuiteError> {
+        let height = self.0.height();
+        self.0.remove_blocks(block);
+        for _ in block..height {
+            self.add_block().await?;
+        }
+        Ok(())
     }
 }
 
@@ -622,9 +696,15 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
             tx.chain_cursor()?,
             tx.submissions()?.len(),
             tx.announcement_sequence_number(0)?,
+            tx.checkpoints()?.len(),
+            tx.final_block()?,
         ))
     })?;
-    assert_eq!(empty, (None, 0, 0, None, 0, None), "a new store is empty");
+    assert_eq!(
+        empty,
+        (None, 0, 0, None, 0, None, 0, None),
+        "a new store is empty"
+    );
 
     write_records(store, &records)?;
     check_records(store, &records)?;
@@ -718,6 +798,56 @@ pub fn wallet_store<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
         chain,
         (vec![first, second], [third].into()),
         "a revert removes the events of the later blocks"
+    );
+    checkpoints(store)
+}
+
+/// The `WalletStore` contract tests of the checkpoints and the final block.
+fn checkpoints<S: WalletStore>(store: &mut S) -> Result<(), SuiteError> {
+    let checkpoint = |block: u64| Checkpoint {
+        block,
+        hash: B256::from(U256::from(block)),
+    };
+    let chain = |store: &mut S| {
+        store
+            .transaction(|tx| -> Result<_, S::Error> { Ok((tx.checkpoints()?, tx.final_block()?)) })
+    };
+    store.transaction(|tx| tx.add_checkpoints(&[13, 11, 12].map(checkpoint)))?;
+    assert_eq!(
+        chain(store)?,
+        (vec![checkpoint(11), checkpoint(12), checkpoint(13)], None),
+        "the checkpoints come back by block"
+    );
+    let replaced = Checkpoint {
+        hash: B256::repeat_byte(0xff),
+        ..checkpoint(12)
+    };
+    store.transaction(|tx| tx.add_checkpoints(&[replaced]))?;
+    assert_eq!(
+        chain(store)?.0,
+        [checkpoint(11), replaced, checkpoint(13)],
+        "a checkpoint of a block that the store has replaces it"
+    );
+    store.transaction(|tx| tx.set_final_block(&checkpoint(12)))?;
+    assert_eq!(
+        chain(store)?,
+        (vec![checkpoint(13)], Some(checkpoint(12))),
+        "a final block deletes the checkpoints at or before it"
+    );
+    store.transaction(|tx| -> Result<(), S::Error> {
+        tx.add_checkpoints(&[14, 15].map(checkpoint))?;
+        tx.revert_chain_events(14)
+    })?;
+    assert_eq!(
+        chain(store)?,
+        (vec![checkpoint(13)], Some(checkpoint(12))),
+        "a revert deletes the checkpoints from its block and keeps the earlier final block"
+    );
+    store.transaction(|tx| tx.revert_chain_events(12))?;
+    assert_eq!(
+        chain(store)?,
+        (Vec::new(), None),
+        "a revert deletes the final block at its block"
     );
     Ok(())
 }

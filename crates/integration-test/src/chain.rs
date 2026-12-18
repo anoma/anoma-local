@@ -135,7 +135,8 @@ impl Chain {
     ) -> anyhow::Result<Self> {
         let anvil = anvil
             .chain_id(chain_id)
-            .args(["--hardfork", "osaka"])
+            // One slot in each epoch makes the finalized block two blocks before the head.
+            .args(["--hardfork", "osaka", "--slots-in-an-epoch", "1"])
             .try_spawn()
             .context("spawn anvil")?;
         let signer: PrivateKeySigner = anvil.keys()[0].clone().into();

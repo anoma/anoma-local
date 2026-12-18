@@ -123,6 +123,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
             actions: Vec::new(),
             payloads: Vec::new(),
             cursor: start,
+            checkpoints: Vec::new(),
         };
         let mut chain = empty.clone();
         loop {
@@ -131,6 +132,7 @@ impl<S: WalletStore, K: KeyStateReader, C: ChainReader, P: IntentPool> Wallet<S,
                     let done = update.cursor == chain.cursor;
                     chain.actions.extend(update.actions);
                     chain.payloads.extend(update.payloads);
+                    chain.checkpoints.extend(update.checkpoints);
                     chain.cursor = update.cursor;
                     if done {
                         return Ok(chain);

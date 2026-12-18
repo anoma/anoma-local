@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use alloy::primitives::{Address, B256, keccak256};
 use alloy::providers::{DynProvider, Provider};
-use alloy::rpc::types::{Filter, Log};
+use alloy::rpc::types::{BlockNumberOrTag, Filter, Log};
 use alloy::sol_types::SolEvent;
 use anoma_arm::Fr;
 use anoma_bindings::generated::anoma_verifier::AnomaVerifier::{
@@ -28,6 +28,17 @@ pub trait ChainReader {
         &self,
         cursor: ChainCursor,
     ) -> impl Future<Output = Result<ChainUpdate, ReadError<Self::Error>>> + Send;
+
+    /// The hash of the block with the number, or `None` if the chain of the reader has no such block.
+    fn block_hash(
+        &self,
+        number: u64,
+    ) -> impl Future<Output = Result<Option<B256>, Self::Error>> + Send;
+
+    /// The newest finalized block of the chain, or `None` if the chain reports none.
+    fn finalized_block(
+        &self,
+    ) -> impl Future<Output = Result<Option<Checkpoint>, Self::Error>> + Send;
 }
 
 /// Where a reader continues: the next block to read, and the hash of the block before it, which the reader checks to
@@ -47,6 +58,15 @@ pub struct ChainUpdate {
     /// Each emitted discovery or resource payload blob, with the tag of its resource.
     pub payloads: Vec<PayloadBlob>,
     pub cursor: ChainCursor,
+    /// One for each block with an action or a payload blob of this update, in chain order.
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+/// A block that the wallet read, and its hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub block: u64,
+    pub hash: B256,
 }
 
 /// The nullifiers and the commitments of an action that the AnomaVerifier executed, and its block.
@@ -79,8 +99,8 @@ pub enum PayloadKind {
 /// Why a read gives no events.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError<E> {
-    /// The block of the cursor is no longer in the chain. The wallet reads again from the last block that it saw as
-    /// final.
+    /// The block before the cursor is no longer in the chain. The wallet rewinds to the newest checkpoint that the chain
+    /// still has.
     #[error("the block before the cursor is no longer in the chain")]
     Reorged,
     #[error(transparent)]
@@ -107,6 +127,8 @@ pub struct MemoryChainReader {
 struct MemoryChain {
     chain_id: u64,
     blocks: Vec<MemoryBlock>,
+    /// The number of the finalized block; the chain reports none if it has no block with this number.
+    finalized: Option<u64>,
     /// Makes the hash of a block that replaces another block a new one.
     salt: u64,
 }
@@ -125,6 +147,7 @@ impl MemoryChainReader {
             chain: Arc::new(Mutex::new(MemoryChain {
                 chain_id,
                 blocks: Vec::new(),
+                finalized: None,
                 salt: 0,
             })),
         }
@@ -165,6 +188,11 @@ impl MemoryChainReader {
     /// The number of blocks.
     pub fn height(&self) -> u64 {
         self.lock().blocks.len() as u64
+    }
+
+    /// Sets the finalized block to the block with the number, or to none.
+    pub fn set_finalized(&self, block: Option<u64>) {
+        self.lock().finalized = block;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, MemoryChain> {
@@ -208,7 +236,35 @@ impl ChainReader for MemoryChainReader {
                 },
                 None => cursor,
             },
+            checkpoints: (start..chain.blocks.len())
+                .filter(|&number| {
+                    let block = &chain.blocks[number];
+                    !block.actions.is_empty() || !block.payloads.is_empty()
+                })
+                .map(|number| Checkpoint {
+                    block: number as u64,
+                    hash: chain.blocks[number].hash,
+                })
+                .collect(),
         })
+    }
+
+    async fn block_hash(&self, number: u64) -> Result<Option<B256>, Infallible> {
+        Ok(self
+            .lock()
+            .blocks
+            .get(number as usize)
+            .map(|block| block.hash))
+    }
+
+    async fn finalized_block(&self) -> Result<Option<Checkpoint>, Infallible> {
+        let chain = self.lock();
+        Ok(chain.finalized.and_then(|number| {
+            chain.blocks.get(number as usize).map(|block| Checkpoint {
+                block: number,
+                hash: block.hash,
+            })
+        }))
     }
 }
 
@@ -254,9 +310,18 @@ impl RpcChainReader {
         }
     }
 
-    async fn block_hash(&self, number: u64) -> Result<Option<B256>, RpcReadError> {
-        let block = self.provider.get_block_by_number(number.into()).await?;
-        Ok(block.map(|block| block.header.hash))
+    /// Gives `Reorged` if the chain no longer has the block before the cursor.
+    async fn check_cursor(&self, cursor: ChainCursor) -> Result<(), ReadError<RpcReadError>> {
+        let Some(hash) = cursor.last_block_hash else {
+            return Ok(());
+        };
+        let Some(previous) = cursor.next_block.checked_sub(1) else {
+            return Err(ReadError::Reorged);
+        };
+        if self.block_hash(previous).await.map_err(ReadError::Reader)? != Some(hash) {
+            return Err(ReadError::Reorged);
+        }
+        Ok(())
     }
 }
 
@@ -269,18 +334,11 @@ impl ChainReader for RpcChainReader {
 
     async fn read(&self, cursor: ChainCursor) -> Result<ChainUpdate, ReadError<RpcReadError>> {
         let reader = |error: RpcReadError| ReadError::Reader(error);
-        if let Some(hash) = cursor.last_block_hash {
-            let Some(previous) = cursor.next_block.checked_sub(1) else {
-                return Err(ReadError::Reorged);
-            };
-            if self.block_hash(previous).await.map_err(reader)? != Some(hash) {
-                return Err(ReadError::Reorged);
-            }
-        }
         let unchanged = ChainUpdate {
             actions: Vec::new(),
             payloads: Vec::new(),
             cursor,
+            checkpoints: Vec::new(),
         };
         let latest = self
             .provider
@@ -288,6 +346,7 @@ impl ChainReader for RpcChainReader {
             .await
             .map_err(|error| reader(error.into()))?;
         if cursor.next_block > latest {
+            self.check_cursor(cursor).await?;
             return Ok(unchanged);
         }
         let to = latest.min(cursor.next_block.saturating_add(self.block_range - 1));
@@ -307,6 +366,8 @@ impl ChainReader for RpcChainReader {
             .await
             .map_err(|error| reader(error.into()))?;
         let after = self.block_hash(to).await.map_err(reader)?;
+        // The check after the logs makes the events and the cursor of the chain that has the block before the cursor.
+        self.check_cursor(cursor).await?;
         let Some(hash) = after else {
             return Err(reader(RpcReadError::NoBlock(to)));
         };
@@ -327,20 +388,42 @@ impl ChainReader for RpcChainReader {
                 next_block: to + 1,
                 last_block_hash: Some(hash),
             },
+            checkpoints: Vec::new(),
         };
         for log in &logs {
             add_verifier_event(log, &mut update).map_err(reader)?;
         }
         Ok(update)
     }
+
+    async fn block_hash(&self, number: u64) -> Result<Option<B256>, RpcReadError> {
+        let block = self.provider.get_block_by_number(number.into()).await?;
+        Ok(block.map(|block| block.header.hash))
+    }
+
+    async fn finalized_block(&self) -> Result<Option<Checkpoint>, RpcReadError> {
+        let block = self
+            .provider
+            .get_block_by_number(BlockNumberOrTag::Finalized)
+            .await?;
+        Ok(block.map(|block| Checkpoint {
+            block: block.header.number,
+            hash: block.header.hash,
+        }))
+    }
 }
 
-/// Adds the action or the payload blob of a log of the AnomaVerifier to `update`, and ignores another log.
+/// Adds the action or the payload blob of a log of the AnomaVerifier, and the checkpoint of its block, to `update`, and
+/// ignores another log.
 fn add_verifier_event(log: &Log, update: &mut ChainUpdate) -> Result<(), RpcReadError> {
     let block = log.block_number.ok_or(RpcReadError::PendingLog)?;
+    let hash = log.block_hash.ok_or(RpcReadError::PendingLog)?;
     let Some(&topic) = log.topic0() else {
         return Ok(());
     };
+    if update.checkpoints.last().map(|checkpoint| checkpoint.block) != Some(block) {
+        update.checkpoints.push(Checkpoint { block, hash });
+    }
     if topic == ActionExecuted::SIGNATURE_HASH {
         let event = decode::<ActionExecuted>(log)?;
         let fields = |words: &[B256]| {
@@ -409,4 +492,50 @@ pub(crate) fn decode<E: SolEvent>(log: &Log) -> Result<E, RpcReadError> {
 
 fn field(word: B256, event: &'static str) -> Result<Fr, RpcReadError> {
     anoma_arm::field::from_bytes(word.0).map_err(|_| RpcReadError::InvalidValue { event })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy::providers::ProviderBuilder;
+    use alloy::transports::mock::Asserter;
+
+    use super::*;
+
+    /// A reader whose RPC gives the answers that the test pushes to the asserter.
+    fn mocked_reader(asserter: &Asserter) -> RpcChainReader {
+        let provider = ProviderBuilder::new()
+            .connect_mocked_client(asserter.clone())
+            .erased();
+        RpcChainReader::new(provider, Address::ZERO, 1)
+    }
+
+    #[tokio::test]
+    async fn finalized_block_is_none_when_the_rpc_answers_null() {
+        let asserter = Asserter::new();
+        asserter.push_success(&None::<()>);
+        assert!(matches!(
+            mocked_reader(&asserter).finalized_block().await,
+            Ok(None)
+        ));
+    }
+
+    #[tokio::test]
+    async fn finalized_block_fails_when_the_rpc_fails() {
+        let asserter = Asserter::new();
+        asserter.push_failure_msg("the finalized tag is not supported");
+        assert!(matches!(
+            mocked_reader(&asserter).finalized_block().await,
+            Err(RpcReadError::Transport(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn block_hash_is_none_when_the_rpc_has_no_such_block() {
+        let asserter = Asserter::new();
+        asserter.push_success(&None::<()>);
+        assert!(matches!(
+            mocked_reader(&asserter).block_hash(7).await,
+            Ok(None)
+        ));
+    }
 }

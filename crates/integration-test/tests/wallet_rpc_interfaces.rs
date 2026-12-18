@@ -60,8 +60,8 @@ async fn rpc_chain_reader_passes_the_chain_reader_suite() -> Result<(), SuiteErr
 struct AnvilSettlement {
     chain: Chain,
     reader: RpcChainReader,
-    /// The anvil snapshot before each block that `add_block` added, in order.
-    snapshots: Vec<U256>,
+    /// Each block that `add_block` added, and the anvil snapshot before it, in order.
+    snapshots: Vec<(u64, U256)>,
 }
 
 impl SettlementChain for AnvilSettlement {
@@ -81,7 +81,6 @@ impl SettlementChain for AnvilSettlement {
     async fn add_block(&mut self) -> Result<(), SuiteError> {
         let provider = self.chain.provider();
         let snapshot: U256 = provider.raw_request("evm_snapshot".into(), ()).await?;
-        self.snapshots.push(snapshot);
         let root = self
             .chain
             .verifier
@@ -116,11 +115,20 @@ impl SettlementChain for AnvilSettlement {
             ],
         };
         self.chain.execute_unproved(&[action]).await?;
+        self.snapshots
+            .push((provider.get_block_number().await?, snapshot));
         Ok(())
     }
 
-    async fn replace_last_block(&mut self) -> Result<(), SuiteError> {
-        let snapshot = self.snapshots.pop().ok_or("no block to replace")?;
+    async fn replace_blocks_from(&mut self, block: u64) -> Result<(), SuiteError> {
+        let position = self
+            .snapshots
+            .iter()
+            .position(|&(added, _)| added == block)
+            .ok_or_else(|| format!("add_block did not add block {block}"))?;
+        let (_, snapshot) = self.snapshots[position];
+        let replaced = self.snapshots.len() - position;
+        self.snapshots.truncate(position);
         let reverted: bool = self
             .chain
             .provider()
@@ -129,6 +137,9 @@ impl SettlementChain for AnvilSettlement {
         if !reverted {
             return Err("anvil did not revert to the snapshot".into());
         }
-        self.add_block().await
+        for _ in 0..replaced {
+            self.add_block().await?;
+        }
+        Ok(())
     }
 }

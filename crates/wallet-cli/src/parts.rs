@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use alloy::primitives::B256;
 use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use anoma_arm::Fr;
 use anoma_arm::field::{from_bytes, to_hex};
@@ -17,7 +18,7 @@ use anoma_prover::circuit_prover::{
 };
 use anoma_prover::cli_prover::CliProver;
 use anoma_wallet::chain::{
-    ChainCursor, ChainReader, ChainUpdate, ReadError, RpcChainReader, RpcReadError,
+    ChainCursor, ChainReader, ChainUpdate, Checkpoint, ReadError, RpcChainReader, RpcReadError,
 };
 use anoma_wallet::identity::{Identifier, SignedKeyEvent};
 use anoma_wallet::resolver::{KeyStateReader, RpcKeyStateReader};
@@ -91,6 +92,20 @@ impl ChainReader for CliChain {
                 ReadError::Reader(error) => ReadError::Reader(error.into()),
             }),
             Self::Offline { .. } => Err(ReadError::Reader(PartError::Missing("--rpc-url"))),
+        }
+    }
+
+    async fn block_hash(&self, number: u64) -> Result<Option<B256>, PartError> {
+        match self {
+            Self::Rpc(reader) => Ok(reader.block_hash(number).await?),
+            Self::Offline { .. } => Err(PartError::Missing("--rpc-url")),
+        }
+    }
+
+    async fn finalized_block(&self) -> Result<Option<Checkpoint>, PartError> {
+        match self {
+            Self::Rpc(reader) => Ok(reader.finalized_block().await?),
+            Self::Offline { .. } => Err(PartError::Missing("--rpc-url")),
         }
     }
 }
