@@ -135,6 +135,15 @@ Each decision states its rationale, its costs and its rejected options (constitu
 
 **Alternatives considered**: **10,000 settled transactions with proofs**: rejected. Each transaction takes seconds of proving.
 
+**Result** (`cargo bench -p anoma-integration-test --features slow-tests --bench reorg_rewind`, one run on an Apple M5 Pro with 64 GB, macOS 27.2.1, anvil on the same device, 18 December 2026):
+
+| Scan after a reorg of the newest block, 10,000 blocks with events | Time |
+| --- | --- |
+| Rewind to the newest checkpoint | 0.005 s |
+| Full read from the deployment block | 0.568 s |
+
+The anvil RPC is local, so the times do not include the network time of a remote RPC.
+
 ## D9: The reader checks the block before the cursor after the logs, not before them
 
 **Decision**: `RpcChainReader::read` asks for the hash of the block before the cursor after it reads the logs and the hash of the last block of the range, not before. If the chain no longer has that block, the read gives `ReadError::Reorged`.
